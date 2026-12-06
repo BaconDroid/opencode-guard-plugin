@@ -1,11 +1,8 @@
 import { tool } from "@opencode-ai/plugin";
 import { Plugin } from "@opencode/plugin";
 import type { ToolExecuteInput, ToolExecuteOutput } from "./types";
-/** Arguments the factory needs from the host: the project directory and, for the
- * parser adapter, a client that can run one model prompt. */
 export interface PluginHooksInput {
     directory?: string;
-    client?: unknown;
 }
 /** One custom tool as `tool({ description, args, execute })` builds it. */
 export interface GuardTool {

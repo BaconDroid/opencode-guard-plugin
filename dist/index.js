@@ -4594,27 +4594,7 @@ async function createHooks(input, options) {
 var CommentCheckerPlugin = Plugin.define({
   id: "opencode-guard-plugin",
   async setup(ctx) {
-    const client = {
-      session: {
-        create: async () => ({ data: { id: "opencode-guard-plugin-parser" } }),
-        prompt: async (request) => {
-          const body = request?.body ?? {};
-          const system = typeof body.system === "string" ? body.system : "";
-          const parts = Array.isArray(body.parts) ? body.parts : [];
-          const user = parts.filter((part) => part && part.type === "text" && typeof part.text === "string").map((part) => part.text).join(`
-`);
-          const prompt = system.length > 0 ? `${system}
-
-${user}` : user;
-          const configured = body.model;
-          const model = configured && typeof configured === "object" && typeof configured.modelID === "string" ? { providerID: String(configured.providerID), id: configured.modelID } : undefined;
-          const response = await ctx.generate.text(model === undefined ? { prompt } : { prompt, model });
-          return { data: { parts: [{ type: "text", text: response?.text ?? "" }] } };
-        },
-        delete: async () => ({})
-      }
-    };
-    const hooks = await createHooks({ directory: ctx.location.directory, client }, ctx.options);
+    const hooks = await createHooks({ directory: ctx.location.directory }, ctx.options);
     await ctx.tool.hook("execute.before", (event) => hooks["tool.execute.before"]?.({ tool: canonicalToolName(event.tool), sessionID: event.sessionID, callID: event.id }, { args: event.input ?? {} }));
     await ctx.tool.hook("execute.after", async (event) => {
       const input = { tool: canonicalToolName(event.tool), sessionID: event.sessionID, callID: event.id };
