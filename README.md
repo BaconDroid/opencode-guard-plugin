@@ -115,7 +115,7 @@ Every option can also be set (and overridden) through the environment, which alw
 - Runs on the tools in `tools` (`write`, `edit`, and `apply_patch` by default).
 - If the CLI detects comments, it appends the warning message to the tool output, so the model that called the tool reads it on its next turn. Nothing is blocked and the file is never rewritten.
 - Only comments introduced by the change are candidates: for `edit` and `apply_patch` the plugin passes the old and the new snippet, so a comment that was already on the changed lines is not reported; for `write` the plugin reads the previous on-disk content first and, when that previous content exists, skips the check when no comment line was added - rewriting a file does not re-flag the comments it already contained. When new comment lines are added, the whole new content is checked.
-- The `comment-checker` version is resolved from the latest GitHub release (checked at most once a day); offline it falls back to a cached release tag or the built-in fallback version. The binary for that version is downloaded on demand into `~/.cache/opencode-comments-plugin/bin/<version>/` when the cache does not already have it - the exact order is listed under [Detection engine](#detection-engine). A cached binary that reports a different `--version` than the resolved cache version is rejected with a warning shown once per session, instead of running comment checks through the wrong engine.
+- The `comment-checker` version is resolved from the latest GitHub release (checked at most once a day); offline it falls back to a cached release tag or the built-in fallback version. The binary for that version is downloaded on demand into `~/.cache/opencode-guard-plugin/bin/<version>/` when the cache does not already have it - the exact order is listed under [Detection engine](#detection-engine). A cached binary that reports a different `--version` than the resolved cache version is rejected with a warning shown once per session, instead of running comment checks through the wrong engine.
 - Inline bypass: `// comment-guard: allow <reason>` within +/-2 lines of the added comments suppresses the file's warning; file-level `// comment-guard-disable-file` suppresses it outright. A suppressed or warned file with markers reports them under a "Comment guard bypass recorded" footer.
 
 ## Detection
@@ -172,7 +172,7 @@ The test guard detects through the downloaded `test-checker` binary by default
 (`test_guard.engine: "binary"`), mirroring how the comment guard uses the
 `comment-checker` binary. The binary is resolved from the latest GitHub release of
 `BaconDroid/test-checker` (checked at most once a day), cached
-under `~/.cache/opencode-comments-plugin/test-checker/<version>/`, and downloaded
+under `~/.cache/opencode-guard-plugin/test-checker/<version>/`, and downloaded
 on demand. It is AST-grade (tree-sitter) for Python, JS/TS, Rust and Go.
 
 If the binary is unavailable (offline, unsupported platform, timeout or a
@@ -206,10 +206,10 @@ a path that is both a test path and a harness path (for example
 The plugin never spawns a binary by name from `PATH`; each binary is resolved to an absolute path in this order:
 
 - comment guard: the cache at
-  `$XDG_CACHE_HOME/opencode-comments-plugin/bin/<version>/comment-checker`
+  `$XDG_CACHE_HOME/opencode-guard-plugin/bin/<version>/comment-checker`
   (with `XDG_CACHE_HOME` unset, `~/.cache/...`), downloading on demand
 - test guard: the cache only, at
-  `$XDG_CACHE_HOME/opencode-comments-plugin/test-checker/<version>/test-checker`
+  `$XDG_CACHE_HOME/opencode-guard-plugin/test-checker/<version>/test-checker`
   (the binary has no npm package), downloading on demand
 
 This is deliberately different from the test-checker's own documented Claude

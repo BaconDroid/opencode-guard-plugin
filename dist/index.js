@@ -49,7 +49,7 @@ var PLATFORM_MAP = {
 function getCacheDir() {
   const xdgCache = process.env.XDG_CACHE_HOME;
   const base = xdgCache || join(homedir(), ".cache");
-  return join(base, "opencode-comments-plugin", "bin");
+  return join(base, "opencode-guard-plugin", "bin");
 }
 function getCachedBinaryPath(version) {
   if (!version)
@@ -234,7 +234,7 @@ var TEST_LATEST_URL = `https://github.com/${TEST_REPO}/releases/latest`;
 function getTestCheckerCacheDir() {
   const xdgCache = process.env.XDG_CACHE_HOME;
   const base = xdgCache || join(homedir(), ".cache");
-  return join(base, "opencode-comments-plugin", "test-checker");
+  return join(base, "opencode-guard-plugin", "test-checker");
 }
 function getTestCheckerBinaryName() {
   return process.platform === "win32" ? "test-checker.exe" : "test-checker";

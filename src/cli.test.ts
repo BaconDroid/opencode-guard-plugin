@@ -157,7 +157,7 @@ test("caches the binary per comment-checker version and drops the stale versions
   const version = COMMENT_CHECKER_FALLBACK_VERSION
 
   const binaryName = process.platform === "win32" ? "comment-checker.exe" : "comment-checker"
-  const cacheRoot = join(dir, "opencode-comments-plugin", "bin")
+  const cacheRoot = join(dir, "opencode-guard-plugin", "bin")
   const versioned = join(cacheRoot, version!, binaryName)
   mkdirSync(join(cacheRoot, version!), { recursive: true })
   writeFileSync(versioned, "binary")
@@ -306,8 +306,8 @@ const FINDINGS_BODY =
 test("runTestChecker warns when the cached test-checker version is stale", async () => {
   process.env.XDG_CACHE_HOME = dir
   const binaryName = process.platform === "win32" ? "test-checker.exe" : "test-checker"
-  const binaryPath = join(dir, "opencode-comments-plugin", "test-checker", "8.8.1", binaryName)
-  mkdirSync(join(dir, "opencode-comments-plugin", "test-checker", "8.8.1"), { recursive: true })
+  const binaryPath = join(dir, "opencode-guard-plugin", "test-checker", "8.8.1", binaryName)
+  mkdirSync(join(dir, "opencode-guard-plugin", "test-checker", "8.8.1"), { recursive: true })
   writeVersionedBinary(binaryPath, "test-checker", "8.8.0", FINDINGS_BODY)
 
   const result = await runTestChecker(testHookInput(), { cliPath: binaryPath })
@@ -321,8 +321,8 @@ test("runTestChecker warns when the cached test-checker version is stale", async
 test("runTestChecker does not warn when the cached test-checker version is fresh", async () => {
   process.env.XDG_CACHE_HOME = dir
   const binaryName = process.platform === "win32" ? "test-checker.exe" : "test-checker"
-  const binaryPath = join(dir, "opencode-comments-plugin", "test-checker", "8.8.2", binaryName)
-  mkdirSync(join(dir, "opencode-comments-plugin", "test-checker", "8.8.2"), { recursive: true })
+  const binaryPath = join(dir, "opencode-guard-plugin", "test-checker", "8.8.2", binaryName)
+  mkdirSync(join(dir, "opencode-guard-plugin", "test-checker", "8.8.2"), { recursive: true })
   writeVersionedBinary(binaryPath, "test-checker", "8.8.2", FINDINGS_BODY)
 
   const result = await runTestChecker(testHookInput(), { cliPath: binaryPath })
@@ -335,8 +335,8 @@ test("runTestChecker does not warn when the cached test-checker version is fresh
 test("runCommentChecker warns when the cached comment-checker version is stale", async () => {
   process.env.XDG_CACHE_HOME = dir
   const binaryName = process.platform === "win32" ? "comment-checker.exe" : "comment-checker"
-  const binaryPath = join(dir, "opencode-comments-plugin", "bin", "8.8.3", binaryName)
-  mkdirSync(join(dir, "opencode-comments-plugin", "bin", "8.8.3"), { recursive: true })
+  const binaryPath = join(dir, "opencode-guard-plugin", "bin", "8.8.3", binaryName)
+  mkdirSync(join(dir, "opencode-guard-plugin", "bin", "8.8.3"), { recursive: true })
   writeVersionedBinary(binaryPath, "comment-checker", "8.8.2", "cat > /dev/null\nexit 0")
 
   const result = await runCommentChecker(hookInput(), { cliPath: binaryPath })

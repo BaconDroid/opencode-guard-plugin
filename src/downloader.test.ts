@@ -20,7 +20,7 @@ const originalXdg = process.env.XDG_CACHE_HOME
 const dir = mkdtempSync(join(tmpdir(), "comment-checker-downloader-"))
 
 function writeLatestCache(version: string, checkedAt: number): void {
-  const cacheDir = join(dir, "opencode-comments-plugin", "bin")
+  const cacheDir = join(dir, "opencode-guard-plugin", "bin")
   mkdirSync(cacheDir, { recursive: true })
   writeFileSync(join(cacheDir, "latest.json"), JSON.stringify({ version, checkedAt }))
 }
@@ -33,7 +33,7 @@ function writeTestLatestCache(version: string, checkedAt: number): void {
 
 beforeEach(() => {
   process.env.XDG_CACHE_HOME = dir
-  rmSync(join(dir, "opencode-comments-plugin"), { recursive: true, force: true })
+  rmSync(join(dir, "opencode-guard-plugin"), { recursive: true, force: true })
   globalThis.fetch = originalFetch
 })
 
@@ -74,7 +74,7 @@ test("resolves and caches the latest release from the redirect", async () => {
 
   expect(await getLatestCommentCheckerVersion()).toBe("7.7.7")
 
-  const cached = JSON.parse(readFileSync(join(dir, "opencode-comments-plugin", "bin", "latest.json"), "utf8"))
+  const cached = JSON.parse(readFileSync(join(dir, "opencode-guard-plugin", "bin", "latest.json"), "utf8"))
   expect(cached.version).toBe("7.7.7")
 })
 
@@ -98,7 +98,7 @@ const TEST_ASSET: Record<string, [string, string]> = {
 
 test("keeps the test-checker cache outside the comment bin root", () => {
   process.env.XDG_CACHE_HOME = dir
-  expect(getTestCheckerCacheDir()).toBe(join(dir, "opencode-comments-plugin", "test-checker"))
+  expect(getTestCheckerCacheDir()).toBe(join(dir, "opencode-guard-plugin", "test-checker"))
 })
 
 test("resolves the test-checker version from TEST_CHECKER_VERSION only", () => {

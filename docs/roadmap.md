@@ -22,4 +22,3 @@ The Rust guard binaries own their own roadmaps (`comment-checker/docs/roadmap.md
 
 | # | Item | Status |
 |:-:|:-----|:------|
-| C1 | The binary cache directory keeps the pre-rename `opencode-comments-plugin` name so existing caches are not orphaned; rename when a migration step exists. | later |
