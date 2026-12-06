@@ -29,7 +29,7 @@ const PLATFORM_MAP: Record<string, PlatformInfo> = {
 export function getCacheDir(): string {
   const xdgCache = process.env.XDG_CACHE_HOME
   const base = xdgCache || join(homedir(), ".cache")
-  return join(base, "opencode-comments-plugin", "bin")
+  return join(base, "opencode-guard-plugin", "bin")
 }
 
 export function getCachedBinaryPath(version?: string | null): string | null {
@@ -264,7 +264,7 @@ const TEST_LATEST_URL = `https://github.com/${TEST_REPO}/releases/latest`
 export function getTestCheckerCacheDir(): string {
   const xdgCache = process.env.XDG_CACHE_HOME
   const base = xdgCache || join(homedir(), ".cache")
-  return join(base, "opencode-comments-plugin", "test-checker")
+  return join(base, "opencode-guard-plugin", "test-checker")
 }
 
 export function getTestCheckerBinaryName(): string {

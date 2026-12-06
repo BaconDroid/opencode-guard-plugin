@@ -14,7 +14,7 @@ const version = COMMENT_CHECKER_FALLBACK_VERSION
 
 const modePath = join(cacheRoot, "mode")
 const logPath = join(cacheRoot, "log")
-const cacheBase = join(cacheRoot, "opencode-comments-plugin", "bin")
+const cacheBase = join(cacheRoot, "opencode-guard-plugin", "bin")
 const binaryDir = join(cacheBase, version)
 const binaryPath = join(binaryDir, process.platform === "win32" ? "comment-checker.exe" : "comment-checker")
 
@@ -43,7 +43,7 @@ chmodSync(binaryPath, 0o755)
 // mirrors the real contract: a human message plus a `<findings>` XML block on
 // stderr and exit 2; on success a message on stderr and exit 0.
 const testVersion = "0.1.0"
-const testCacheBase = join(cacheRoot, "opencode-comments-plugin", "test-checker")
+const testCacheBase = join(cacheRoot, "opencode-guard-plugin", "test-checker")
 const testBinaryDir = join(testCacheBase, testVersion)
 const testBinaryPath = join(testBinaryDir, process.platform === "win32" ? "test-checker.exe" : "test-checker")
 const testModePath = join(cacheRoot, "test-mode")

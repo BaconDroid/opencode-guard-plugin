@@ -8,9 +8,9 @@ import { buildRuleChecks } from "./index"
 import { LEGACY_RULE_ALIASES, resolveRuleSeverity } from "./rule-ids"
 import { resolveRuleConfig } from "../../core/config"
 
-// Independent oracle: the test-checker README `## Rules` paragraph at main
-// 60e58e0. Kept as a literal so this test still fails if the generated JSON
-// loses an id while the tc checkout is unavailable (e.g. in CI).
+// Independent oracle: the test-checker README `## Rules` paragraph at the ref
+// EXPECTED_REF asserts. Kept as a literal so this test still fails if the
+// generated JSON loses an id while the tc checkout is unavailable (e.g. in CI).
 const AUTHORITATIVE_RULE_IDS = [
   "skip-added",
   "focus-added",
@@ -62,7 +62,7 @@ const readmePath = join(tcRepo, "README.md")
 const hasReadme = existsSync(readmePath)
 if (!hasReadme) console.warn(`[binary-rule-ids] skipping README comparison: ${readmePath} not found (set TC_REPO to a test-checker checkout)`)
 
-test("the contract JSON is well formed, unique and points at tc main 9c98397", () => {
+test(`the contract JSON is well formed, unique and points at tc main ${EXPECTED_REF.slice(0, 7)}`, () => {
   expect(binaryRuleIds.source).toBe("BaconDroid/test-checker")
   expect(binaryRuleIds.ref).toBe(EXPECTED_REF)
   expect(Array.isArray(binaryRuleIds.rules)).toBe(true)

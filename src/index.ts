@@ -44,11 +44,8 @@ const DEFAULT_TEST_CHECKS = buildRuleChecks(false)
 // and their tests pin that shape. `setup` is the only place that knows about the
 // V2 host event shapes; these helpers keep that translation in one spot.
 
-/** Arguments the factory needs from the host: the project directory and, for the
- * parser adapter, a client that can run one model prompt. */
 export interface PluginHooksInput {
   directory?: string
-  client?: unknown
 }
 
 /** One custom tool as `tool({ description, args, execute })` builds it. */
@@ -347,33 +344,7 @@ export async function createHooks(input: PluginHooksInput, options?: unknown): P
 export const CommentCheckerPlugin = Plugin.define({
   id: "opencode-guard-plugin",
   async setup(ctx) {
-    // V1 handed this client to the (since removed) judge runner; the parser adapter still
-    // threads one generation through it, and `create` only mints the token.
-    const client = {
-      session: {
-        create: async () => ({ data: { id: "opencode-guard-plugin-parser" } }),
-        prompt: async (request: { body?: Record<string, any> }) => {
-          const body = request?.body ?? {}
-          const system = typeof body.system === "string" ? body.system : ""
-          const parts = Array.isArray(body.parts) ? body.parts : []
-          const user = parts
-            .filter((part: any) => part && part.type === "text" && typeof part.text === "string")
-            .map((part: any) => part.text as string)
-            .join("\n")
-          const prompt = system.length > 0 ? `${system}\n\n${user}` : user
-          const configured = body.model
-          const model =
-            configured && typeof configured === "object" && typeof configured.modelID === "string"
-              ? { providerID: String(configured.providerID), id: configured.modelID }
-              : undefined
-          const response = await ctx.generate.text(model === undefined ? { prompt } : { prompt, model })
-          return { data: { parts: [{ type: "text", text: response?.text ?? "" }] } }
-        },
-        delete: async () => ({}),
-      },
-    }
-
-    const hooks = await createHooks({ directory: ctx.location.directory, client }, ctx.options)
+    const hooks = await createHooks({ directory: ctx.location.directory }, ctx.options)
 
     await ctx.tool.hook("execute.before", event =>
       hooks["tool.execute.before"]?.(

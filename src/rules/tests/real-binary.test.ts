@@ -1,6 +1,6 @@
 // End-to-end rule-id contract against the real test-checker binary.
 //
-// Set TC_BINARY to a test-checker build (tc main 60e58e0):
+// Set TC_BINARY to a test-checker build:
 //   TC_BINARY=/path/to/test-checker bun test src/rules/tests/real-binary.test.ts
 //
 // The guard is the same before/after path the plugin hook uses; only the engine
@@ -12,6 +12,7 @@ import { join } from "node:path"
 import { createTestGuard, type ResolvedTestGuard } from "../../core/dispatch"
 import { runTestChecker } from "../../cli"
 import type { HookInput } from "../../types"
+import binaryRuleIds from "./binary-rule-ids.json"
 import { buildRuleChecks } from "./index"
 import { DEFAULT_TEST_PATTERNS } from "./patterns"
 
@@ -19,7 +20,7 @@ const tcBinary = process.env.TC_BINARY
 const hasBinary = typeof tcBinary === "string" && tcBinary.length > 0 && existsSync(tcBinary)
 if (!hasBinary) {
   console.warn(
-    "[real-binary] skipping: set TC_BINARY to a test-checker build (tc main 60e58e0), e.g. " +
+    `[real-binary] skipping: set TC_BINARY to a test-checker build (tc main ${binaryRuleIds.ref.slice(0, 7)}), e.g. ` +
       "TC_BINARY=/var/home/bacon/targets/tc-plugin/release/test-checker",
   )
 }
@@ -56,7 +57,7 @@ const CASES: Case[] = [
     args: { content: "it('x', () => {\n  expect(1).toBe(1);\n});\n" },
   },
   {
-    // tc main 60e58e0 added allow-invalid; an invalid suppression marker must
+    // tc main e48bffc added allow-invalid; an invalid suppression marker must
     // reach the user instead of being filtered as an unknown id.
     rule: "allow-invalid",
     tool: "edit",
