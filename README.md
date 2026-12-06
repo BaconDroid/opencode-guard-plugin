@@ -9,11 +9,20 @@ discourages weakened tests. Both surface their findings in tool output.
 
 ## Origin
 
-The comment guard derives from the comment-checker hook in
-[oh-my-opencode](https://github.com/code-yeongyu/oh-my-opencode), through
-[`ajoslin/opencode-comments-plugin`](https://github.com/ajoslin/opencode-comments-plugin).
-This is an independent project maintained by BaconDroid; the test guard, the
-audit tooling and the opt-in analyzers are original work.
+This is an independent repository that shares history with upstream
+[`ajoslin/opencode-comments-plugin`](https://github.com/ajoslin/opencode-comments-plugin);
+the two have diverged (the upstream has no test guard, no audit tooling and no
+opt-in analyzers, and the comment guard here derives from the `comment-checker`
+hook in [oh-my-opencode](https://github.com/code-yeongyu/oh-my-opencode)). Review
+upstream by hand and port only convention-following, non-superseded changes:
+
+```bash
+git remote add upstream https://github.com/ajoslin/opencode-comments-plugin.git
+git fetch upstream && git log --oneline master..upstream/master
+```
+
+Related hooks and the ported rule sources are listed in
+[`docs/related-projects.md`](docs/related-projects.md).
 
 ## Install
 
