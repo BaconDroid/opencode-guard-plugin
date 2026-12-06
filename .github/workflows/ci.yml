@@ -15,7 +15,21 @@ jobs:
           bun-version: latest
       - run: bun install --frozen-lockfile
       - run: bun run typecheck
+      - name: fetch test-checker release (advisory)
+        continue-on-error: true
+        run: |
+          tag="$(curl -fsSI -o /dev/null -w '%{redirect_url}' \
+            https://github.com/BaconDroid/test-checker/releases/latest | xargs basename)"
+          asset="test-checker_${tag}_linux_amd64.tar.gz"
+          curl -fsSL -o "$RUNNER_TEMP/test-checker.tar.gz" \
+            "https://github.com/BaconDroid/test-checker/releases/download/$tag/$asset"
+          tar -xzf "$RUNNER_TEMP/test-checker.tar.gz" -C "$RUNNER_TEMP"
+          "$RUNNER_TEMP/test-checker" --version
+          echo "TC_BINARY=$RUNNER_TEMP/test-checker" >> "$GITHUB_ENV"
       - run: bun test
+      - name: report real-binary coverage
+        if: env.TC_BINARY == ''
+        run: echo "::warning::real-binary tests skipped - no test-checker release was fetched"
       - run: bun run build
       # Advisory only — NOT a required check. A stale or unreachable
       # test-checker checkout must never block an unrelated PR.
