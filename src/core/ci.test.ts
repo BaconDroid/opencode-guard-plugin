@@ -119,3 +119,33 @@ test("runCommentDiffCheck is silent when the checker reports nothing", async () 
   expect(result.count).toBe(0)
   expect(result.output).toContain("No findings.")
 })
+
+test("runCommentDiffCheck reports a checker that did not run instead of a clean diff", async () => {
+  writeFileSync(join(dir, "a.ts"), "const a = 1\n")
+  git(["add", "."])
+  git(["commit", "-m", "init"])
+  writeFileSync(join(dir, "a.ts"), "const a = 1\n// explain\n")
+
+  const result = await runCommentDiffCheck({ directory: dir, base: "HEAD" }, {
+    runCheck: async () => ({ hasComments: false, message: "", didNotRun: { reason: "binary not found" } }),
+  })
+  expect(result.count).toBe(0)
+  expect(result.output).toContain("## Did not run")
+  expect(result.output).toContain("binary not found")
+  expect(result.output).toContain("the check never ran")
+  expect(result.output).not.toContain("No findings.")
+})
+
+test("runCommentDiffCheck reports did_not_run in json", async () => {
+  writeFileSync(join(dir, "a.ts"), "const a = 1\n")
+  git(["add", "."])
+  git(["commit", "-m", "init"])
+  writeFileSync(join(dir, "a.ts"), "const a = 1\n// explain\n")
+
+  const result = await runCommentDiffCheck({ directory: dir, base: "HEAD", format: "json" }, {
+    runCheck: async () => ({ hasComments: false, message: "", didNotRun: { reason: "binary not found" } }),
+  })
+  const parsed = JSON.parse(result.output) as { comments: unknown[]; did_not_run: string[] }
+  expect(parsed.comments).toHaveLength(0)
+  expect(parsed.did_not_run.join()).toContain("binary not found")
+})

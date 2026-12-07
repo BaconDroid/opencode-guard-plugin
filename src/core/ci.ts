@@ -177,7 +177,9 @@ export interface CommentDiffResult {
 
 async function defaultCommentCheck(change: ExtractedChange, directory: string): Promise<CheckResult> {
   const cliPath = await getCommentCheckerPath()
-  if (!cliPath || !existsSync(cliPath)) return { hasComments: false, message: "" }
+  if (!cliPath || !existsSync(cliPath)) {
+    return { hasComments: false, message: "", didNotRun: { reason: "comment-checker binary not found" } }
+  }
   return runCommentChecker(
     commentHookInput({
       sessionID: "guard-check",
@@ -201,11 +203,14 @@ export async function runCommentDiffCheck(
   )
 
   const entries: Array<{ file: string; message: string }> = []
+  const didNotRun = new Set<string>()
   for (const change of changes) {
     try {
       const result = await runCheck(change)
+      const file = relative(directory, change.filePath) || change.filePath
+      if (result.didNotRun) didNotRun.add(`${file}: ${result.didNotRun.reason}`)
       if (result.hasComments && result.message) {
-        entries.push({ file: relative(directory, change.filePath) || change.filePath, message: result.message })
+        entries.push({ file, message: result.message })
       }
     } catch {
       // fail-open: a failing check never breaks the CLI
@@ -213,10 +218,24 @@ export async function runCommentDiffCheck(
   }
 
   if (options.format === "json") {
-    return { output: JSON.stringify({ comments: entries }, null, 2), count: entries.length }
+    return {
+      output: JSON.stringify({ comments: entries, did_not_run: [...didNotRun] }, null, 2),
+      count: entries.length,
+    }
   }
 
   const header = `# Comment guard check (${base})`
-  const body = entries.length === 0 ? "No findings." : entries.map(entry => `## ${entry.file}\n\n${entry.message}`).join("\n\n")
-  return { output: `${header}\n\n${body}`, count: entries.length }
+  const notes: string[] = []
+  if (didNotRun.size > 0) {
+    notes.push("## Did not run", "", ...[...didNotRun].map(reason => `- ${reason}`), "")
+    notes.push("Nothing below is evidence of a clean diff: the check never ran.")
+    notes.push("")
+  }
+  const body =
+    entries.length === 0
+      ? didNotRun.size > 0
+        ? "No findings, but the check did not run - see Did not run above."
+        : "No findings."
+      : entries.map(entry => `## ${entry.file}\n\n${entry.message}`).join("\n\n")
+  return { output: `${header}\n\n${[...notes, body].filter(Boolean).join("\n")}`, count: entries.length }
 }

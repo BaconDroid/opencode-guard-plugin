@@ -2464,8 +2464,9 @@ ${body}` };
 }
 async function defaultCommentCheck(change, directory) {
   const cliPath = await getCommentCheckerPath();
-  if (!cliPath || !existsSync4(cliPath))
-    return { hasComments: false, message: "" };
+  if (!cliPath || !existsSync4(cliPath)) {
+    return { hasComments: false, message: "", didNotRun: { reason: "comment-checker binary not found" } };
+  }
   return runCommentChecker(commentHookInput({
     sessionID: "guard-check",
     toolName: "Edit",
@@ -2479,26 +2480,40 @@ async function runCommentDiffCheck(options, deps = {}) {
   const runCheck = deps.runCheck ?? ((change) => defaultCommentCheck(change, directory));
   const changes = diffChanges(directory, base).filter((change) => isSupportedLanguage(change.language) && change.addedLines.length > 0);
   const entries = [];
+  const didNotRun = new Set;
   for (const change of changes) {
     try {
       const result = await runCheck(change);
+      const file = relative2(directory, change.filePath) || change.filePath;
+      if (result.didNotRun)
+        didNotRun.add(`${file}: ${result.didNotRun.reason}`);
       if (result.hasComments && result.message) {
-        entries.push({ file: relative2(directory, change.filePath) || change.filePath, message: result.message });
+        entries.push({ file, message: result.message });
       }
     } catch {}
   }
   if (options.format === "json") {
-    return { output: JSON.stringify({ comments: entries }, null, 2), count: entries.length };
+    return {
+      output: JSON.stringify({ comments: entries, did_not_run: [...didNotRun] }, null, 2),
+      count: entries.length
+    };
   }
   const header = `# Comment guard check (${base})`;
-  const body = entries.length === 0 ? "No findings." : entries.map((entry) => `## ${entry.file}
+  const notes = [];
+  if (didNotRun.size > 0) {
+    notes.push("## Did not run", "", ...[...didNotRun].map((reason) => `- ${reason}`), "");
+    notes.push("Nothing below is evidence of a clean diff: the check never ran.");
+    notes.push("");
+  }
+  const body = entries.length === 0 ? didNotRun.size > 0 ? "No findings, but the check did not run - see Did not run above." : "No findings." : entries.map((entry) => `## ${entry.file}
 
 ${entry.message}`).join(`
 
 `);
   return { output: `${header}
 
-${body}`, count: entries.length };
+${[...notes, body].filter(Boolean).join(`
+`)}`, count: entries.length };
 }
 
 // src/core/config.ts
