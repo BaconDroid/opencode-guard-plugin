@@ -66,9 +66,17 @@ test("classifyComment removes agent memos and keeps rationale", () => {
 
 test("auditComments uses the injected checker and rejects placeholders", async () => {
   const file = join(dir, "a.test.ts")
-  const findings = await auditComments(
+  const { findings } = await auditComments(
     { filePath: file, display: "a.test.ts", language: "ts" },
-    { runCheck: async () => [{ line: 1, text: "// changed" }, { line: 2, text: "TODO" }, { line: 3, text: "placeholder" }] },
+    {
+      runCheck: async () => ({
+        findings: [
+          { line: 1, text: "// changed" },
+          { line: 2, text: "TODO" },
+          { line: 3, text: "placeholder" },
+        ],
+      }),
+    },
   )
   expect(findings).toHaveLength(1)
   expect(findings[0]!.action).toBe("remove")
@@ -77,7 +85,7 @@ test("auditComments uses the injected checker and rejects placeholders", async (
 test("runAudit emits a markdown report", async () => {
   const out = await runAudit(
     { scope: "tests", paths: [dir], directory: dir, getConfig: config, includeAdvisory: false },
-    { runCheck: async () => [] },
+    { runCheck: async () => ({ findings: [] }) },
   )
   expect(out).toContain("# Test guard audit")
   expect(out).toContain("empty-test")
@@ -86,7 +94,7 @@ test("runAudit emits a markdown report", async () => {
 test("runAudit emits valid json when asked", async () => {
   const out = await runAudit(
     { scope: "tests", paths: [dir], directory: dir, getConfig: config, format: "json" },
-    { runCheck: async () => [] },
+    { runCheck: async () => ({ findings: [] }) },
   )
   const parsed = JSON.parse(out) as AuditReport
   expect(Array.isArray(parsed.tests)).toBe(true)
@@ -104,7 +112,7 @@ test("audit selects Ruby and Java tests and treats a harness path as harness", a
 
   const out = await runAudit(
     { scope: "tests", paths: [d], directory: d, format: "json", getConfig: () => ({ ...config(), testPatterns: [] }) },
-    { runCheck: async () => [] },
+    { runCheck: async () => ({ findings: [] }) },
   )
   const parsed = JSON.parse(out) as AuditReport
   const files = parsed.tests.map(finding => finding.filePath)
@@ -120,22 +128,69 @@ test("audit reports cross-file duplicate tests", async () => {
   writeFileSync(join(d, "b.test.ts"), body)
   const out = await runAudit(
     { scope: "tests", paths: [d], directory: d, format: "json", getConfig: config },
-    { runCheck: async () => [] },
+    { runCheck: async () => ({ findings: [] }) },
   )
   const parsed = JSON.parse(out) as AuditReport
   expect(parsed.tests.filter(t => t.rule === "duplicate-test").length).toBeGreaterThan(0)
 })
 
 test("renderAudit says nothing to do on an empty report", () => {
-  const report: AuditReport = { scope: "both", comments: [], tests: [], skipped: [], generatedAt: "now" }
+  const report: AuditReport = {
+    scope: "both",
+    comments: [],
+    tests: [],
+    skipped: [],
+    didNotRun: [],
+    generatedAt: "now",
+  }
   expect(renderAudit(report)).toContain("No findings")
 })
 
 test("audit never mutates files", async () => {
   const before = await Bun.file(join(dir, "a.test.ts")).text()
-  await runAudit({ scope: "both", paths: [dir], directory: dir, getConfig: config }, { runCheck: async () => [] })
+  await runAudit({ scope: "both", paths: [dir], directory: dir, getConfig: config }, { runCheck: async () => ({ findings: [] }) })
   const after = await Bun.file(join(dir, "a.test.ts")).text()
   expect(after).toBe(before)
+})
+
+test("audit reports a check that did not run instead of a clean file", async () => {
+  const out = await runAudit(
+    { scope: "comments", paths: [dir], directory: dir, getConfig: config },
+    { runCheck: async () => ({ findings: [], didNotRun: "comment-checker binary not found" }) },
+  )
+  expect(out).toContain("## Did not run")
+  expect(out).toContain("comment-checker binary not found")
+  expect(out).toContain("the check never ran")
+  expect(out).not.toContain("Nothing to clean up.")
+})
+
+test("audit distinguishes a real clean run from a check that did not run", async () => {
+  const out = await runAudit(
+    { scope: "comments", paths: [dir], directory: dir, getConfig: config },
+    { runCheck: async () => ({ findings: [] }) },
+  )
+  expect(out).toContain("No findings. Nothing to clean up.")
+  expect(out).not.toContain("## Did not run")
+})
+
+test("renderAudit says so when nothing clears the confidence bar", () => {
+  const advisory: AuditReport = {
+    scope: "comments",
+    comments: [
+      { filePath: "a.ts", line: 1, action: "remove", confidence: "low", text: "// x" },
+    ],
+    tests: [],
+    skipped: [],
+    didNotRun: [],
+    generatedAt: "now",
+  }
+  expect(renderAudit(advisory)).toContain("No high-confidence cleanup")
+
+  const confident: AuditReport = {
+    ...advisory,
+    comments: [{ ...advisory.comments[0]!, confidence: "high" }],
+  }
+  expect(renderAudit(confident)).not.toContain("No high-confidence cleanup")
 })
 
 test("parseCleanupSummary reads removed, kept and note lines", () => {
