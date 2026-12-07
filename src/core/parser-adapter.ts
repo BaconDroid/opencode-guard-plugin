@@ -11,7 +11,10 @@ import { parseJsonSlice, sliceBetween, tryParseJson } from "./json"
 import { createDebugLog } from "./debug"
 import { runShellCommand } from "./runner"
 
-const debugLog = createDebugLog("guard:parser", process.env.TEST_GUARD_DEBUG === "1")
+const debugLog = createDebugLog(
+  "guard:parser",
+  process.env.TEST_GUARD_DEBUG === "1" || process.env.COMMENT_CHECKER_DEBUG === "1",
+)
 
 export type ParserAdapterConfig = CommandAdapterConfig
 

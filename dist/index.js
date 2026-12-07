@@ -3310,7 +3310,7 @@ function parseJsonSlice(raw, open, close) {
 }
 
 // src/core/parser-adapter.ts
-var debugLog5 = createDebugLog("guard:parser", process.env.TEST_GUARD_DEBUG === "1");
+var debugLog5 = createDebugLog("guard:parser", process.env.TEST_GUARD_DEBUG === "1" || process.env.COMMENT_CHECKER_DEBUG === "1");
 function buildParserPayload(changes) {
   const files = [];
   for (const change of changes) {
@@ -3391,7 +3391,7 @@ function createGuardParseTool(controller) {
 }
 
 // src/core/mutation.ts
-var debugLog6 = createDebugLog("guard:mutation", process.env.TEST_GUARD_DEBUG === "1");
+var debugLog6 = createDebugLog("guard:mutation", process.env.TEST_GUARD_DEBUG === "1" || process.env.COMMENT_CHECKER_DEBUG === "1");
 function isSurvivor(status) {
   const normalized = status.toLowerCase();
   return normalized === "survived" || normalized === "nocoverage" || normalized === "no coverage" || normalized === "timeout";

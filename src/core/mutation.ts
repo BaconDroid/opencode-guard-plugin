@@ -7,7 +7,10 @@ import { createDebugLog } from "./debug"
 import { createIdleAdvisory, idleMessages, type IdleAdvisoryController } from "./idle-advisory"
 import { runShellCommand } from "./runner"
 
-const debugLog = createDebugLog("guard:mutation", process.env.TEST_GUARD_DEBUG === "1")
+const debugLog = createDebugLog(
+  "guard:mutation",
+  process.env.TEST_GUARD_DEBUG === "1" || process.env.COMMENT_CHECKER_DEBUG === "1",
+)
 
 export type MutationConfig = CommandAdapterConfig
 
