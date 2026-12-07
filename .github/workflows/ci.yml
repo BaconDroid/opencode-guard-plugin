@@ -15,6 +15,15 @@ jobs:
           bun-version: latest
       - run: bun install --frozen-lockfile
       - run: bun run typecheck
+      # The plugin loads from the committed dist/, so a source change that ships
+      # without a rebuild ships code that never runs.
+      - name: build
+        run: |
+          bun run build
+          git diff --exit-code -- dist/ || {
+            echo "::error::dist/ is stale: run 'bun run build' and commit the result"
+            exit 1
+          }
       - name: fetch test-checker release (advisory)
         continue-on-error: true
         run: |
@@ -30,8 +39,7 @@ jobs:
       - name: report real-binary coverage
         if: env.TC_BINARY == ''
         run: echo "::warning::real-binary tests skipped - no test-checker release was fetched"
-      - run: bun run build
-      # Advisory only — NOT a required check. A stale or unreachable
+      # Advisory only - NOT a required check. A stale or unreachable
       # test-checker checkout must never block an unrelated PR.
       - name: rule-id contract (advisory)
         continue-on-error: true
