@@ -3310,6 +3310,7 @@ function parseJsonSlice(raw, open, close) {
 }
 
 // src/core/parser-adapter.ts
+var debugLog5 = createDebugLog("guard:parser", process.env.TEST_GUARD_DEBUG === "1");
 function buildParserPayload(changes) {
   const files = [];
   for (const change of changes) {
@@ -3353,7 +3354,11 @@ ${lines.join(`
 }
 async function defaultRun(command, payload, timeoutMs) {
   const outcome = await runShellCommand(command, { stdin: payload, timeoutMs });
-  return outcome === "timeout" ? "" : outcome.stdout;
+  if (outcome === "timeout")
+    throw new Error(`parser timed out after ${timeoutMs}ms`);
+  if (outcome.exitCode !== 0)
+    throw new Error(`parser exited ${outcome.exitCode}`);
+  return outcome.stdout;
 }
 async function runParserAdapter(changes, config, run = defaultRun) {
   if (!config.enabled || !config.command)
@@ -3364,7 +3369,8 @@ async function runParserAdapter(changes, config, run = defaultRun) {
   try {
     const raw = await run(config.command, payload, config.timeoutMs ?? 30000);
     return parseParserFindings(raw);
-  } catch {
+  } catch (error) {
+    debugLog5("external parser failed, reporting no findings:", error);
     return [];
   }
 }
@@ -3385,6 +3391,7 @@ function createGuardParseTool(controller) {
 }
 
 // src/core/mutation.ts
+var debugLog6 = createDebugLog("guard:mutation", process.env.TEST_GUARD_DEBUG === "1");
 function isSurvivor(status) {
   const normalized = status.toLowerCase();
   return normalized === "survived" || normalized === "nocoverage" || normalized === "no coverage" || normalized === "timeout";
@@ -3393,12 +3400,15 @@ function parseMutationReport(raw) {
   let parsed;
   try {
     parsed = JSON.parse(raw);
-  } catch {
+  } catch (error) {
+    debugLog6("mutation report is not valid JSON, reporting no survivors:", error);
     return [];
   }
   const root = asRecord(parsed);
-  if (!root)
+  if (!root) {
+    debugLog6("mutation report is not an object, reporting no survivors");
     return [];
+  }
   const files = root.files;
   if (Array.isArray(files) || asRecord(files)) {
     const survivors = [];
@@ -3441,6 +3451,7 @@ function parseMutationReport(raw) {
     }
     return survivors;
   }
+  debugLog6("unrecognised mutation report shape, reporting no survivors");
   return [];
 }
 async function runMutationCheck(command, options = {}) {
@@ -3481,7 +3492,7 @@ function createMutationAdapter(options) {
 }
 
 // src/rules/comments/index.ts
-var debugLog5 = createDebugLog("comment-guard", process.env.COMMENT_CHECKER_DEBUG === "1");
+var debugLog7 = createDebugLog("comment-guard", process.env.COMMENT_CHECKER_DEBUG === "1");
 var MATCHERS2 = bypassMatchers("comment-guard");
 function bypassState(newText, oldText, language) {
   const bypass = applyBypass(newText, MATCHERS2);
@@ -3516,7 +3527,7 @@ function createCommentBinaryAnalyzer(getConfig, run = runCommentChecker, resolve
       const config = getConfig();
       const cliPath = await resolvePath();
       if (!cliPath)
-        debugLog5("comment-checker path not resolved; the engine will report did-not-run");
+        debugLog7("comment-checker path not resolved; the engine will report did-not-run");
       const hookInput = commentHookInput({
         sessionID: ctx.sessionID,
         toolName: ctx.tool,
@@ -3558,7 +3569,7 @@ function createCommentGuard(getConfig, deps = {}) {
       const filePath = toolInput.file_path ?? "";
       const bypass = bypassState(change.newText, change.oldText, detectLanguage(filePath));
       if (bypass.suppress) {
-        debugLog5("comment guard bypassed for", filePath);
+        debugLog7("comment guard bypassed for", filePath);
         if (bypass.notes.length > 0)
           appendGuardMessage(output, commentBypassFooter(filePath, bypass.notes));
         return;
@@ -3566,7 +3577,7 @@ function createCommentGuard(getConfig, deps = {}) {
       budget.setMaxWarningsPerFile(maxWarningsPerFile);
       budget.setDedupWindowMs(dedupWindowMs);
       if (!budget.shouldEmit(sessionID, COMMENT_RULE, filePath)) {
-        debugLog5("warning budget spent for", filePath);
+        debugLog7("warning budget spent for", filePath);
         return;
       }
       const results = await registry.run("after", {
@@ -3585,17 +3596,17 @@ function createCommentGuard(getConfig, deps = {}) {
           appendGuardMessage(output, commentBypassFooter(filePath, bypass.notes));
       }
     } catch (err) {
-      debugLog5("comment check failed:", err);
+      debugLog7("comment check failed:", err);
     }
   }
   async function checkApplyPatch(sessionID, output) {
     if (output.output.toLowerCase().startsWith("error")) {
-      debugLog5("skipping due to tool failure in output");
+      debugLog7("skipping due to tool failure in output");
       return;
     }
     for (const change of extractPatchChanges(output.metadata)) {
       if (change.isDelete || change.newText.length === 0) {
-        debugLog5("no file path or no added lines in patch entry for apply_patch");
+        debugLog7("no file path or no added lines in patch entry for apply_patch");
         continue;
       }
       if (!isCheckedPath(change.filePath, getConfig().paths))
@@ -3619,11 +3630,11 @@ function createCommentGuard(getConfig, deps = {}) {
       pendingCalls.prune();
       const filePath = firstString(output.args, "filePath", "file_path", "path");
       if (!filePath) {
-        debugLog5("no filePath found for tool:", toolLower);
+        debugLog7("no filePath found for tool:", toolLower);
         return;
       }
       if (!isCheckedPath(filePath, getConfig().paths)) {
-        debugLog5("path not in comment_checker.paths; skipping:", filePath);
+        debugLog7("path not in comment_checker.paths; skipping:", filePath);
         return;
       }
       let preimage;
@@ -3632,7 +3643,7 @@ function createCommentGuard(getConfig, deps = {}) {
       }
       pendingCalls.set(input.callID, { args: output.args, preimage });
     } catch (err) {
-      debugLog5("before failed (fail-open):", err);
+      debugLog7("before failed (fail-open):", err);
     }
   }
   async function after(input, output) {
@@ -3654,7 +3665,7 @@ function createCommentGuard(getConfig, deps = {}) {
       budget.touch(input.sessionID);
       const isToolFailure = output.output.toLowerCase().startsWith("error");
       if (isToolFailure) {
-        debugLog5("skipping due to tool failure in output");
+        debugLog7("skipping due to tool failure in output");
         return;
       }
       const change = extractToolChange(toolLower, pendingCall.args, pendingCall.preimage);
@@ -3662,7 +3673,7 @@ function createCommentGuard(getConfig, deps = {}) {
         return;
       const filePath = firstString(pendingCall.args, "filePath", "file_path", "path") ?? "";
       if (toolLower === "write" && pendingCall.preimage !== undefined && !hasNewCommentLines(change.oldText, change.newText, filePath)) {
-        debugLog5("no new comment lines in write; skipping");
+        debugLog7("no new comment lines in write; skipping");
         return;
       }
       await reportComments(input.sessionID, toolLower.charAt(0).toUpperCase() + toolLower.slice(1), {
@@ -3673,7 +3684,7 @@ function createCommentGuard(getConfig, deps = {}) {
         edits: pendingCall.args.edits
       }, output, { oldText: change.oldText, newText: change.newText });
     } catch (err) {
-      debugLog5("after failed (fail-open):", err);
+      debugLog7("after failed (fail-open):", err);
     }
   }
   return { before, after };

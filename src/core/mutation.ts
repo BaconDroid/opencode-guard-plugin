@@ -3,8 +3,11 @@
 // Opt-in, fail-open, never destructive.
 
 import { asRecord, type CommandAdapterConfig } from "./config"
+import { createDebugLog } from "./debug"
 import { createIdleAdvisory, idleMessages, type IdleAdvisoryController } from "./idle-advisory"
 import { runShellCommand } from "./runner"
+
+const debugLog = createDebugLog("guard:mutation", process.env.TEST_GUARD_DEBUG === "1")
 
 export type MutationConfig = CommandAdapterConfig
 
@@ -32,12 +35,16 @@ export function parseMutationReport(raw: string): MutationSurvivor[] {
   let parsed: unknown
   try {
     parsed = JSON.parse(raw)
-  } catch {
+  } catch (error) {
+    debugLog("mutation report is not valid JSON, reporting no survivors:", error)
     return []
   }
 
   const root = asRecord(parsed)
-  if (!root) return []
+  if (!root) {
+    debugLog("mutation report is not an object, reporting no survivors")
+    return []
+  }
 
   const files = root.files
   if (Array.isArray(files) || asRecord(files)) {
@@ -81,6 +88,7 @@ export function parseMutationReport(raw: string): MutationSurvivor[] {
     return survivors
   }
 
+  debugLog("unrecognised mutation report shape, reporting no survivors")
   return []
 }
 
