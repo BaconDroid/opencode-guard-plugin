@@ -8,7 +8,10 @@ import type { ExtractedChange } from "./diff"
 import { parseAdvisoryFindings } from "./advisory-findings"
 import { createAdvisoryTool, createIdleAdvisory, idleMessages, type IdleAdvisoryController } from "./idle-advisory"
 import { parseJsonSlice, sliceBetween, tryParseJson } from "./json"
+import { createDebugLog } from "./debug"
 import { runShellCommand } from "./runner"
+
+const debugLog = createDebugLog("guard:parser", process.env.TEST_GUARD_DEBUG === "1")
 
 export type ParserAdapterConfig = CommandAdapterConfig
 
@@ -76,7 +79,12 @@ export function formatParserFindings(findings: ParserFinding[]): string {
 
 async function defaultRun(command: string, payload: string, timeoutMs: number): Promise<string> {
   const outcome = await runShellCommand(command, { stdin: payload, timeoutMs })
-  return outcome === "timeout" ? "" : outcome.stdout
+  // A non-zero exit or a timeout is a check that did not happen. Returning the
+  // empty stdout here would report it as "no findings", so let the caller's
+  // catch log it instead.
+  if (outcome === "timeout") throw new Error(`parser timed out after ${timeoutMs}ms`)
+  if (outcome.exitCode !== 0) throw new Error(`parser exited ${outcome.exitCode}`)
+  return outcome.stdout
 }
 
 export async function runParserAdapter(
@@ -91,7 +99,8 @@ export async function runParserAdapter(
   try {
     const raw = await run(config.command, payload, config.timeoutMs ?? 30_000)
     return parseParserFindings(raw)
-  } catch {
+  } catch (error) {
+    debugLog("external parser failed, reporting no findings:", error)
     return []
   }
 }
