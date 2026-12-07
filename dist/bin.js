@@ -2908,37 +2908,40 @@ function readText(filePath) {
 }
 async function defaultRunCheck(filePath, content) {
   const cliPath = await getCommentCheckerPath();
-  if (!cliPath)
-    return [];
+  if (!cliPath) {
+    return { findings: [], didNotRun: "comment-checker binary not found" };
+  }
   const result = await runCommentChecker(commentHookInput({
     sessionID: "guard-audit",
     toolName: "Write",
     cwd: process.cwd(),
     toolInput: { file_path: filePath, content }
   }));
+  if (result.didNotRun)
+    return { findings: [], didNotRun: result.didNotRun.reason };
   if (!result.hasComments)
-    return [];
-  return parseCommentsXml(result.message);
+    return { findings: [] };
+  return { findings: parseCommentsXml(result.message) };
 }
 async function auditComments(file, deps = {}) {
   const content = readText(file.filePath);
   if (content === undefined)
-    return [];
+    return { findings: [] };
   const runCheck = deps.runCheck ?? defaultRunCheck;
-  let raw = [];
+  let outcome;
   try {
-    raw = await runCheck(file.filePath, content);
-  } catch {
-    return [];
+    outcome = await runCheck(file.filePath, content);
+  } catch (error) {
+    return { findings: [], didNotRun: error instanceof Error ? error.message : "checker failed" };
   }
   const findings = [];
-  for (const comment of raw) {
+  for (const comment of outcome.findings) {
     if (!validExcerpt(comment.text))
       continue;
     const { action, confidence } = classifyComment(comment.text);
     findings.push({ filePath: file.filePath, line: comment.line, action, confidence, text: comment.text });
   }
-  return findings;
+  return outcome.didNotRun ? { findings, didNotRun: outcome.didNotRun } : { findings };
 }
 function renderAudit(report, format = "markdown") {
   if (format === "json")
@@ -2977,8 +2980,24 @@ function renderAudit(report, format = "markdown") {
       lines.push(`- ${skipped}`);
     lines.push("");
   }
+  if (report.didNotRun.length > 0) {
+    lines.push("## Did not run");
+    lines.push("");
+    for (const reason of report.didNotRun)
+      lines.push(`- ${reason}`);
+    lines.push("");
+    lines.push("Nothing below is evidence of a clean file: the check never ran.");
+    lines.push("");
+  }
   if (report.comments.length === 0 && report.tests.length === 0) {
-    lines.push("No findings. Nothing to clean up.");
+    lines.push(report.didNotRun.length > 0 ? "No findings, but the check did not run - see Did not run above." : "No findings. Nothing to clean up.");
+  } else {
+    const high = [...report.comments, ...report.tests].filter((finding) => finding.confidence === "high");
+    if (high.length === 0) {
+      lines.push("");
+      lines.push("No high-confidence cleanup: everything listed is advisory. If none of it changes the cost");
+      lines.push("of the next edit, leave it alone rather than tidying for its own sake.");
+    }
   }
   return lines.join(`
 `);
@@ -3019,10 +3038,14 @@ async function runAudit(options, deps = {}) {
   }
   const comments = [];
   const tests = [];
+  const didNotRun = new Set;
   for (const file of audited) {
     try {
       if (scope === "comments" || scope === "both") {
-        comments.push(...await auditComments(file, deps));
+        const outcome = await auditComments(file, deps);
+        comments.push(...outcome.findings);
+        if (outcome.didNotRun)
+          didNotRun.add(`${file.display}: ${outcome.didNotRun}`);
       }
       if (scope === "tests" || scope === "both") {
         tests.push(...auditTestFile(file, includeAdvisory));
@@ -3046,7 +3069,15 @@ async function runAudit(options, deps = {}) {
       });
     }
   }
-  return renderAudit({ scope, comments, tests, skipped, generatedAt: new Date().toISOString(), testCommand: config?.testCommand ?? null }, format);
+  return renderAudit({
+    scope,
+    comments,
+    tests,
+    skipped,
+    didNotRun: [...didNotRun],
+    generatedAt: new Date().toISOString(),
+    testCommand: config?.testCommand ?? null
+  }, format);
 }
 
 // src/cleanup.ts

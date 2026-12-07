@@ -21,6 +21,7 @@ export interface AuditReport {
     comments: CommentFinding[];
     tests: TestAuditFinding[];
     skipped: string[];
+    didNotRun: string[];
     generatedAt: string;
     testCommand?: string | null;
 }
@@ -36,12 +37,19 @@ export declare function classifyComment(text: string): {
 };
 export declare function auditTestFile(file: AuditFile, includeAdvisory: boolean): TestAuditFinding[];
 export interface CommentAuditDeps {
-    runCheck?: (filePath: string, content: string) => Promise<Array<{
+    runCheck?: (filePath: string, content: string) => Promise<CheckOutcome>;
+}
+export interface CheckOutcome {
+    findings: Array<{
         line: number;
         text: string;
-    }>>;
+    }>;
+    didNotRun?: string;
 }
-export declare function auditComments(file: AuditFile, deps?: CommentAuditDeps): Promise<CommentFinding[]>;
+export declare function auditComments(file: AuditFile, deps?: CommentAuditDeps): Promise<{
+    findings: CommentFinding[];
+    didNotRun?: string;
+}>;
 export declare function renderAudit(report: AuditReport, format?: "markdown" | "json"): string;
 export interface AuditRunOptions {
     scope: "comments" | "tests" | "both";
