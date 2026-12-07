@@ -3326,18 +3326,13 @@ function buildParserPayload(changes) {
   return JSON.stringify({ files });
 }
 function parseParserFindings(raw) {
-  const objectSlice = sliceBetween(raw, "{", "}");
-  let parsed;
-  if (objectSlice !== undefined) {
-    parsed = tryParseJson(objectSlice);
-    if (parsed === undefined)
-      return [];
-  } else {
-    parsed = parseJsonSlice(raw, "[", "]");
-    if (parsed === undefined)
-      return [];
+  if (raw.trim().length === 0)
+    return [];
+  const items = parserItems(raw);
+  if (items === undefined) {
+    debugLog5("external parser output has no recognisable findings, reporting none:", raw.slice(0, 200));
+    return [];
   }
-  const items = Array.isArray(parsed) ? parsed : parsed && typeof parsed === "object" && Array.isArray(parsed.findings) ? parsed.findings : [];
   return parseAdvisoryFindings(items, "message").map((finding) => ({
     file: finding.file,
     line: finding.line,
@@ -3345,6 +3340,26 @@ function parseParserFindings(raw) {
     message: finding.text,
     confidence: finding.confidence
   }));
+}
+function parserItems(raw) {
+  const candidates = [];
+  const whole = tryParseJson(raw);
+  if (whole !== undefined)
+    candidates.push(whole);
+  const array = parseJsonSlice(raw, "[", "]");
+  if (array !== undefined)
+    candidates.push(array);
+  const object = parseJsonSlice(raw, "{", "}");
+  if (object !== undefined)
+    candidates.push(object);
+  for (const candidate of candidates) {
+    if (Array.isArray(candidate))
+      return candidate;
+    if (candidate && typeof candidate === "object" && Array.isArray(candidate.findings)) {
+      return candidate.findings;
+    }
+  }
+  return;
 }
 function formatParserFindings(findings) {
   const lines = findings.map((finding) => `- ${finding.file}:${finding.line} [${finding.rule}] ${finding.message} (${finding.confidence})`);
