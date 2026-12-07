@@ -53,6 +53,7 @@ export interface AuditReport {
   comments: CommentFinding[]
   tests: TestAuditFinding[]
   skipped: string[]
+  didNotRun: string[]
   generatedAt: string
   testCommand?: string | null
 }
@@ -233,12 +234,21 @@ function readText(filePath: string): string | undefined {
 }
 
 export interface CommentAuditDeps {
-  runCheck?: (filePath: string, content: string) => Promise<Array<{ line: number; text: string }>>
+  runCheck?: (filePath: string, content: string) => Promise<CheckOutcome>
 }
 
-async function defaultRunCheck(filePath: string, content: string): Promise<Array<{ line: number; text: string }>> {
+// A check run, or the reason it did not happen. Collapsing both into an empty list would report
+// a missing binary as a clean file, which is the silent pass both CONCEPTS.md files forbid.
+export interface CheckOutcome {
+  findings: Array<{ line: number; text: string }>
+  didNotRun?: string
+}
+
+async function defaultRunCheck(filePath: string, content: string): Promise<CheckOutcome> {
   const cliPath = await getCommentCheckerPath()
-  if (!cliPath) return []
+  if (!cliPath) {
+    return { findings: [], didNotRun: "comment-checker binary not found" }
+  }
   const result = await runCommentChecker(
     commentHookInput({
       sessionID: "guard-audit",
@@ -247,27 +257,31 @@ async function defaultRunCheck(filePath: string, content: string): Promise<Array
       toolInput: { file_path: filePath, content },
     }),
   )
-  if (!result.hasComments) return []
-  return parseCommentsXml(result.message)
+  if (result.didNotRun) return { findings: [], didNotRun: result.didNotRun.reason }
+  if (!result.hasComments) return { findings: [] }
+  return { findings: parseCommentsXml(result.message) }
 }
 
-export async function auditComments(file: AuditFile, deps: CommentAuditDeps = {}): Promise<CommentFinding[]> {
+export async function auditComments(
+  file: AuditFile,
+  deps: CommentAuditDeps = {},
+): Promise<{ findings: CommentFinding[]; didNotRun?: string }> {
   const content = readText(file.filePath)
-  if (content === undefined) return []
+  if (content === undefined) return { findings: [] }
   const runCheck = deps.runCheck ?? defaultRunCheck
-  let raw: Array<{ line: number; text: string }> = []
+  let outcome: CheckOutcome
   try {
-    raw = await runCheck(file.filePath, content)
-  } catch {
-    return []
+    outcome = await runCheck(file.filePath, content)
+  } catch (error) {
+    return { findings: [], didNotRun: error instanceof Error ? error.message : "checker failed" }
   }
   const findings: CommentFinding[] = []
-  for (const comment of raw) {
+  for (const comment of outcome.findings) {
     if (!validExcerpt(comment.text)) continue
     const { action, confidence } = classifyComment(comment.text)
     findings.push({ filePath: file.filePath, line: comment.line, action, confidence, text: comment.text })
   }
-  return findings
+  return outcome.didNotRun ? { findings, didNotRun: outcome.didNotRun } : { findings }
 }
 
 export function renderAudit(report: AuditReport, format: "markdown" | "json" = "markdown"): string {
@@ -311,8 +325,30 @@ export function renderAudit(report: AuditReport, format: "markdown" | "json" = "
     lines.push("")
   }
 
+  if (report.didNotRun.length > 0) {
+    lines.push("## Did not run")
+    lines.push("")
+    for (const reason of report.didNotRun) lines.push(`- ${reason}`)
+    lines.push("")
+    lines.push("Nothing below is evidence of a clean file: the check never ran.")
+    lines.push("")
+  }
+
   if (report.comments.length === 0 && report.tests.length === 0) {
-    lines.push("No findings. Nothing to clean up.")
+    lines.push(
+      report.didNotRun.length > 0
+        ? "No findings, but the check did not run - see Did not run above."
+        : "No findings. Nothing to clean up.",
+    )
+  } else {
+    const high = [...report.comments, ...report.tests].filter(finding => finding.confidence === "high")
+    if (high.length === 0) {
+      lines.push("")
+      lines.push(
+        "No high-confidence cleanup: everything listed is advisory. If none of it changes the cost",
+      )
+      lines.push("of the next edit, leave it alone rather than tidying for its own sake.")
+    }
   }
 
   return lines.join("\n")
@@ -366,11 +402,14 @@ export async function runAudit(options: AuditRunOptions, deps: CommentAuditDeps 
 
   const comments: CommentFinding[] = []
   const tests: TestAuditFinding[] = []
+  const didNotRun = new Set<string>()
 
   for (const file of audited) {
     try {
       if (scope === "comments" || scope === "both") {
-        comments.push(...(await auditComments(file, deps)))
+        const outcome = await auditComments(file, deps)
+        comments.push(...outcome.findings)
+        if (outcome.didNotRun) didNotRun.add(`${file.display}: ${outcome.didNotRun}`)
       }
       if (scope === "tests" || scope === "both") {
         tests.push(...auditTestFile(file, includeAdvisory))
@@ -401,7 +440,15 @@ export async function runAudit(options: AuditRunOptions, deps: CommentAuditDeps 
   }
 
   return renderAudit(
-    { scope, comments, tests, skipped, generatedAt: new Date().toISOString(), testCommand: config?.testCommand ?? null },
+    {
+      scope,
+      comments,
+      tests,
+      skipped,
+      didNotRun: [...didNotRun],
+      generatedAt: new Date().toISOString(),
+      testCommand: config?.testCommand ?? null,
+    },
     format,
   )
 }
