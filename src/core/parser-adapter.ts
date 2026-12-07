@@ -7,7 +7,7 @@ import type { CommandAdapterConfig } from "./config"
 import type { ExtractedChange } from "./diff"
 import { parseAdvisoryFindings } from "./advisory-findings"
 import { createAdvisoryTool, createIdleAdvisory, idleMessages, type IdleAdvisoryController } from "./idle-advisory"
-import { parseJsonSlice, sliceBetween, tryParseJson } from "./json"
+import { parseJsonSlice, tryParseJson } from "./json"
 import { createDebugLog } from "./debug"
 import { runShellCommand } from "./runner"
 
@@ -50,21 +50,17 @@ export function buildParserPayload(changes: ExtractedChange[]): string {
 }
 
 export function parseParserFindings(raw: string): ParserFinding[] {
-  const objectSlice = sliceBetween(raw, "{", "}")
-  let parsed: unknown
-  if (objectSlice !== undefined) {
-    parsed = tryParseJson(objectSlice)
-    if (parsed === undefined) return []
-  } else {
-    parsed = parseJsonSlice(raw, "[", "]")
-    if (parsed === undefined) return []
-  }
+  // An empty payload is a parser that found nothing, not one that failed.
+  if (raw.trim().length === 0) return []
 
-  const items = Array.isArray(parsed)
-    ? parsed
-    : parsed && typeof parsed === "object" && Array.isArray((parsed as { findings?: unknown }).findings)
-      ? ((parsed as { findings: unknown[] }).findings)
-      : []
+  const items = parserItems(raw)
+  if (items === undefined) {
+    debugLog(
+      "external parser output has no recognisable findings, reporting none:",
+      raw.slice(0, 200),
+    )
+    return []
+  }
 
   return parseAdvisoryFindings(items, "message").map(finding => ({
     file: finding.file,
@@ -73,6 +69,35 @@ export function parseParserFindings(raw: string): ParserFinding[] {
     message: finding.text,
     confidence: finding.confidence,
   }))
+}
+
+/// The findings array inside parser output, or undefined when no known shape is there.
+///
+/// The output is read as a whole first so clean JSON is never guessed at, then
+/// sliced for output with prose around it. Both known shapes are accepted - a
+/// bare array and a wrapped findings object - because deciding by whether a
+/// brace opens instead of by the value itself made a bare array resolve to its
+/// first inner record, which carries no findings, and dropped every finding.
+function parserItems(raw: string): unknown[] | undefined {
+  const candidates: unknown[] = []
+  const whole = tryParseJson(raw)
+  if (whole !== undefined) candidates.push(whole)
+  const array = parseJsonSlice(raw, "[", "]")
+  if (array !== undefined) candidates.push(array)
+  const object = parseJsonSlice(raw, "{", "}")
+  if (object !== undefined) candidates.push(object)
+
+  for (const candidate of candidates) {
+    if (Array.isArray(candidate)) return candidate
+    if (
+      candidate &&
+      typeof candidate === "object" &&
+      Array.isArray((candidate as { findings?: unknown }).findings)
+    ) {
+      return (candidate as { findings: unknown[] }).findings
+    }
+  }
+  return undefined
 }
 
 export function formatParserFindings(findings: ParserFinding[]): string {

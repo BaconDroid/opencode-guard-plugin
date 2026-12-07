@@ -36,6 +36,25 @@ test("parses findings from a bare array and rejects placeholders", () => {
   expect(parseParserFindings(raw)).toEqual([])
 })
 
+test("parses findings from a bare array of valid findings", () => {
+  const raw = '[{"file":"a.ts","line":3,"rule":"ast/no-assert","message":"no assertion","confidence":"high"}]'
+  expect(parseParserFindings(raw)).toEqual([
+    { file: "a.ts", line: 3, rule: "ast/no-assert", message: "no assertion", confidence: "high" },
+  ])
+})
+
+test("parses findings when prose surrounds the payload", () => {
+  const finding = '{"file":"a.ts","line":3,"rule":"r","message":"m","confidence":"high"}'
+  expect(parseParserFindings(`result: [${finding}] done`)).toHaveLength(1)
+  expect(parseParserFindings(`here: {"findings":[${finding}]} ok`)).toHaveLength(1)
+})
+
+test("reports nothing for output with no recognisable shape", () => {
+  expect(parseParserFindings("")).toEqual([])
+  expect(parseParserFindings("hello world")).toEqual([])
+  expect(parseParserFindings('{"other":[1]}')).toEqual([])
+})
+
 test("runParserAdapter is disabled by default and without a command", async () => {
   const changes = [change("/a.test.ts", "x\n", "y\n")]
   expect(await runParserAdapter(changes, { enabled: false, command: "x" })).toEqual([])
