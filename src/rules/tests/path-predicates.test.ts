@@ -58,7 +58,7 @@ test("every extension the contract publishes resolves to a known language", () =
   // A pack rename or a new language lands in the contract first; until LANGUAGE_BY_PACK_NAME
   // names it, detectLanguage would silently return "unknown" - fail here instead.
   const extensions = Object.keys(pathPredicateData.extension_languages)
-  expect(extensions.length).toBe(54)
+  expect(extensions.length).toBe(55)
   for (const extension of extensions) {
     expect(detectLanguage(`fixture${extension}`)).not.toBe("unknown")
   }

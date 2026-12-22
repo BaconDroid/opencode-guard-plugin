@@ -22,6 +22,7 @@ export type Language =
   | "scala"
   | "elixir"
   | "lua"
+  | "nix"
   | "c"
   | "cpp"
   | "groovy"
@@ -70,6 +71,7 @@ const LANGUAGE_BY_PACK_NAME: Partial<Record<string, Language>> = {
   javascript: "js",
   kotlin: "kotlin",
   lua: "lua",
+  nix: "nix",
   ocaml: "ocaml",
   php: "php",
   proto: "proto",
@@ -174,6 +176,7 @@ const LINE_COMMENT: Partial<Record<Language, string[]>> = {
   scala: ["//"],
   elixir: ["#"],
   lua: ["--"],
+  nix: ["#"],
   c: ["//"],
   cpp: ["//"],
   groovy: ["//"],

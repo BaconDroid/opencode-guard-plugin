@@ -902,7 +902,7 @@ import { existsSync as existsSync3, readFileSync as readFileSync2 } from "fs";
 // src/rules/tests/path-predicates.json
 var path_predicates_default = {
   source: "BaconDroid/test-checker",
-  ref: "39f921041f0fc058283ae5b8da57650892f17ca1",
+  ref: "8b063936b172d90e40a1343ac2e423a2409c8c21",
   extension_languages: {
     ".bash": "bash",
     ".bats": "bash",
@@ -939,6 +939,7 @@ var path_predicates_default = {
     ".mjs": "javascript",
     ".ml": "ocaml",
     ".mts": "typescript",
+    ".nix": "nix",
     ".php": "php",
     ".proto": "proto",
     ".py": "python",
@@ -1048,6 +1049,7 @@ var LANGUAGE_BY_PACK_NAME = {
   javascript: "js",
   kotlin: "kotlin",
   lua: "lua",
+  nix: "nix",
   ocaml: "ocaml",
   php: "php",
   proto: "proto",
@@ -1131,6 +1133,7 @@ var LINE_COMMENT = {
   scala: ["//"],
   elixir: ["#"],
   lua: ["--"],
+  nix: ["#"],
   c: ["//"],
   cpp: ["//"],
   groovy: ["//"],
