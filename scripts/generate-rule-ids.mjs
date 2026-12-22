@@ -9,14 +9,11 @@
 //   TC_REPO=/path/to/test-checker node scripts/generate-rule-ids.mjs --check
 //
 // `--check` compares the parsed rule-id set; `ref` is provenance only.
-import { execFileSync } from "node:child_process"
-import { readFileSync, writeFileSync } from "node:fs"
-import { dirname, join, resolve } from "node:path"
-import { fileURLToPath } from "node:url"
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
+import { gitHead, repoRoot, runContract, tcRepo } from "./contract-lib.mjs"
 
-const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..")
-const tcRepo = resolve(process.env.TC_REPO ?? join(repoRoot, "..", "test-checker"))
-const readmePath = join(tcRepo, "README.md")
+const readmePath = join(tcRepo(), "README.md")
 const outputPath = join(repoRoot, "src", "rules", "tests", "binary-rule-ids.json")
 
 export function parseRulesParagraph(markdown) {
@@ -35,27 +32,26 @@ export function parseRulesParagraph(markdown) {
 
 const markdown = readFileSync(readmePath, "utf8")
 const rules = parseRulesParagraph(markdown)
-const ref = execFileSync("git", ["-C", tcRepo, "rev-parse", "HEAD"], { encoding: "utf8" }).trim()
+const ref = gitHead(tcRepo())
 const generated = `${JSON.stringify({ source: "BaconDroid/test-checker", ref, rules }, null, 2)}\n`
 
-if (process.argv.includes("--check")) {
-  const current = JSON.parse(readFileSync(outputPath, "utf8"))
-  if (!Array.isArray(current.rules)) throw new Error(`${outputPath} has no \`rules\` array`)
-  const recorded = new Set(current.rules)
-  const present = new Set(rules)
-  const sameIds = recorded.size === present.size && [...present].every(id => recorded.has(id))
-  if (!sameIds) {
-    console.error(
+runContract({
+  check: process.argv.includes("--check"),
+  outputPath,
+  generated,
+  compare(current) {
+    if (!Array.isArray(current.rules)) throw new Error(`${outputPath} has no \`rules\` array`)
+    const recorded = new Set(current.rules)
+    const present = new Set(rules)
+    return recorded.size === present.size && [...present].every(id => recorded.has(id))
+  },
+  messages: {
+    stale:
       `rule-id contract is stale: ${outputPath} does not match ${readmePath} (${ref}). ` +
-        "Run `npm run rules:generate` and commit the result.",
-    )
-    process.exit(1)
-  }
-  if (current.ref !== ref) {
-    console.log(`note: recorded ref ${current.ref}, sibling at ${ref}; ids match`)
-  }
-  console.log(`rule-id contract is up to date (${rules.length} ids, ${ref})`)
-} else {
-  writeFileSync(outputPath, generated)
-  console.log(`wrote ${rules.length} rule ids from ${readmePath} (${ref}) to ${outputPath}`)
-}
+      "Run `npm run rules:generate` and commit the result.",
+    note: current =>
+      current.ref !== ref ? `note: recorded ref ${current.ref}, sibling at ${ref}; ids match` : undefined,
+    upToDate: `rule-id contract is up to date (${rules.length} ids, ${ref})`,
+    wrote: `wrote ${rules.length} rule ids from ${readmePath} (${ref}) to ${outputPath}`,
+  },
+})
