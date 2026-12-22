@@ -3,37 +3,56 @@
 // this single path instead of building a RuleContext and calling runTestRules
 // themselves.
 
-import type { Severity, TestEngine } from "../../core/config"
+import type { AutoFix, MinConfidence, Severity, StripPolicy, TestEngine } from "../../core/config"
 import type { Finding } from "../../core/feedback"
 import type { Analyzer, AnalyzerContext, SyncAnalyzer, TestCheckerRunner } from "../../core/analyzer"
 import { COMMENT_CHECKER_EVENT } from "../../constants"
-import { createDebugLog } from "../../core/debug"
 import { stripComments, type ExtractedChange } from "../../core/diff"
 import type { HookInput, TestCheckerFinding, TestCheckerResult } from "../../types"
 import { runTestChecker } from "../../cli"
 import { isHarnessPath, isTestConfigPath, isTestFileForAnalysis, isTestPath } from "./patterns"
 import { runTestRules } from "./index"
-import { collectBypasses } from "./content"
+import { collectBypasses, testBypass } from "./content"
 import { resolveRuleSeverity } from "./rule-ids"
 
-const debugLog = createDebugLog(
-  "test-guard",
-  process.env.TEST_GUARD_DEBUG === "1" || process.env.COMMENT_CHECKER_DEBUG === "1",
-)
+const CONFIDENCE_RANK: Record<string, number> = { low: 0, medium: 1, high: 2 }
 
-// Unknown ids are logged once per session per id, never once per finding.
-const unknownRuleWarned = new Set<string>()
+// In-process confidence per regex rule, aligned with the tier test-checker
+// assigns to the matching binary rule so the floor gives the same verdict
+// online and on the regex fallback. Unknown rules count as medium.
+const RULE_CONFIDENCE: Record<string, "low" | "medium" | "high"> = {
+  "protected-paths": "medium",
+  "skip-focus-added": "high",
+  "tautological-assertion": "high",
+  "swallowed-error": "high",
+  "gutted-test": "high",
+  "empty-test": "high",
+  "unknown-test": "medium",
+  "matcher-loosened": "medium",
+  "duplicate-test": "medium",
+  "forced-success": "medium",
+  "mock-of-sut": "medium",
+  "over-mocking": "medium",
+  "assertion-roulette": "medium",
+  "weakened-config": "medium",
+  "redundant-assertion": "medium",
+  "tests-not-run": "medium",
+  "expected-from-sut": "medium",
+  "negative-control-unrelated": "medium",
+}
 
-function severityFor(checks: Record<string, Severity>, ruleId: string, sessionID: string): Severity {
-  const resolution = resolveRuleSeverity(checks, ruleId)
-  if (!resolution.known) {
-    const key = `${sessionID}\u0000${ruleId}`
-    if (!unknownRuleWarned.has(key)) {
-      unknownRuleWarned.add(key)
-      debugLog(`unknown test-checker rule id "${ruleId}" — enabled at warn`)
-    }
-  }
-  return resolution.severity
+function floorRank(floor: MinConfidence | undefined): number {
+  return CONFIDENCE_RANK[(floor ?? "medium").toLowerCase()] ?? 1
+}
+
+function passesFloor(confidence: string | undefined, floor: MinConfidence | undefined): boolean {
+  if (confidence === undefined) return true
+  const rank = CONFIDENCE_RANK[confidence.trim().toLowerCase()]
+  return rank === undefined || rank >= floorRank(floor)
+}
+
+function severityFor(checks: Record<string, Severity>, ruleId: string): Severity {
+  return resolveRuleSeverity(checks, ruleId).severity
 }
 
 export interface RuleAnalyzerConfig {
@@ -43,6 +62,8 @@ export interface RuleAnalyzerConfig {
   // Audit and CI already selected test files, so they force `isTestFile` true.
   // When unset, the path is matched against `testPatterns`.
   isTestFile?: boolean
+  // Confidence floor; in-process advisory rules count as low, deterministic ones as high.
+  minConfidence?: MinConfidence
 }
 
 // Produces the findings (with their configured severity) and bypasses for one
@@ -68,7 +89,7 @@ export function createRuleAnalyzer(getConfig: () => RuleAnalyzerConfig): SyncAna
         },
       })
       return {
-        findings: toFindings(result.findings, change.filePath, config.checks, ctx.sessionID),
+        findings: toFindings(result.findings, change.filePath, config.checks, ctx.sessionID, config.minConfidence),
         bypasses: result.bypasses,
       }
     },
@@ -80,13 +101,14 @@ function toFindings(
   filePath: string,
   checks: Record<string, Severity>,
   sessionID: string,
+  minConfidence: MinConfidence | undefined,
 ): Finding[] {
-  return findings.map(finding => ({
+  return findings.filter(finding => passesFloor(RULE_CONFIDENCE[finding.rule] ?? "medium", minConfidence)).map(finding => ({
     rule: finding.rule,
     filePath,
     line: finding.line,
     message: finding.message,
-    severity: severityFor(checks, finding.rule, sessionID),
+    severity: severityFor(checks, finding.rule),
     excerpt: finding.excerpt,
   }))
 }
@@ -94,6 +116,9 @@ function toFindings(
 export interface TestEngineConfig extends RuleAnalyzerConfig {
   // Detection engine: the downloaded binary (default) or the regex rules.
   engine?: TestEngine
+  autoFix?: AutoFix
+  stripPolicy?: StripPolicy
+  directory?: string
 }
 
 // Reconstructs the hook payload the test-checker binary expects from an
@@ -101,7 +126,7 @@ export interface TestEngineConfig extends RuleAnalyzerConfig {
 // `isTestFile` is the plugin's classification: harness/config paths are sent as
 // non-test so the binary reaches its `harness-edited`/`gate-weakened` branch
 // instead of the test-file analysis.
-function buildTestCheckerInput(change: ExtractedChange, ctx: AnalyzerContext, isTestFile: boolean): HookInput {
+function buildTestCheckerInput(change: ExtractedChange, ctx: AnalyzerContext, isTestFile: boolean, cwd: string): HookInput {
   const toolInput: HookInput["tool_input"] = { file_path: change.filePath }
   let toolName: string
   if (change.isNew) {
@@ -116,7 +141,7 @@ function buildTestCheckerInput(change: ExtractedChange, ctx: AnalyzerContext, is
     session_id: ctx.sessionID,
     tool_name: toolName,
     transcript_path: "",
-    cwd: process.cwd(),
+    cwd,
     hook_event_name: COMMENT_CHECKER_EVENT,
     // The plugin already classified the path; the binary honors this so custom
     // `test_patterns` cannot cause a false negative. Harness paths are not test
@@ -137,26 +162,19 @@ function excerptFromSource(change: ExtractedChange, line: number, fallback: stri
   return stripped.length > 0 ? stripped : fallback
 }
 
-// The test-checker's default gate is `medium`, so Low findings normally never
-// reach the plugin. Filter them again here: if the gate is ever lowered (or a
-// different binary emits Low), OpenCode must match Claude Code's default and
-// keep Low telemetry out of the agent's context.
-function isVisibleBinaryFinding(finding: TestCheckerFinding): boolean {
-  return (finding.confidence ?? "").trim().toLowerCase() !== "low"
-}
-
 function binaryToFindings(
   findings: TestCheckerFinding[],
   change: ExtractedChange,
   checks: Record<string, Severity>,
   sessionID: string,
+  minConfidence: MinConfidence | undefined,
 ): Finding[] {
-  return findings.filter(isVisibleBinaryFinding).map(finding => ({
+  return findings.map(finding => ({
     rule: finding.rule,
     filePath: change.filePath,
     line: finding.line,
     message: finding.message,
-    severity: severityFor(checks, finding.rule, sessionID),
+    severity: severityFor(checks, finding.rule),
     excerpt: excerptFromSource(change, finding.line, finding.message),
     ...(finding.confidence ? { confidence: finding.confidence } : {}),
   }))
@@ -212,15 +230,31 @@ export function createTestEngineAnalyzer(
         }
         let outcome: TestCheckerResult | null = null
         try {
-          outcome = await run(buildTestCheckerInput(change, ctx, isTestFile && !isHarnessFile && !isConfigFile))
+          const autoFix = config.autoFix ?? "off"
+          const strip = autoFix !== "off" && ctx.strip !== false
+          outcome = await run(
+            buildTestCheckerInput(change, ctx, isTestFile && !isHarnessFile && !isConfigFile, config.directory ?? process.cwd()),
+            {
+            strip,
+            propose: strip && autoFix === "propose",
+            stripPolicy: strip ? config.stripPolicy : undefined,
+              minConfidence: config.minConfidence ?? "medium",
+            },
+          )
         } catch {
           // Fail-open: an engine failure degrades to the regex fallback.
           outcome = null
         }
         if (outcome?.kind === "findings") {
+          const bypass = testBypass(change.newText)
+          const findings = binaryToFindings(outcome.findings, change, config.checks, ctx.sessionID, config.minConfidence).filter(
+            finding => !bypass.fileDisabled && !bypass.covers(finding.line),
+          )
           return {
-            findings: binaryToFindings(outcome.findings, change, config.checks, ctx.sessionID),
-            bypasses: collectBypasses(change),
+            findings,
+            bypasses: bypass.notes,
+            ...(outcome.summary ? { summary: outcome.summary } : {}),
+            ...(outcome.withheld ? { notice: outcome.withheld } : {}),
           }
         }
         if (outcome?.kind === "did-not-run") return fallbackWithNotice(outcome.reason)

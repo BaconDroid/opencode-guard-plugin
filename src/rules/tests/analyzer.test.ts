@@ -42,7 +42,7 @@ test("is fail-open when there is no change", () => {
 
 // --- binary engine (default) with regex fallback ---
 
-function engineConfig(overrides: Partial<RuleAnalyzerConfig & { engine: "binary" | "regex" }> = {}) {
+function engineConfig(overrides: Partial<Parameters<typeof createTestEngineAnalyzer>[0] extends () => infer T ? T : never> = {}) {
   return {
     enabled: true,
     testPatterns: ["**/*.test.ts"],
@@ -60,23 +60,6 @@ test("engine binary uses the binary findings when it succeeds", async () => {
 
   const result = await engine.analyze(ctx(change("it('a', () => {\n  expect(1).toBe(1)\n})\n")))
   expect(result.findings?.some(finding => finding.rule === "skip-focus-added" && finding.severity === "warn")).toBe(true)
-})
-
-test("engine binary hides Low-confidence findings and keeps Medium/High", async () => {
-  const engine = createTestEngineAnalyzer(
-    () => engineConfig(),
-    async () => ({
-      kind: "findings",
-      findings: [
-        { file: "/work/a.test.ts", line: 2, rule: "weakened-assertion", message: "low telemetry", confidence: "low" },
-        { file: "/work/a.test.ts", line: 3, rule: "focus-added", message: "high signal", confidence: "high" },
-      ],
-    }),
-  )
-
-  const result = await engine.analyze(ctx(change("it.only('a', () => {\n  expect(1).toBe(1)\n})\n")))
-  expect(result.findings?.some(finding => finding.rule === "weakened-assertion")).toBe(false)
-  expect(result.findings?.some(finding => finding.rule === "focus-added")).toBe(true)
 })
 
 test("engine binary falls back to the regex rules when the binary is unavailable", async () => {
@@ -290,4 +273,60 @@ test("engine binary surfaces the file's bypass markers", async () => {
 
   const result = await engine.analyze(ctx(change("// test-guard: allow intentional\nit.only('a', () => {})\n")))
   expect(result.bypasses?.some(bypass => bypass.kind === "allow")).toBe(true)
+})
+
+test("passes strip options from auto_fix and strip_policy to the runner", async () => {
+  const seen: Array<{ strip?: boolean; propose?: boolean; stripPolicy?: string }> = []
+  const engine = createTestEngineAnalyzer(
+    () => ({ ...engineConfig(), autoFix: "apply" as const, stripPolicy: "aggressive" as const }),
+    async (_input, options) => {
+      seen.push({ strip: options?.strip, propose: options?.propose, stripPolicy: options?.stripPolicy })
+      return { kind: "findings", findings: [] }
+    },
+  )
+  await engine.analyze(ctx(change("it('a', () => {\n  expect(1).toBe(1)\n})\n")))
+  expect(seen).toEqual([{ strip: true, propose: false, stripPolicy: "aggressive" }])
+})
+
+test("trusts the binary for its confidence floor on binary findings", async () => {
+  const lowFinding = { file: "/work/a.test.ts", line: 2, rule: "echo-test", message: "echo test", confidence: "low" }
+  for (const minConfidence of ["low", "medium"] as const) {
+    const engine = createTestEngineAnalyzer(
+      () => ({ ...engineConfig(), minConfidence }),
+      async () => ({ kind: "findings", findings: [lowFinding] }),
+    )
+    const result = await engine.analyze(ctx(change("it('a', () => {\n  expect(1).toBe(1)\n})\n")))
+    expect(result.findings?.length ?? 0).toBe(1)
+  }
+})
+
+test("in-process rule confidence follows the binary tiers: medium shows over-mocking, high drops it", () => {
+  const c = change("it('a', () => {\n  expect(x).toBe(1)\n  expect(x).toBe(1)\n})\n")
+  const run = (minConfidence: "low" | "medium" | "high") =>
+    runAnalyzer(
+      createRuleAnalyzer(() => ({
+        enabled: true,
+        testPatterns: ["**/*.test.ts"],
+        checks: { ...CHECKS, "redundant-assertion": "warn" },
+        minConfidence,
+      })),
+      ctx(c),
+    )
+  expect(run("low").findings?.some(f => f.rule === "redundant-assertion")).toBe(true)
+  expect(run("medium").findings?.some(f => f.rule === "redundant-assertion")).toBe(true)
+  expect(run("high").findings?.some(f => f.rule === "redundant-assertion")).toBe(false)
+  expect(run("high").findings?.some(f => f.rule === "skip-focus-added")).toBe(false)
+})
+
+test("passes the resolved project directory as the test-checker payload cwd", async () => {
+  const seen: string[] = []
+  const engine = createTestEngineAnalyzer(
+    () => ({ ...engineConfig(), directory: "/repo-root" }),
+    async input => {
+      seen.push(input.cwd)
+      return { kind: "findings", findings: [] }
+    },
+  )
+  await engine.analyze(ctx(change("it('a', () => {\n  expect(1).toBe(1)\n})\n")))
+  expect(seen).toEqual(["/repo-root"])
 })

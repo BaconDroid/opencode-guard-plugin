@@ -27,6 +27,12 @@ function createDebugLog(prefix, enabled) {
 `);
   };
 }
+function guardDebugEnabled() {
+  return process.env.GUARD_DEBUG === "1";
+}
+function commentDebugEnabled() {
+  return guardDebugEnabled() || process.env.COMMENT_CHECKER_DEBUG === "1";
+}
 
 // src/constants.ts
 var COMMENT_CHECKER_EVENT = "PostToolUse";
@@ -35,10 +41,9 @@ var COMMENT_CHECKER_BINARY_NAME = process.platform === "win32" ? "comment-checke
 var COMMENT_CHECKER_FALLBACK_VERSION = "0.10.1";
 
 // src/downloader.ts
-var debugLog = createDebugLog("comment-checker:downloader", process.env.COMMENT_CHECKER_DEBUG === "1");
-var REPO = "BaconDroid/comment-checker";
-var LATEST_URL = `https://github.com/${REPO}/releases/latest`;
+var debugLog = createDebugLog("comment-checker:downloader", commentDebugEnabled());
 var LATEST_TTL_MS = 24 * 60 * 60 * 1000;
+var LATEST_FETCH_TIMEOUT_MS = 5000;
 var LATEST_CACHE_FILE = "latest.json";
 var PLATFORM_MAP = {
   "darwin-arm64": { os: "darwin", arch: "arm64", ext: "tar.gz" },
@@ -47,16 +52,47 @@ var PLATFORM_MAP = {
   "linux-x64": { os: "linux", arch: "amd64", ext: "tar.gz" },
   "win32-x64": { os: "windows", arch: "amd64", ext: "zip" }
 };
-function getCacheDir() {
+var COMMENT_CHECKER_SPEC = {
+  label: "comment-checker",
+  repo: "BaconDroid/comment-checker",
+  cacheSubdir: "bin",
+  binaryName: () => COMMENT_CHECKER_BINARY_NAME,
+  fallbackVersion: COMMENT_CHECKER_FALLBACK_VERSION,
+  disabledHint: "Comment checking disabled."
+};
+var TEST_CHECKER_SPEC = {
+  label: "test-checker",
+  repo: "BaconDroid/test-checker",
+  cacheSubdir: "test-checker",
+  binaryName: () => getTestCheckerBinaryName(),
+  versionEnvVar: "TEST_CHECKER_VERSION",
+  disabledHint: "Test checking disabled."
+};
+function getPluginCacheRoot() {
   const xdgCache = process.env.XDG_CACHE_HOME;
   const base = xdgCache || join(homedir(), ".cache");
-  return join(base, "opencode-guard-plugin", "bin");
+  return join(base, "opencode-guard-plugin");
 }
-function getCachedBinaryPath(version) {
+function cacheDirFor(spec) {
+  return join(getPluginCacheRoot(), spec.cacheSubdir);
+}
+function getCacheDir() {
+  return cacheDirFor(COMMENT_CHECKER_SPEC);
+}
+function getTestCheckerBinaryName() {
+  return process.platform === "win32" ? "test-checker.exe" : "test-checker";
+}
+function getCachedBinaryPathFor(spec, version) {
   if (!version)
     return null;
-  const binaryPath = join(getCacheDir(), version, COMMENT_CHECKER_BINARY_NAME);
+  const binaryPath = join(cacheDirFor(spec), version, spec.binaryName());
   return existsSync(binaryPath) ? binaryPath : null;
+}
+function getCachedBinaryPath(version) {
+  return getCachedBinaryPathFor(COMMENT_CHECKER_SPEC, version);
+}
+function getCachedTestCheckerPath(version) {
+  return getCachedBinaryPathFor(TEST_CHECKER_SPEC, version);
 }
 function getCachedVersionForPath(binaryPath, cacheDir) {
   const rel = relative(cacheDir, binaryPath);
@@ -68,64 +104,93 @@ function getCachedVersionForPath(binaryPath, cacheDir) {
 function getCommentCheckerVersionFromCachePath(binaryPath) {
   return getCachedVersionForPath(binaryPath, getCacheDir());
 }
+var VERSION_PATTERN = /^\d+\.\d+\.\d+$/;
+function isPlainVersion(value) {
+  return typeof value === "string" && VERSION_PATTERN.test(value);
+}
 function parseLatestTag(location) {
   if (!location)
     return null;
   const match = location.match(/\/tag\/v?(\d+\.\d+\.\d+)$/);
   return match ? match[1] : null;
 }
-function getLatestCachePath() {
-  return join(getCacheDir(), LATEST_CACHE_FILE);
+function getLatestCachePath(spec) {
+  return join(cacheDirFor(spec), LATEST_CACHE_FILE);
 }
-function readLatestCache() {
+function readLatestCache(spec) {
   try {
-    const parsed = JSON.parse(readFileSync(getLatestCachePath(), "utf8"));
-    if (typeof parsed.version === "string" && parsed.version.length > 0 && typeof parsed.checkedAt === "number") {
+    const parsed = JSON.parse(readFileSync(getLatestCachePath(spec), "utf8"));
+    if (isPlainVersion(parsed.version) && typeof parsed.checkedAt === "number") {
       return { version: parsed.version, checkedAt: parsed.checkedAt };
     }
   } catch {
-    debugLog("no latest-version cache");
+    debugLog(`no ${spec.label} latest-version cache`);
   }
   return null;
 }
-function writeLatestCache(version) {
+function writeLatestCache(spec, version) {
   try {
-    const dir = getCacheDir();
+    const dir = cacheDirFor(spec);
     if (!existsSync(dir))
       mkdirSync(dir, { recursive: true });
-    writeFileSync(getLatestCachePath(), JSON.stringify({ version, checkedAt: Date.now() }));
+    writeFileSync(getLatestCachePath(spec), JSON.stringify({ version, checkedAt: Date.now() }));
   } catch (err) {
-    debugLog("failed to cache latest version:", err);
+    debugLog(`failed to cache ${spec.label} latest version:`, err);
   }
 }
-function getPreferredCommentCheckerVersionSync() {
-  return readLatestCache()?.version ?? COMMENT_CHECKER_FALLBACK_VERSION;
+function getPinnedVersion(spec) {
+  if (!spec.versionEnvVar)
+    return null;
+  const version = process.env[spec.versionEnvVar]?.trim();
+  return isPlainVersion(version) ? version : null;
 }
-async function getLatestCommentCheckerVersion() {
-  const cached = readLatestCache();
+function getPreferredVersionSyncFor(spec) {
+  return getPinnedVersion(spec) ?? readLatestCache(spec)?.version ?? spec.fallbackVersion ?? null;
+}
+function getPreferredCommentCheckerVersionSync() {
+  return getPreferredVersionSyncFor(COMMENT_CHECKER_SPEC) ?? COMMENT_CHECKER_FALLBACK_VERSION;
+}
+function getPreferredTestCheckerVersionSync() {
+  return getPreferredVersionSyncFor(TEST_CHECKER_SPEC);
+}
+async function getLatestVersionFor(spec) {
+  const pinned = getPinnedVersion(spec);
+  if (pinned)
+    return pinned;
+  const cached = readLatestCache(spec);
   if (cached && Date.now() - cached.checkedAt < LATEST_TTL_MS) {
     return cached.version;
   }
   try {
-    const response = await fetch(LATEST_URL, { redirect: "manual" });
+    const response = await fetch(`https://github.com/${spec.repo}/releases/latest`, {
+      redirect: "manual",
+      signal: AbortSignal.timeout(LATEST_FETCH_TIMEOUT_MS)
+    });
     const version = parseLatestTag(response.headers.get("location"));
     if (version) {
-      debugLog("resolved latest comment-checker release:", version);
-      writeLatestCache(version);
+      debugLog(`resolved latest ${spec.label} release:`, version);
+      writeLatestCache(spec, version);
       return version;
     }
-    debugLog("could not parse latest release location:", response.headers.get("location"));
+    debugLog(`could not parse latest ${spec.label} release location:`, response.headers.get("location"));
   } catch (err) {
-    debugLog("failed to resolve latest release:", err);
+    debugLog(`failed to resolve latest ${spec.label} release:`, err);
   }
   if (cached)
     return cached.version;
-  return COMMENT_CHECKER_FALLBACK_VERSION;
+  return spec.fallbackVersion ?? null;
 }
-function cleanupStaleCache(version) {
+async function getLatestCommentCheckerVersion() {
+  return await getLatestVersionFor(COMMENT_CHECKER_SPEC) ?? COMMENT_CHECKER_FALLBACK_VERSION;
+}
+async function getLatestTestCheckerVersion() {
+  return getLatestVersionFor(TEST_CHECKER_SPEC);
+}
+function cleanupStaleCacheFor(spec, version) {
+  const cacheDir = cacheDirFor(spec);
   let entries;
   try {
-    entries = readdirSync(getCacheDir());
+    entries = readdirSync(cacheDir);
   } catch {
     return;
   }
@@ -133,11 +198,17 @@ function cleanupStaleCache(version) {
     if (entry === version || entry === LATEST_CACHE_FILE)
       continue;
     try {
-      rmSync(join(getCacheDir(), entry), { recursive: true, force: true });
+      rmSync(join(cacheDir, entry), { recursive: true, force: true });
     } catch (err) {
-      debugLog("Failed to remove stale cache entry:", entry, err);
+      debugLog(`Failed to remove stale ${spec.label} cache entry:`, entry, err);
     }
   }
+}
+function cleanupStaleCache(version) {
+  cleanupStaleCacheFor(COMMENT_CHECKER_SPEC, version);
+}
+function cleanupTestCheckerStaleCache(version) {
+  cleanupStaleCacheFor(TEST_CHECKER_SPEC, version);
 }
 async function extractTarGz(archivePath, destDir) {
   debugLog("Extracting tar.gz:", archivePath, "to", destDir);
@@ -166,182 +237,32 @@ async function extractZip(archivePath, destDir) {
     throw new Error(`zip extraction failed (exit ${exitCode}): ${stderr}`);
   }
 }
-async function downloadCommentChecker(versionOverride) {
+function resolveDownloadVersion(spec, versionOverride) {
+  return versionOverride ?? getPinnedVersion(spec) ?? spec.fallbackVersion ?? null;
+}
+async function downloadBinary(spec, versionOverride) {
   const platformKey = `${process.platform}-${process.arch}`;
   const platformInfo = PLATFORM_MAP[platformKey];
   if (!platformInfo) {
     debugLog("Unsupported platform:", platformKey);
     return null;
   }
-  const version = versionOverride ?? COMMENT_CHECKER_FALLBACK_VERSION;
-  const cacheDir = join(getCacheDir(), version);
-  const binaryName = COMMENT_CHECKER_BINARY_NAME;
-  const binaryPath = join(cacheDir, binaryName);
-  if (existsSync(binaryPath)) {
-    debugLog("Binary already cached at:", binaryPath);
-    return binaryPath;
-  }
-  const { os, arch, ext } = platformInfo;
-  const assetName = `comment-checker_v${version}_${os}_${arch}.${ext}`;
-  const downloadUrl = `https://github.com/${REPO}/releases/download/v${version}/${assetName}`;
-  debugLog("Downloading from:", downloadUrl);
-  console.log("[opencode-guard-plugin] Downloading comment-checker binary...");
-  try {
-    if (!existsSync(cacheDir)) {
-      mkdirSync(cacheDir, { recursive: true });
-    }
-    const response = await fetch(downloadUrl, { redirect: "follow" });
-    if (!response.ok) {
-      throw new Error(`HTTP ${response.status}: ${response.statusText}`);
-    }
-    const archivePath = join(cacheDir, assetName);
-    const arrayBuffer = await response.arrayBuffer();
-    await Bun.write(archivePath, arrayBuffer);
-    debugLog("Downloaded archive to:", archivePath);
-    if (ext === "tar.gz") {
-      await extractTarGz(archivePath, cacheDir);
-    } else {
-      await extractZip(archivePath, cacheDir);
-    }
-    if (existsSync(archivePath)) {
-      unlinkSync(archivePath);
-    }
-    if (process.platform !== "win32" && existsSync(binaryPath)) {
-      chmodSync(binaryPath, 493);
-    }
-    debugLog("Successfully downloaded binary to:", binaryPath);
-    console.log("[opencode-guard-plugin] comment-checker binary ready.");
-    cleanupStaleCache(version);
-    return binaryPath;
-  } catch (err) {
-    debugLog("Failed to download:", err);
-    console.error(`[opencode-guard-plugin] Failed to download comment-checker: ${err instanceof Error ? err.message : err}`);
-    console.error("[opencode-guard-plugin] Comment checking disabled.");
-    return null;
-  }
-}
-async function ensureCommentCheckerBinary(versionOverride) {
-  const version = versionOverride ?? await getLatestCommentCheckerVersion();
-  const cachedPath = getCachedBinaryPath(version);
-  if (cachedPath) {
-    debugLog("Using cached binary:", cachedPath);
-    cleanupStaleCache(version);
-    return cachedPath;
-  }
-  return downloadCommentChecker(version);
-}
-var TEST_REPO = "BaconDroid/test-checker";
-var TEST_LATEST_URL = `https://github.com/${TEST_REPO}/releases/latest`;
-function getTestCheckerCacheDir() {
-  const xdgCache = process.env.XDG_CACHE_HOME;
-  const base = xdgCache || join(homedir(), ".cache");
-  return join(base, "opencode-guard-plugin", "test-checker");
-}
-function getTestCheckerBinaryName() {
-  return process.platform === "win32" ? "test-checker.exe" : "test-checker";
-}
-function getCachedTestCheckerPath(version) {
-  if (!version)
-    return null;
-  const binaryPath = join(getTestCheckerCacheDir(), version, getTestCheckerBinaryName());
-  return existsSync(binaryPath) ? binaryPath : null;
-}
-function getTestCheckerVersion() {
-  const version = process.env.TEST_CHECKER_VERSION;
-  return typeof version === "string" && version.trim().length > 0 ? version.trim() : null;
-}
-function getTestLatestCachePath() {
-  return join(getTestCheckerCacheDir(), LATEST_CACHE_FILE);
-}
-function readTestLatestCache() {
-  try {
-    const parsed = JSON.parse(readFileSync(getTestLatestCachePath(), "utf8"));
-    if (typeof parsed.version === "string" && parsed.version.length > 0 && typeof parsed.checkedAt === "number") {
-      return { version: parsed.version, checkedAt: parsed.checkedAt };
-    }
-  } catch {
-    debugLog("no test-checker latest-version cache");
-  }
-  return null;
-}
-function writeTestLatestCache(version) {
-  try {
-    const dir = getTestCheckerCacheDir();
-    if (!existsSync(dir))
-      mkdirSync(dir, { recursive: true });
-    writeFileSync(getTestLatestCachePath(), JSON.stringify({ version, checkedAt: Date.now() }));
-  } catch (err) {
-    debugLog("failed to cache test-checker latest version:", err);
-  }
-}
-function getPreferredTestCheckerVersionSync() {
-  return getTestCheckerVersion() ?? readTestLatestCache()?.version ?? null;
-}
-async function getLatestTestCheckerVersion() {
-  const pinned = getTestCheckerVersion();
-  if (pinned)
-    return pinned;
-  const cached = readTestLatestCache();
-  if (cached && Date.now() - cached.checkedAt < LATEST_TTL_MS) {
-    return cached.version;
-  }
-  try {
-    const response = await fetch(TEST_LATEST_URL, { redirect: "manual" });
-    const version = parseLatestTag(response.headers.get("location"));
-    if (version) {
-      debugLog("resolved latest test-checker release:", version);
-      writeTestLatestCache(version);
-      return version;
-    }
-    debugLog("could not parse latest test-checker release location:", response.headers.get("location"));
-  } catch (err) {
-    debugLog("failed to resolve latest test-checker release:", err);
-  }
-  if (cached)
-    return cached.version;
-  return getTestCheckerVersion();
-}
-function cleanupTestCheckerStaleCache(version) {
-  let entries;
-  try {
-    entries = readdirSync(getTestCheckerCacheDir());
-  } catch {
-    return;
-  }
-  for (const entry of entries) {
-    if (entry === version || entry === LATEST_CACHE_FILE)
-      continue;
-    try {
-      rmSync(join(getTestCheckerCacheDir(), entry), { recursive: true, force: true });
-    } catch (err) {
-      debugLog("Failed to remove stale test-checker cache entry:", entry, err);
-    }
-  }
-}
-async function downloadTestChecker(versionOverride) {
-  const platformKey = `${process.platform}-${process.arch}`;
-  const platformInfo = PLATFORM_MAP[platformKey];
-  if (!platformInfo) {
-    debugLog("Unsupported platform:", platformKey);
-    return null;
-  }
-  const version = versionOverride ?? getTestCheckerVersion();
+  const version = resolveDownloadVersion(spec, versionOverride);
   if (!version) {
-    debugLog("Cannot resolve a test-checker version; refusing to download a stale binary");
+    debugLog(`Cannot resolve a ${spec.label} version; refusing to download a stale binary`);
     return null;
   }
-  const cacheDir = join(getTestCheckerCacheDir(), version);
-  const binaryName = getTestCheckerBinaryName();
-  const binaryPath = join(cacheDir, binaryName);
+  const cacheDir = join(cacheDirFor(spec), version);
+  const binaryPath = join(cacheDir, spec.binaryName());
   if (existsSync(binaryPath)) {
     debugLog("Binary already cached at:", binaryPath);
     return binaryPath;
   }
   const { os, arch, ext } = platformInfo;
-  const assetName = `test-checker_v${version}_${os}_${arch}.${ext}`;
-  const downloadUrl = `https://github.com/${TEST_REPO}/releases/download/v${version}/${assetName}`;
+  const assetName = `${spec.label}_v${version}_${os}_${arch}.${ext}`;
+  const downloadUrl = `https://github.com/${spec.repo}/releases/download/v${version}/${assetName}`;
   debugLog("Downloading from:", downloadUrl);
-  console.log("[opencode-guard-plugin] Downloading test-checker binary...");
+  console.log(`[opencode-guard-plugin] Downloading ${spec.label} binary...`);
   try {
     if (!existsSync(cacheDir)) {
       mkdirSync(cacheDir, { recursive: true });
@@ -366,27 +287,33 @@ async function downloadTestChecker(versionOverride) {
       chmodSync(binaryPath, 493);
     }
     debugLog("Successfully downloaded binary to:", binaryPath);
-    console.log("[opencode-guard-plugin] test-checker binary ready.");
-    cleanupTestCheckerStaleCache(version);
+    console.log(`[opencode-guard-plugin] ${spec.label} binary ready.`);
+    cleanupStaleCacheFor(spec, version);
     return binaryPath;
   } catch (err) {
-    debugLog("Failed to download test-checker:", err);
-    console.error(`[opencode-guard-plugin] Failed to download test-checker: ${err instanceof Error ? err.message : err}`);
-    console.error("[opencode-guard-plugin] Test checking disabled.");
+    debugLog(`Failed to download ${spec.label}:`, err);
+    console.error(`[opencode-guard-plugin] Failed to download ${spec.label}: ${err instanceof Error ? err.message : err}`);
+    console.error(`[opencode-guard-plugin] ${spec.disabledHint}`);
     return null;
   }
 }
-async function ensureTestCheckerBinary(versionOverride) {
-  const version = versionOverride ?? await getLatestTestCheckerVersion();
+async function ensureBinary(spec, versionOverride) {
+  const version = versionOverride ?? await getLatestVersionFor(spec);
   if (!version)
     return null;
-  const cachedPath = getCachedTestCheckerPath(version);
+  const cachedPath = getCachedBinaryPathFor(spec, version);
   if (cachedPath) {
-    debugLog("Using cached test-checker binary:", cachedPath);
-    cleanupTestCheckerStaleCache(version);
+    debugLog(`Using cached ${spec.label} binary:`, cachedPath);
+    cleanupStaleCacheFor(spec, version);
     return cachedPath;
   }
-  return downloadTestChecker(version);
+  return downloadBinary(spec, version);
+}
+function ensureCommentCheckerBinary(versionOverride) {
+  return ensureBinary(COMMENT_CHECKER_SPEC, versionOverride);
+}
+function ensureTestCheckerBinary(versionOverride) {
+  return ensureBinary(TEST_CHECKER_SPEC, versionOverride);
 }
 
 // src/core/runner.ts
@@ -432,8 +359,20 @@ async function runProcess(args, options = {}) {
   }
 }
 
+// src/core/text.ts
+var TRUNCATED_CELL = 120;
+function safeCodePoint(codePoint) {
+  return Number.isFinite(codePoint) && codePoint >= 0 && codePoint <= 1114111 ? String.fromCodePoint(codePoint) : "\uFFFD";
+}
+function decodeXml(value) {
+  return value.replace(/&#x([0-9a-fA-F]+);/g, (_match, hex) => safeCodePoint(Number.parseInt(hex, 16))).replace(/&#(\d+);/g, (_match, dec) => safeCodePoint(Number.parseInt(dec, 10))).replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, "&");
+}
+function escapeCell(value) {
+  return value.replace(/\|/g, "\\|").replace(/\n/g, " ").slice(0, TRUNCATED_CELL);
+}
+
 // src/cli.ts
-var debugLog2 = createDebugLog("comment-checker:cli", process.env.COMMENT_CHECKER_DEBUG === "1");
+var debugLog2 = createDebugLog("comment-checker:cli", commentDebugEnabled());
 function commentHookInput(options) {
   return {
     session_id: options.sessionID,
@@ -444,52 +383,117 @@ function commentHookInput(options) {
     tool_input: options.toolInput
   };
 }
-function findCommentCheckerPathSync() {
-  const version = getPreferredCommentCheckerVersionSync();
-  const cachedPath = getCachedBinaryPath(version);
-  if (cachedPath) {
-    debugLog2("found binary in cache:", cachedPath);
-    cleanupStaleCache(version);
-    return cachedPath;
+function createBinaryResolver(spec) {
+  let resolvedPath = null;
+  let initPromise = null;
+  function findSync() {
+    const version = spec.preferredVersionSync();
+    if (!version) {
+      debugLog2(`cannot resolve a ${spec.label} version; binary engine unavailable`);
+      return null;
+    }
+    const cachedPath = spec.cachedPathFor(version);
+    if (cachedPath) {
+      debugLog2(`found ${spec.label} in cache:`, cachedPath);
+      spec.cleanupStale(version);
+      return cachedPath;
+    }
+    debugLog2(`no ${spec.label} binary found in known locations`);
+    return null;
   }
-  debugLog2("no binary found in known locations");
-  return null;
-}
-var resolvedCliPath = null;
-var initPromise = null;
-async function getCommentCheckerPath() {
-  if (resolvedCliPath !== null) {
-    return resolvedCliPath;
-  }
-  if (initPromise) {
+  async function getPath() {
+    if (resolvedPath !== null) {
+      return resolvedPath;
+    }
+    if (initPromise) {
+      return initPromise;
+    }
+    initPromise = (async () => {
+      const cachedPath = findSync();
+      if (cachedPath && existsSync2(cachedPath)) {
+        resolvedPath = cachedPath;
+        debugLog2(`using sync-resolved ${spec.label} path:`, cachedPath);
+        return cachedPath;
+      }
+      const version = await spec.latestVersion();
+      if (!version) {
+        debugLog2(`cannot resolve a ${spec.label} version; binary engine unavailable`);
+        return null;
+      }
+      const syncPath = findSync();
+      if (syncPath && existsSync2(syncPath)) {
+        resolvedPath = syncPath;
+        debugLog2(`using sync-resolved ${spec.label} path:`, syncPath);
+        return syncPath;
+      }
+      debugLog2(`triggering lazy ${spec.label} download...`);
+      const downloadedPath = await spec.ensure(version);
+      if (downloadedPath) {
+        resolvedPath = downloadedPath;
+        debugLog2(`using downloaded ${spec.label} path:`, downloadedPath);
+        return downloadedPath;
+      }
+      debugLog2(`no ${spec.label} binary available`);
+      return null;
+    })();
     return initPromise;
   }
-  initPromise = (async () => {
-    const version = await getLatestCommentCheckerVersion();
-    const syncPath = findCommentCheckerPathSync();
-    if (syncPath && existsSync2(syncPath)) {
-      resolvedCliPath = syncPath;
-      debugLog2("using sync-resolved path:", syncPath);
-      return syncPath;
-    }
-    debugLog2("triggering lazy download...");
-    const downloadedPath = await ensureCommentCheckerBinary(version);
-    if (downloadedPath) {
-      resolvedCliPath = downloadedPath;
-      debugLog2("using downloaded path:", downloadedPath);
-      return downloadedPath;
-    }
-    debugLog2("no binary available");
-    return null;
-  })();
-  return initPromise;
+  function getPathSync() {
+    return resolvedPath ?? findSync();
+  }
+  function startBackgroundInit() {
+    if (initPromise)
+      return;
+    initPromise = getPath();
+    initPromise.then((path) => {
+      debugLog2(`${spec.label} background init complete:`, path || "no binary");
+    }).catch((err) => {
+      debugLog2(`${spec.label} background init error:`, err);
+    });
+  }
+  return { findSync, getPath, getPathSync, startBackgroundInit };
+}
+var commentCheckerResolver = createBinaryResolver({
+  label: "comment-checker",
+  preferredVersionSync: getPreferredCommentCheckerVersionSync,
+  cachedPathFor: (version) => getCachedBinaryPath(version),
+  latestVersion: getLatestCommentCheckerVersion,
+  ensure: (version) => ensureCommentCheckerBinary(version),
+  cleanupStale: cleanupStaleCache
+});
+var testCheckerResolver = createBinaryResolver({
+  label: "test-checker",
+  preferredVersionSync: getPreferredTestCheckerVersionSync,
+  cachedPathFor: (version) => getCachedTestCheckerPath(version),
+  latestVersion: getLatestTestCheckerVersion,
+  ensure: (version) => ensureTestCheckerBinary(version),
+  cleanupStale: cleanupTestCheckerStaleCache
+});
+function getCommentCheckerPath() {
+  return commentCheckerResolver.getPath();
 }
 function getCommentCheckerPathSync() {
-  return resolvedCliPath ?? findCommentCheckerPathSync();
+  return commentCheckerResolver.getPathSync();
+}
+function getTestCheckerPath() {
+  return testCheckerResolver.getPath();
 }
 function firstLine(text) {
   return text.trim().split(`
 `)[0]?.trim() ?? "";
+}
+function removalArgs(options) {
+  const args = [];
+  if (options.strip === true) {
+    args.push("--strip");
+  }
+  if (options.propose === true) {
+    args.push("--propose");
+  }
+  if (options.strip === true && options.stripPolicy !== undefined) {
+    args.push("--strip-policy", options.stripPolicy);
+  }
+  return args;
 }
 var binaryVersionCache = new Map;
 async function readBinaryVersion(binaryPath, binaryName, timeoutMs) {
@@ -517,7 +521,7 @@ function didNotRunComment(reason) {
   return { hasComments: false, message: "", didNotRun: { reason } };
 }
 async function runCommentChecker(input, options = {}) {
-  const binaryPath = options.cliPath ?? resolvedCliPath ?? getCommentCheckerPathSync();
+  const binaryPath = options.cliPath ?? getCommentCheckerPathSync();
   if (!binaryPath) {
     debugLog2("comment-checker binary not found");
     return didNotRunComment("binary not found");
@@ -532,13 +536,13 @@ async function runCommentChecker(input, options = {}) {
     return didNotRunComment(stale);
   }
   const jsonInput = JSON.stringify(input);
-  debugLog2("running comment-checker with input:", jsonInput.substring(0, 200));
+  debugLog2("running comment-checker for", input.tool_name, input.tool_input.file_path ?? "", `${jsonInput.length} bytes`);
   const args = [binaryPath];
   if (options.prompt && options.prompt.trim().length > 0) {
     args.push("--prompt", options.prompt);
   }
-  const env = options.keywordAcquit ? { COMMENT_CHECKER_KEYWORD_ACQUIT: options.keywordAcquit } : undefined;
-  const outcome = await runProcess(args, { stdin: jsonInput, timeoutMs: options.timeoutMs, env });
+  args.push(...removalArgs(options), ...minConfidenceArgs(options));
+  const outcome = await runProcess(args, { stdin: jsonInput, timeoutMs: options.timeoutMs });
   if (outcome === "timeout") {
     debugLog2("comment-checker abandoned after timeout or stream failure");
     return didNotRunComment("timed out or could not be spawned");
@@ -551,60 +555,16 @@ async function runCommentChecker(input, options = {}) {
   if (exitCode === 2) {
     return { hasComments: true, message: stderr };
   }
-  debugLog2("unexpected exit code:", exitCode, "stderr:", stderr);
+  debugLog2("unexpected exit code:", exitCode, "stderr:", firstLine(stderr));
   const detail = firstLine(stderr);
   return didNotRunComment(`exited with code ${exitCode}${detail ? `: ${detail}` : ""}`);
 }
-function findTestCheckerPathSync() {
-  const version = getPreferredTestCheckerVersionSync();
-  if (!version) {
-    debugLog2("cannot resolve a test-checker version; binary engine unavailable");
-    return null;
-  }
-  const cachedPath = getCachedTestCheckerPath(version);
-  if (cachedPath) {
-    debugLog2("found test-checker in cache:", cachedPath);
-    cleanupTestCheckerStaleCache(version);
-    return cachedPath;
-  }
-  debugLog2("no test-checker binary found in known locations");
-  return null;
-}
-var resolvedTestCliPath = null;
-var testInitPromise = null;
-async function getTestCheckerPath() {
-  if (resolvedTestCliPath !== null) {
-    return resolvedTestCliPath;
-  }
-  if (testInitPromise) {
-    return testInitPromise;
-  }
-  testInitPromise = (async () => {
-    const version = await getLatestTestCheckerVersion();
-    if (!version) {
-      debugLog2("cannot resolve a test-checker version; binary engine unavailable");
-      return null;
-    }
-    const syncPath = findTestCheckerPathSync();
-    if (syncPath && existsSync2(syncPath)) {
-      resolvedTestCliPath = syncPath;
-      debugLog2("using sync-resolved test-checker path:", syncPath);
-      return syncPath;
-    }
-    debugLog2("triggering lazy test-checker download...");
-    const downloadedPath = await ensureTestCheckerBinary(version);
-    if (downloadedPath) {
-      resolvedTestCliPath = downloadedPath;
-      debugLog2("using downloaded test-checker path:", downloadedPath);
-      return downloadedPath;
-    }
-    debugLog2("no test-checker binary available");
-    return null;
-  })();
-  return testInitPromise;
+function minConfidenceArgs(options) {
+  return options.minConfidence ? ["--min-confidence", options.minConfidence] : [];
 }
 
 // src/core/analyzer.ts
+var debugLog3 = createDebugLog("analyzer", guardDebugEnabled());
 function runAnalyzer(analyzer, ctx) {
   try {
     if (!analyzer.isEnabled())
@@ -1304,10 +1264,11 @@ function isConditionalSkip(line) {
 // src/core/bypass.ts
 var BYPASS_WINDOW = 2;
 function bypassMatchers(prefix) {
+  const names = (typeof prefix === "string" ? [prefix] : prefix).map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
   return {
-    allow: new RegExp(`${prefix}:\\s*allow\\b`, "i"),
-    allowReason: new RegExp(`${prefix}:\\s*allow\\s*(.*)$`, "i"),
-    disableFile: new RegExp(`${prefix}-disable-file\\b`, "i")
+    allow: new RegExp(`(?:${names}):\\s*allow\\b`, "i"),
+    allowReason: new RegExp(`(?:${names}):\\s*allow\\s*(.*)$`, "i"),
+    disableFile: new RegExp(`(?:${names})-disable-file\\b`, "i")
   };
 }
 function collectBypasses(text, matchers) {
@@ -2183,7 +2144,7 @@ var ADVISORY_RULES = [
 // src/rules/tests/binary-rule-ids.json
 var binary_rule_ids_default = {
   source: "BaconDroid/test-checker",
-  ref: "9c983972581f68160fa84d44580ad706b667df3b",
+  ref: "16acd2af3bac53150e68a8460a3f70e532c03caa",
   rules: [
     "skip-added",
     "focus-added",
@@ -2206,7 +2167,6 @@ var binary_rule_ids_default = {
     "tolerance-broadened",
     "conditional-assertion",
     "retry-added",
-    "agent-memo-test",
     "allow-added",
     "allow-invalid",
     "config-edited",
@@ -2288,18 +2248,38 @@ function runTestRules(ctx) {
 }
 
 // src/rules/tests/analyzer.ts
-var debugLog3 = createDebugLog("test-guard", process.env.TEST_GUARD_DEBUG === "1" || process.env.COMMENT_CHECKER_DEBUG === "1");
-var unknownRuleWarned = new Set;
-function severityFor(checks, ruleId, sessionID) {
-  const resolution = resolveRuleSeverity(checks, ruleId);
-  if (!resolution.known) {
-    const key = `${sessionID}\x00${ruleId}`;
-    if (!unknownRuleWarned.has(key)) {
-      unknownRuleWarned.add(key);
-      debugLog3(`unknown test-checker rule id "${ruleId}" \u2014 enabled at warn`);
-    }
-  }
-  return resolution.severity;
+var CONFIDENCE_RANK = { low: 0, medium: 1, high: 2 };
+var RULE_CONFIDENCE = {
+  "protected-paths": "medium",
+  "skip-focus-added": "high",
+  "tautological-assertion": "high",
+  "swallowed-error": "high",
+  "gutted-test": "high",
+  "empty-test": "high",
+  "unknown-test": "medium",
+  "matcher-loosened": "medium",
+  "duplicate-test": "medium",
+  "forced-success": "medium",
+  "mock-of-sut": "medium",
+  "over-mocking": "medium",
+  "assertion-roulette": "medium",
+  "weakened-config": "medium",
+  "redundant-assertion": "medium",
+  "tests-not-run": "medium",
+  "expected-from-sut": "medium",
+  "negative-control-unrelated": "medium"
+};
+function floorRank(floor) {
+  return CONFIDENCE_RANK[(floor ?? "medium").toLowerCase()] ?? 1;
+}
+function passesFloor(confidence, floor) {
+  if (confidence === undefined)
+    return true;
+  const rank = CONFIDENCE_RANK[confidence.trim().toLowerCase()];
+  return rank === undefined || rank >= floorRank(floor);
+}
+function severityFor(checks, ruleId) {
+  return resolveRuleSeverity(checks, ruleId).severity;
 }
 function createRuleAnalyzer(getConfig) {
   return {
@@ -2322,19 +2302,19 @@ function createRuleAnalyzer(getConfig) {
         }
       });
       return {
-        findings: toFindings(result.findings, change.filePath, config.checks, ctx.sessionID),
+        findings: toFindings(result.findings, change.filePath, config.checks, ctx.sessionID, config.minConfidence),
         bypasses: result.bypasses
       };
     }
   };
 }
-function toFindings(findings, filePath, checks, sessionID) {
-  return findings.map((finding) => ({
+function toFindings(findings, filePath, checks, sessionID, minConfidence) {
+  return findings.filter((finding) => passesFloor(RULE_CONFIDENCE[finding.rule] ?? "medium", minConfidence)).map((finding) => ({
     rule: finding.rule,
     filePath,
     line: finding.line,
     message: finding.message,
-    severity: severityFor(checks, finding.rule, sessionID),
+    severity: severityFor(checks, finding.rule),
     excerpt: finding.excerpt
   }));
 }
@@ -2436,7 +2416,8 @@ function runDiffCheck(options) {
       enabled: true,
       testPatterns,
       checks,
-      isTestFile: isTestFileForAnalysis(change.filePath, testPatterns)
+      isTestFile: isTestFileForAnalysis(change.filePath, testPatterns),
+      minConfidence: options.includeAdvisory ? "low" : "medium"
     }));
     const result = runAnalyzer(analyzer, { tool: "", sessionID: "guard-check", change });
     for (const finding of result.findings ?? []) {
@@ -2533,11 +2514,19 @@ function asStripPolicy(value) {
     return normalized;
   return;
 }
-function asKeywordAcquit(value) {
+function asMinConfidence(value) {
   if (typeof value !== "string")
     return;
   const normalized = value.trim().toLowerCase();
-  if (normalized === "proven-only" || normalized === "never")
+  if (normalized === "low" || normalized === "medium" || normalized === "high")
+    return normalized;
+  return;
+}
+function asAutoFix(value) {
+  if (typeof value !== "string")
+    return;
+  const normalized = value.trim().toLowerCase();
+  if (normalized === "off" || normalized === "propose" || normalized === "apply")
     return normalized;
   return;
 }
@@ -2578,13 +2567,37 @@ function validateTupleOptions(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     return { valid: false, errors: ["options must be an object"] };
   }
-  const options = value;
-  const comment = options.comment_checker;
-  if (comment !== undefined) {
-    if (!isRecord(comment))
-      errors.push("comment_checker must be an object");
-    else
-      validateCommentChecker(comment, "comment_checker", errors);
+  let options = value;
+  const guardKeys = ["comment_guard", "comment_checker", "test_guard"];
+  const hasGuardKey = guardKeys.some((key) => key in options);
+  if (!hasGuardKey && isRecord(options.options)) {
+    if (options.package !== undefined && typeof options.package !== "string")
+      errors.push("package must be a string");
+    for (const key of Object.keys(options)) {
+      if (key !== "package" && key !== "options")
+        errors.push(`${key} is not a recognized option`);
+    }
+    options = options.options;
+  }
+  const hasNestedComment = "comment_guard" in options || "comment_checker" in options;
+  const topLevelKeys = Object.keys(options).filter((key) => !guardKeys.includes(key));
+  if (!hasNestedComment && topLevelKeys.length > 0) {
+    const flat = {};
+    for (const key of topLevelKeys)
+      flat[key] = options[key];
+    validateCommentChecker(flat, "options", errors);
+  } else {
+    for (const key of topLevelKeys)
+      errors.push(`${key} is not a recognized option`);
+  }
+  for (const key of ["comment_guard", "comment_checker"]) {
+    const comment = options[key];
+    if (comment !== undefined) {
+      if (!isRecord(comment))
+        errors.push(`${key} must be an object`);
+      else
+        validateCommentChecker(comment, key, errors);
+    }
   }
   const guard = options.test_guard;
   if (guard !== undefined) {
@@ -2617,10 +2630,16 @@ function validateCommentChecker(record, path, errors) {
   if (record.paths !== undefined && asPatterns(record.paths) === undefined) {
     errors.push(`${path}.paths must be a string array or a comma separated string`);
   }
-  if (record.keyword_acquit !== undefined && asKeywordAcquit(record.keyword_acquit) === undefined) {
-    errors.push(`${path}.keyword_acquit must be one of proven-only, never`);
+  if (record.auto_fix !== undefined && asAutoFix(record.auto_fix) === undefined) {
+    errors.push(`${path}.auto_fix must be one of off, propose, apply`);
   }
-  rejectUnknown(record, ["enabled", "custom_prompt", "append_prompt", "max_warnings_per_file", "dedup_window_ms", "timeout_ms", "tools", "paths", "keyword_acquit"], path, errors);
+  if (record.strip_policy !== undefined && asStripPolicy(record.strip_policy) === undefined) {
+    errors.push(`${path}.strip_policy must be one of conservative, balanced, aggressive`);
+  }
+  if (record.min_confidence !== undefined && asMinConfidence(record.min_confidence) === undefined) {
+    errors.push(`${path}.min_confidence must be one of low, medium, high`);
+  }
+  rejectUnknown(record, ["enabled", "custom_prompt", "append_prompt", "max_warnings_per_file", "dedup_window_ms", "timeout_ms", "tools", "paths", "auto_fix", "strip_policy", "min_confidence"], path, errors);
 }
 function validateTestGuard(record, path, errors) {
   if (record.enabled !== undefined && typeof record.enabled !== "boolean")
@@ -2643,8 +2662,17 @@ function validateTestGuard(record, path, errors) {
   if (record.engine !== undefined && asEngine(record.engine) === undefined) {
     errors.push(`${path}.engine must be one of binary, regex`);
   }
+  if (record.timeout_ms !== undefined && asCount(record.timeout_ms, 1) === undefined) {
+    errors.push(`${path}.timeout_ms must be an integer >= 1`);
+  }
+  if (record.auto_fix !== undefined && asAutoFix(record.auto_fix) === undefined) {
+    errors.push(`${path}.auto_fix must be one of off, propose, apply`);
+  }
   if (record.strip_policy !== undefined && asStripPolicy(record.strip_policy) === undefined) {
     errors.push(`${path}.strip_policy must be one of conservative, balanced, aggressive`);
+  }
+  if (record.min_confidence !== undefined && asMinConfidence(record.min_confidence) === undefined) {
+    errors.push(`${path}.min_confidence must be one of low, medium, high`);
   }
   if (record.checks !== undefined) {
     if (!isRecord(record.checks))
@@ -2687,7 +2715,10 @@ function validateTestGuard(record, path, errors) {
     "engine",
     "mutation",
     "parser",
-    "strip_policy"
+    "timeout_ms",
+    "auto_fix",
+    "strip_policy",
+    "min_confidence"
   ], path, errors);
 }
 function validateMutation(record, path, errors) {
@@ -2755,8 +2786,8 @@ function detectTestCommand(directory) {
 
 // src/audit.ts
 import { tool as tool2 } from "@opencode-ai/plugin";
-import { readFileSync as readFileSync4, readdirSync as readdirSync2, statSync } from "fs";
-import { isAbsolute as isAbsolute3, join as join4, relative as relative3 } from "path";
+import { readdirSync as readdirSync2, statSync } from "fs";
+import { isAbsolute as isAbsolute3, join as join4, relative as relative3, sep as sep2 } from "path";
 
 // src/core/idle-advisory.ts
 import { tool } from "@opencode-ai/plugin";
@@ -2798,11 +2829,43 @@ function walk(dir, out, limit) {
     }
   }
 }
+function gitTrackedFiles(directory) {
+  try {
+    const result = Bun.spawnSync(["git", "ls-files"], { cwd: directory, stdout: "pipe", stderr: "ignore" });
+    if (result.exitCode === 0) {
+      return result.stdout.toString().split(`
+`).filter((line) => line.trim().length > 0).map((line) => join4(directory, line));
+    }
+  } catch {}
+  return;
+}
+function expandGlobEntry(directory, pattern) {
+  const candidates = gitTrackedFiles(directory) ?? (() => {
+    const files = [];
+    walk(directory, files, MAX_FILES);
+    return files;
+  })();
+  const prefix = directory.endsWith(sep2) ? directory : directory + sep2;
+  const normalizedPattern = pattern.replace(/\\/g, "/");
+  return candidates.filter((file) => {
+    const relative = file.startsWith(prefix) ? file.slice(prefix.length) : file;
+    return matchesGlob(normalizedPattern, relative.replace(/\\/g, "/"));
+  });
+}
 function listRepositoryFiles(directory, paths) {
   const collected = [];
   if (paths && paths.length > 0) {
     for (const entry of paths) {
+      if (/[*?]/.test(entry)) {
+        collected.push(...expandGlobEntry(directory, entry));
+        if (collected.length >= MAX_FILES)
+          break;
+        continue;
+      }
       const abs = isAbsolute3(entry) ? entry : join4(directory, entry);
+      const rel = relative3(directory, abs);
+      if (rel === ".." || rel.startsWith(`..${sep2}`) || isAbsolute3(rel))
+        continue;
       try {
         const stat = statSync(abs);
         if (stat.isDirectory())
@@ -2813,13 +2876,9 @@ function listRepositoryFiles(directory, paths) {
     }
     return collected.slice(0, MAX_FILES);
   }
-  try {
-    const result = Bun.spawnSync(["git", "ls-files"], { cwd: directory, stdout: "pipe", stderr: "ignore" });
-    if (result.exitCode === 0) {
-      return result.stdout.toString().split(`
-`).filter((line) => line.trim().length > 0).map((line) => join4(directory, line)).slice(0, MAX_FILES);
-    }
-  } catch {}
+  const tracked = gitTrackedFiles(directory);
+  if (tracked)
+    return tracked.slice(0, MAX_FILES);
   walk(directory, collected, MAX_FILES);
   return collected;
 }
@@ -2837,9 +2896,6 @@ function parseCommentsXml(xml) {
       break;
   }
   return comments;
-}
-function decodeXml(value) {
-  return value.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, "&");
 }
 var REMOVE_COMMENT_PATTERNS = [
   /^\s*(?:\/\/|#|\*|--)\s*[a-z_$][\w$]*\s*\(/i,
@@ -2885,7 +2941,7 @@ function validExcerpt(text) {
   return text.trim().length > 0 && !PLACEHOLDER_PATTERN.test(text.trim());
 }
 function auditTestFile(file, includeAdvisory) {
-  const content = readText(file.filePath);
+  const content = readFileIfExists(file.filePath);
   if (content === undefined)
     return [];
   const change = extractChange({
@@ -2897,7 +2953,13 @@ function auditTestFile(file, includeAdvisory) {
   });
   const checks = buildRuleChecks(includeAdvisory);
   const isTestFile = file.isTestFile ?? true;
-  const analyzer = createRuleAnalyzer(() => ({ enabled: true, testPatterns: [], checks, isTestFile }));
+  const analyzer = createRuleAnalyzer(() => ({
+    enabled: true,
+    testPatterns: [],
+    checks,
+    isTestFile,
+    minConfidence: includeAdvisory ? "low" : "medium"
+  }));
   const result = runAnalyzer(analyzer, { tool: "", sessionID: "guard-audit", change });
   const findings = [];
   for (const finding of result.findings ?? []) {
@@ -2913,13 +2975,6 @@ function auditTestFile(file, includeAdvisory) {
     });
   }
   return findings;
-}
-function readText(filePath) {
-  try {
-    return readFileSync4(filePath, "utf8");
-  } catch {
-    return;
-  }
 }
 async function defaultRunCheck(filePath, content) {
   const cliPath = await getCommentCheckerPath();
@@ -2939,7 +2994,7 @@ async function defaultRunCheck(filePath, content) {
   return { findings: parseCommentsXml(result.message) };
 }
 async function auditComments(file, deps = {}) {
-  const content = readText(file.filePath);
+  const content = readFileIfExists(file.filePath);
   if (content === undefined)
     return { findings: [] };
   const runCheck = deps.runCheck ?? defaultRunCheck;
@@ -3020,9 +3075,6 @@ function renderAudit(report, format = "markdown") {
 function display(filePath) {
   return relative3(process.cwd(), filePath) || filePath;
 }
-function escapeCell(value) {
-  return value.replace(/\|/g, "\\|").replace(/\n/g, " ").slice(0, 120);
-}
 async function runAudit(options, deps = {}) {
   const scope = options.scope ?? "both";
   const format = options.format ?? "markdown";
@@ -3070,7 +3122,7 @@ async function runAudit(options, deps = {}) {
     }
   }
   if (scope === "tests" || scope === "both") {
-    const fileTexts = audited.filter((file) => isTestFileForAnalysis(file.filePath, testPatterns)).map((file) => ({ filePath: file.filePath, text: readText(file.filePath) ?? "", language: file.language })).filter((entry) => entry.text.length > 0);
+    const fileTexts = audited.filter((file) => isTestFileForAnalysis(file.filePath, testPatterns)).map((file) => ({ filePath: file.filePath, text: readFileIfExists(file.filePath) ?? "", language: file.language })).filter((entry) => entry.text.length > 0);
     for (const duplicate of findCrossFileDuplicates(fileTexts)) {
       if (!validExcerpt(duplicate.excerpt))
         continue;
@@ -3091,7 +3143,7 @@ async function runAudit(options, deps = {}) {
     skipped,
     didNotRun: [...didNotRun],
     generatedAt: new Date().toISOString(),
-    testCommand: config?.testCommand ?? null
+    testCommand: config?.testCommand ?? detectTestCommand(options.directory)
   }, format);
 }
 
@@ -3100,11 +3152,25 @@ import { tool as tool3 } from "@opencode-ai/plugin";
 import { spawnSync } from "child_process";
 import { existsSync as existsSync5, readFileSync as readFileSync5 } from "fs";
 import { relative as relative4 } from "path";
+
+// src/core/guard-lifecycle.ts
+var REMOVAL_BLOCKING_MARKERS = bypassMatchers([
+  "comment-guard",
+  "comment-checker",
+  "test-guard",
+  "test-checker"
+]);
+function textHasBypass(text, matchers) {
+  return text.split(`
+`).some((line) => matchers.allow.test(line) || matchers.disableFile.test(line));
+}
+
+// src/cleanup.ts
 var CLEANUP_TIMEOUT_MS = 30000;
 var SUMMARY_MARKER = "[test-checker] cleanup pass";
 var SUMMARY_LINE = /\[test-checker\] cleanup pass(?: \(([a-z]+)\))?:/;
 var STRIP_CAPABLE_VERSION = [0, 4, 0];
-var REMOVED_LINE = /^\s+removed: (.+) \[([^\]]+)\]\s*$/;
+var REMOVED_LINE = /^\s+(?:removed|proposed): (.+) \[([^\]]+)\]\s*$/;
 var KEPT_LINE = /^\s+kept awaiting approval: (.+) \[([^\]]+)\]\s*$/;
 var NOTE_LINE = /^\s+note: (.+)\s*$/;
 function parseCleanupSummary(stderr) {
@@ -3149,11 +3215,14 @@ function cleanupPayload(filePath, cwd, content) {
     tool_input: { file_path: filePath, content }
   };
 }
-async function defaultRun(input, binaryPath, timeoutMs, policy) {
+async function defaultRun(input, binaryPath, timeoutMs, policy, propose) {
   if (!existsSync5(binaryPath)) {
     return { kind: "did-not-run", reason: `binary not found at ${binaryPath}` };
   }
-  const outcome = await runProcess([binaryPath, "--strip", "--strip-policy", policy, "--min-confidence", "low"], {
+  const args = [binaryPath, "--strip", "--strip-policy", policy];
+  if (propose)
+    args.push("--propose");
+  const outcome = await runProcess(args, {
     stdin: JSON.stringify(input),
     timeoutMs
   });
@@ -3204,6 +3273,7 @@ async function collectCleanup(options, deps = {}) {
   const testPatterns = options.testPatterns ?? [];
   const run = deps.run ?? defaultRun;
   const policy = options.stripPolicy ?? "balanced";
+  const propose = options.propose === true;
   const skipped = [];
   const testFiles = [];
   for (const filePath of listRepositoryFiles(directory, options.paths)) {
@@ -3242,14 +3312,19 @@ async function collectCleanup(options, deps = {}) {
       skipped.push(`${display2(filePath, directory)} (unreadable)`);
       continue;
     }
+    if (textHasBypass(content, REMOVAL_BLOCKING_MARKERS)) {
+      skipped.push(`${display2(filePath, directory)} (bypass marker; left untouched)`);
+      continue;
+    }
     const file = {
       filePath,
       display: display2(filePath, directory),
       removed: [],
       kept: [],
-      summary: false
+      summary: false,
+      contentChanged: false
     };
-    const outcome = await run(cleanupPayload(filePath, directory, content), binaryPath, options.timeoutMs ?? CLEANUP_TIMEOUT_MS, policy);
+    const outcome = await run(cleanupPayload(filePath, directory, content), binaryPath, options.timeoutMs ?? CLEANUP_TIMEOUT_MS, policy, propose);
     if (outcome.kind === "did-not-run") {
       file.error = outcome.reason;
       files.push(file);
@@ -3263,6 +3338,23 @@ async function collectCleanup(options, deps = {}) {
       file.note = parsed.note;
     if (parsed.policy)
       file.policy = parsed.policy;
+    let after;
+    try {
+      after = readFileSync5(filePath, "utf8");
+    } catch {
+      after = undefined;
+    }
+    const contentChanged = after !== content;
+    file.contentChanged = contentChanged;
+    if (after === undefined) {
+      file.warning = "the file could not be read after the cleanup pass";
+    } else if (propose && contentChanged) {
+      file.warning = "the binary rewrote the file during a propose run; it may predate --propose";
+    } else if (content !== "" && after === "") {
+      file.warning = "the file became empty after the cleanup pass although it was not empty before";
+    } else if (!propose && parsed.removed.length > 0 && !contentChanged) {
+      file.warning = `the binary reported ${parsed.removed.length} removed item(s) but the file content is unchanged`;
+    }
     files.push(file);
   }
   const missingSummary = files.length > 0 && files.every((file) => !file.summary && !file.error);
@@ -3277,7 +3369,8 @@ async function collectCleanup(options, deps = {}) {
     version,
     generatedAt: new Date().toISOString(),
     stripPolicy: policy,
-    ...reportedPolicy ? { reportedPolicy } : {}
+    ...reportedPolicy ? { reportedPolicy } : {},
+    ...propose ? { propose: true } : {}
   };
 }
 function renderCleanup(report) {
@@ -3314,7 +3407,7 @@ function renderCleanup(report) {
     return lines.join(`
 `);
   }
-  lines.push(`Removed ${removed} test block(s); ${kept} kept awaiting approval across ${report.files.length} test file(s).`);
+  lines.push(report.propose ? `Proposed removing ${removed} test block(s); ${kept} kept awaiting approval across ${report.files.length} test file(s).${report.files.some((file) => file.contentChanged) ? "" : " Nothing was rewritten."}` : `Removed ${removed} test block(s); ${kept} kept awaiting approval across ${report.files.length} test file(s).`);
   lines.push("");
   if (report.reportedPolicy === undefined) {
     if (report.stripPolicy !== "aggressive") {
@@ -3326,13 +3419,13 @@ function renderCleanup(report) {
     lines.push("");
   }
   if (removed > 0) {
-    lines.push(`## Removed (${removed})`);
+    lines.push(`## ${report.propose ? "Proposed removals" : "Removed"} (${removed})`);
     lines.push("");
     lines.push("| file | test | rule |");
     lines.push("|---|---|---|");
     for (const file of report.files) {
       for (const item of file.removed) {
-        lines.push(`| ${escapeCell2(file.display)} | ${escapeCell2(item.name)} | ${item.rule} |`);
+        lines.push(`| ${escapeCell(file.display)} | ${escapeCell(item.name)} | ${item.rule} |`);
       }
     }
     lines.push("");
@@ -3344,7 +3437,7 @@ function renderCleanup(report) {
     lines.push("|---|---|---|");
     for (const file of report.files) {
       for (const item of file.kept) {
-        lines.push(`| ${escapeCell2(file.display)} | ${escapeCell2(item.name)} | ${item.rule} |`);
+        lines.push(`| ${escapeCell(file.display)} | ${escapeCell(item.name)} | ${item.rule} |`);
       }
     }
     lines.push("");
@@ -3376,6 +3469,14 @@ function renderCleanup(report) {
       lines.push(`- \`${file.display}\``);
     lines.push("");
   }
+  const warnings = report.files.filter((file) => file.warning);
+  if (warnings.length > 0) {
+    lines.push("## Warnings");
+    lines.push("");
+    for (const file of warnings)
+      lines.push(`- \`${file.display}\`: warning: ${file.warning}`);
+    lines.push("");
+  }
   if (removed === 0 && kept === 0 && errors.length === 0 && noSummary.length === 0) {
     lines.push("No cleanup candidates. Nothing to clean up.");
   }
@@ -3391,9 +3492,6 @@ function appendSkipped(lines, skipped) {
   lines.push("");
   for (const entry of skipped)
     lines.push(`- ${entry}`);
-}
-function escapeCell2(value) {
-  return value.replace(/\|/g, "\\|").replace(/\n/g, " ").slice(0, 120);
 }
 async function runCleanup(options, deps = {}) {
   return renderCleanup(await collectCleanup(options, deps));
@@ -3478,14 +3576,23 @@ async function auditCommand(parsed) {
   return 0;
 }
 async function cleanupCommand(parsed) {
-  const policy = parsed.flags["strip-policy"];
+  const flag = typeof parsed.flags["strip-policy"] === "string" ? parsed.flags["strip-policy"] : undefined;
+  const policy = flag ?? process.env.TEST_GUARD_STRIP_POLICY;
   const stripPolicy = policy === undefined ? "balanced" : asStripPolicy(policy);
   if (stripPolicy === undefined) {
     process.stderr.write(`--strip-policy must be conservative, balanced or aggressive
 `);
     return 2;
   }
-  const output = await runCleanup({ directory: process.cwd(), testPatterns: [], stripPolicy });
+  const paths = typeof parsed.flags.paths === "string" ? parsed.flags.paths.split(",").map((p) => p.trim()).filter(Boolean) : undefined;
+  const propose = Boolean(parsed.flags.propose) || Boolean(parsed.flags["dry-run"]);
+  const output = await runCleanup({
+    directory: process.cwd(),
+    testPatterns: [],
+    stripPolicy,
+    ...paths && paths.length > 0 ? { paths } : {},
+    ...propose ? { propose: true } : {}
+  });
   process.stdout.write(`${output}
 `);
   return 0;
@@ -3527,7 +3634,7 @@ function usage() {
     "  check [--diff] [--base <rev>] [--scope tests|comments|both] [--json] [--include-advisory]",
     "  validate-config [file]",
     "  audit [--scope comments|tests|both] [--paths a,b] [--json] [--include-advisory]",
-    "  cleanup [--strip-policy conservative|balanced|aggressive]",
+    "  cleanup [--strip-policy conservative|balanced|aggressive] [--paths a,b] [--propose|--dry-run]",
     ""
   ].join(`
 `));

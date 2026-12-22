@@ -51,3 +51,4 @@ test("scopes the dedup by session and rule", () => {
   expect(budget.shouldEmit("s2", "r1", "f", t0)).toBe(true)
   expect(budget.shouldEmit("s1", "r2", "f", t0)).toBe(true)
 })
+

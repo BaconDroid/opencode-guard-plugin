@@ -22,7 +22,6 @@ function config(overrides: Partial<ResolvedCommentConfig> = {}): ResolvedComment
     triggerTools: new Set(["write"]),
     paths: [],
     timeoutMs: 200,
-    keywordAcquit: "proven-only",
     ...overrides,
   }
 }
@@ -81,3 +80,69 @@ for (const scenario of DID_NOT_RUN_CASES) {
     expect(second.output).not.toContain("did not run")
   }, 20_000)
 }
+
+test("does not treat the checker's own marker as a plugin bypass", async () => {
+  const content = "// comment-checker: allow style -- the layout depends on this span\nconst a = 1\n"
+  const scriptPath = join(dir, "fake-comment-checker-foreign-marker")
+  writeFileSync(scriptPath, `#!/bin/sh\ncat > /dev/null\nprintf '%s' "COMMENT/DOCSTRING DETECTED" >&2\nexit 2\n`)
+  chmodSync(scriptPath, 0o755)
+  const guard = makeGuard(scriptPath)
+  const output: Output = { title: "", output: BASE, metadata: {} }
+  await guard.before({ tool: "write", sessionID: "marker-session", callID: "marker-call" }, { args: { filePath: "/work/a.ts", content } })
+  await guard.after({ tool: "write", sessionID: "marker-session", callID: "marker-call" }, output)
+
+  expect(output.output).toContain("COMMENT/DOCSTRING DETECTED")
+  expect(output.output).not.toContain("Comment guard bypass recorded")
+})
+
+test("skips the removal pass when a plugin marker is present and quotes it in a footer", async () => {
+  const argsPath = join(dir, "strip-args.txt")
+  const scriptPath = join(dir, "fake-comment-checker-strip")
+  writeFileSync(scriptPath, `#!/bin/sh\nprintf '%s ' "$@" > '${argsPath}'\ncat > /dev/null\nprintf '%s' "COMMENT/DOCSTRING DETECTED" >&2\nexit 2\n`)
+  chmodSync(scriptPath, 0o755)
+  const content = "// comment-guard: allow style -- intentional\nconst a = 1\nconst b = 2\nconst c = 3\n// explain deep\n"
+  const guard = createCommentGuard(() => config({ autoFix: "apply" }), {
+    resolvePath: async () => scriptPath,
+  })
+  const output: Output = { title: "", output: BASE, metadata: {} }
+  await guard.before({ tool: "write", sessionID: "marker-strip", callID: "marker-strip-call" }, { args: { filePath: "/work/a.ts", content } })
+  await guard.after({ tool: "write", sessionID: "marker-strip", callID: "marker-strip-call" }, output)
+
+  expect(output.output).toContain("Comment guard bypass recorded")
+  expect(await Bun.file(argsPath).text()).not.toContain("--strip")
+})
+
+test("skips the removal pass when the on-disk file already carries a plugin marker", async () => {
+  const argsPath = join(dir, "disk-marker-args.txt")
+  const scriptPath = join(dir, "fake-comment-checker-disk-marker")
+  writeFileSync(scriptPath, `#!/bin/sh\nprintf '%s ' "$@" > '${argsPath}'\ncat > /dev/null\nexit 0\n`)
+  chmodSync(scriptPath, 0o755)
+  const filePath = join(dir, "existing.ts")
+  writeFileSync(filePath, "// comment-guard: allow style -- keep this\n// explain\nexport const a = 1\n")
+  const guard = createCommentGuard(() => config({ autoFix: "apply", triggerTools: new Set(["write", "edit"]) }), { resolvePath: async () => scriptPath })
+  const output: Output = { title: "", output: BASE, metadata: {} }
+  await guard.before({ tool: "edit", sessionID: "disk-marker", callID: "disk-marker-call" }, {
+    args: { filePath, oldString: "export const a = 1", newString: "// explain\nexport const a = 1" },
+  })
+  await guard.after({ tool: "edit", sessionID: "disk-marker", callID: "disk-marker-call" }, output)
+
+  expect(await Bun.file(argsPath).text()).not.toContain("--strip")
+})
+
+test("passes the resolved project directory as the hook payload cwd", async () => {
+  const seen: string[] = []
+  const guard = createCommentGuard(() => config({ directory: "/repo-root" }), {
+    resolvePath: async () => fakeBinary(0),
+    runCheck: async input => {
+      seen.push(input.cwd)
+      return { hasComments: false, message: "" }
+    },
+  })
+  const output: Output = { title: "", output: BASE, metadata: {} }
+  await guard.before({ tool: "write", sessionID: "cwd-session", callID: "cwd-call" }, {
+    args: { filePath: "/repo-root/a.ts", content: "// explain\nconst a = 1\n" },
+  })
+  await guard.after({ tool: "write", sessionID: "cwd-session", callID: "cwd-call" }, output)
+
+  expect(seen).toEqual(["/repo-root"])
+})

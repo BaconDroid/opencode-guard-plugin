@@ -6,14 +6,17 @@
 
 import { tool } from "@opencode-ai/plugin"
 import { readFileSync, readdirSync, statSync } from "node:fs"
-import { isAbsolute, join, relative } from "node:path"
+import { isAbsolute, join, relative, sep } from "node:path"
 import { commentHookInput, getCommentCheckerPath, runCommentChecker } from "./cli"
 import { runAnalyzer } from "./core/analyzer"
-import { detectLanguage, extractChange, isSupportedLanguage, type Language } from "./core/diff"
+import { detectLanguage, extractChange, isSupportedLanguage, readFileIfExists, type Language } from "./core/diff"
 import type { ResolvedTestGuard } from "./core/dispatch"
+import { matchesGlob } from "./core/glob"
+import { decodeXml, escapeCell } from "./core/text"
 import { createReadonlyTool } from "./core/idle-advisory"
 import { createRuleAnalyzer } from "./rules/tests/analyzer"
 import { buildRuleChecks } from "./rules/tests"
+import { detectTestCommand } from "./core/test-command"
 import { findCrossFileDuplicates } from "./rules/tests/content"
 import {
   PLACEHOLDER_PATTERN,
@@ -89,11 +92,48 @@ function walk(dir: string, out: string[], limit: number): void {
   }
 }
 
+function gitTrackedFiles(directory: string): string[] | undefined {
+  try {
+    const result = Bun.spawnSync(["git", "ls-files"], { cwd: directory, stdout: "pipe", stderr: "ignore" })
+    if (result.exitCode === 0) {
+      return result.stdout
+        .toString()
+        .split("\n")
+        .filter(line => line.trim().length > 0)
+        .map(line => join(directory, line))
+    }
+  } catch {
+    // fall through to directory walk
+  }
+  return undefined
+}
+
+function expandGlobEntry(directory: string, pattern: string): string[] {
+  const candidates = gitTrackedFiles(directory) ?? (() => {
+    const files: string[] = []
+    walk(directory, files, MAX_FILES)
+    return files
+  })()
+  const prefix = directory.endsWith(sep) ? directory : directory + sep
+  const normalizedPattern = pattern.replace(/\\/g, "/")
+  return candidates.filter(file => {
+    const relative = file.startsWith(prefix) ? file.slice(prefix.length) : file
+    return matchesGlob(normalizedPattern, relative.replace(/\\/g, "/"))
+  })
+}
+
 export function listRepositoryFiles(directory: string, paths: string[] | undefined): string[] {
   const collected: string[] = []
   if (paths && paths.length > 0) {
     for (const entry of paths) {
+      if (/[*?]/.test(entry)) {
+        collected.push(...expandGlobEntry(directory, entry))
+        if (collected.length >= MAX_FILES) break
+        continue
+      }
       const abs = isAbsolute(entry) ? entry : join(directory, entry)
+      const rel = relative(directory, abs)
+      if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) continue
       try {
         const stat = statSync(abs)
         if (stat.isDirectory()) walk(abs, collected, MAX_FILES)
@@ -105,19 +145,8 @@ export function listRepositoryFiles(directory: string, paths: string[] | undefin
     return collected.slice(0, MAX_FILES)
   }
 
-  try {
-    const result = Bun.spawnSync(["git", "ls-files"], { cwd: directory, stdout: "pipe", stderr: "ignore" })
-    if (result.exitCode === 0) {
-      return result.stdout
-        .toString()
-        .split("\n")
-        .filter(line => line.trim().length > 0)
-        .map(line => join(directory, line))
-        .slice(0, MAX_FILES)
-    }
-  } catch {
-    // fall through to directory walk
-  }
+  const tracked = gitTrackedFiles(directory)
+  if (tracked) return tracked.slice(0, MAX_FILES)
 
   walk(directory, collected, MAX_FILES)
   return collected
@@ -137,15 +166,6 @@ export function parseCommentsXml(xml: string): Array<{ line: number; text: strin
     if (comments.length > 0) break
   }
   return comments
-}
-
-function decodeXml(value: string): string {
-  return value
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
-    .replace(/&amp;/g, "&")
 }
 
 const REMOVE_COMMENT_PATTERNS: RegExp[] = [
@@ -195,7 +215,7 @@ function validExcerpt(text: string): boolean {
 }
 
 export function auditTestFile(file: AuditFile, includeAdvisory: boolean): TestAuditFinding[] {
-  const content = readText(file.filePath)
+  const content = readFileIfExists(file.filePath)
   if (content === undefined) return []
   const change = extractChange({
     filePath: file.filePath,
@@ -207,7 +227,13 @@ export function auditTestFile(file: AuditFile, includeAdvisory: boolean): TestAu
 
   const checks = buildRuleChecks(includeAdvisory)
   const isTestFile = file.isTestFile ?? true
-  const analyzer = createRuleAnalyzer(() => ({ enabled: true, testPatterns: [], checks, isTestFile }))
+  const analyzer = createRuleAnalyzer(() => ({
+    enabled: true,
+    testPatterns: [],
+    checks,
+    isTestFile,
+    minConfidence: includeAdvisory ? "low" : "medium",
+  }))
   const result = runAnalyzer(analyzer, { tool: "", sessionID: "guard-audit", change })
 
   const findings: TestAuditFinding[] = []
@@ -223,14 +249,6 @@ export function auditTestFile(file: AuditFile, includeAdvisory: boolean): TestAu
     })
   }
   return findings
-}
-
-function readText(filePath: string): string | undefined {
-  try {
-    return readFileSync(filePath, "utf8")
-  } catch {
-    return undefined
-  }
 }
 
 export interface CommentAuditDeps {
@@ -266,7 +284,7 @@ export async function auditComments(
   file: AuditFile,
   deps: CommentAuditDeps = {},
 ): Promise<{ findings: CommentFinding[]; didNotRun?: string }> {
-  const content = readText(file.filePath)
+  const content = readFileIfExists(file.filePath)
   if (content === undefined) return { findings: [] }
   const runCheck = deps.runCheck ?? defaultRunCheck
   let outcome: CheckOutcome
@@ -358,10 +376,6 @@ function display(filePath: string): string {
   return relative(process.cwd(), filePath) || filePath
 }
 
-function escapeCell(value: string): string {
-  return value.replace(/\|/g, "\\|").replace(/\n/g, " ").slice(0, 120)
-}
-
 export interface AuditRunOptions {
   scope: "comments" | "tests" | "both"
   paths?: string[]
@@ -424,7 +438,7 @@ export async function runAudit(options: AuditRunOptions, deps: CommentAuditDeps 
   if (scope === "tests" || scope === "both") {
     const fileTexts = audited
       .filter(file => isTestFileForAnalysis(file.filePath, testPatterns))
-      .map(file => ({ filePath: file.filePath, text: readText(file.filePath) ?? "", language: file.language }))
+      .map(file => ({ filePath: file.filePath, text: readFileIfExists(file.filePath) ?? "", language: file.language }))
       .filter(entry => entry.text.length > 0)
     for (const duplicate of findCrossFileDuplicates(fileTexts)) {
       if (!validExcerpt(duplicate.excerpt)) continue
@@ -447,7 +461,7 @@ export async function runAudit(options: AuditRunOptions, deps: CommentAuditDeps 
       skipped,
       didNotRun: [...didNotRun],
       generatedAt: new Date().toISOString(),
-      testCommand: config?.testCommand ?? null,
+      testCommand: config?.testCommand ?? detectTestCommand(options.directory),
     },
     format,
   )

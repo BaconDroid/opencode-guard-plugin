@@ -16,11 +16,14 @@ export interface BypassMatchers {
   disableFile: RegExp
 }
 
-export function bypassMatchers(prefix: string): BypassMatchers {
+export function bypassMatchers(prefix: string | readonly string[]): BypassMatchers {
+  const names = (typeof prefix === "string" ? [prefix] : prefix)
+    .map(name => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+    .join("|")
   return {
-    allow: new RegExp(`${prefix}:\\s*allow\\b`, "i"),
-    allowReason: new RegExp(`${prefix}:\\s*allow\\s*(.*)$`, "i"),
-    disableFile: new RegExp(`${prefix}-disable-file\\b`, "i"),
+    allow: new RegExp(`(?:${names}):\\s*allow\\b`, "i"),
+    allowReason: new RegExp(`(?:${names}):\\s*allow\\s*(.*)$`, "i"),
+    disableFile: new RegExp(`(?:${names})-disable-file\\b`, "i"),
   }
 }
 

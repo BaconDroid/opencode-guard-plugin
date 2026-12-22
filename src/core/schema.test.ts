@@ -33,10 +33,25 @@ test("accepts comment_checker.paths and rejects a bad value", () => {
   expect(validateTupleOptions({ comment_checker: { paths: 3 } }).valid).toBe(false)
 })
 
-test("accepts the comment_checker.keyword_acquit values and rejects an unknown one", () => {
-  expect(validateTupleOptions({ comment_checker: { keyword_acquit: "proven-only" } }).valid).toBe(true)
-  expect(validateTupleOptions({ comment_checker: { keyword_acquit: "never" } }).valid).toBe(true)
-  expect(validateTupleOptions({ comment_checker: { keyword_acquit: "NEVER" } }).valid).toBe(true)
+test("accepts the auto_fix values on both guards and rejects an unknown one", () => {
+  for (const key of ["comment_guard", "comment_checker", "test_guard"]) {
+    for (const value of ["off", "propose", "apply", "APPLY"]) {
+      expect(validateTupleOptions({ [key]: { auto_fix: value } }).valid).toBe(true)
+    }
+    const result = validateTupleOptions({ [key]: { auto_fix: "always" } })
+    expect(result.valid).toBe(false)
+    expect(result.errors.join()).toContain("auto_fix")
+  }
+})
+
+test("accepts strip_policy on both guards and timeout_ms on the test guard", () => {
+  expect(validateTupleOptions({ comment_guard: { strip_policy: "aggressive" } }).valid).toBe(true)
+  expect(validateTupleOptions({ test_guard: { strip_policy: "conservative" } }).valid).toBe(true)
+  expect(validateTupleOptions({ test_guard: { timeout_ms: 2500 } }).valid).toBe(true)
+  expect(validateTupleOptions({ test_guard: { timeout_ms: 0 } }).valid).toBe(false)
+})
+
+test("rejects the removed keyword_acquit option", () => {
   const result = validateTupleOptions({ comment_checker: { keyword_acquit: "always" } })
   expect(result.valid).toBe(false)
   expect(result.errors.join()).toContain("keyword_acquit")
@@ -107,4 +122,28 @@ test("rejects a non-object options value", () => {
 
 test("rejects a non-boolean enabled", () => {
   expect(validateTupleOptions({ test_guard: { enabled: "yes" } }).valid).toBe(false)
+})
+
+test("accepts min_confidence on both guards and rejects an unknown level", () => {
+  for (const key of ["comment_guard", "test_guard"]) {
+    for (const value of ["low", "medium", "high", "HIGH"]) {
+      expect(validateTupleOptions({ [key]: { min_confidence: value } }).valid).toBe(true)
+    }
+    const bad = validateTupleOptions({ [key]: { min_confidence: "none" } })
+    expect(bad.valid).toBe(false)
+    expect(bad.errors.join()).toContain("min_confidence")
+  }
+})
+
+test("validates a V2 plugin entry wrapper and the flat comment-guard form, rejecting unknown top-level keys", () => {
+  expect(validateTupleOptions({ package: "opencode-guard-plugin", options: { test_guard: { auto_fix: "propose" } } }).valid).toBe(true)
+  const badWrapper = validateTupleOptions({ package: 1, options: { test_guard: { auto_fix: "bogus" } } })
+  expect(badWrapper.valid).toBe(false)
+  expect(badWrapper.errors.join()).toContain("package")
+  expect(badWrapper.errors.join()).toContain("auto_fix")
+  expect(validateTupleOptions({ auto_fix: "propose" }).valid).toBe(true)
+  const badFlat = validateTupleOptions({ auto_fix: "bogus" })
+  expect(badFlat.valid).toBe(false)
+  expect(badFlat.errors.join()).toContain("auto_fix")
+  expect(validateTupleOptions({ comment_guard: { auto_fix: "off" }, mystery: true }).valid).toBe(false)
 })

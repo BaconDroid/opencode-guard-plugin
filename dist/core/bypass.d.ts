@@ -9,7 +9,7 @@ export interface BypassMatchers {
     allowReason: RegExp;
     disableFile: RegExp;
 }
-export declare function bypassMatchers(prefix: string): BypassMatchers;
+export declare function bypassMatchers(prefix: string | readonly string[]): BypassMatchers;
 export declare function collectBypasses(text: string, matchers: BypassMatchers): Bypass[];
 export declare function isFileDisabled(text: string, matchers: BypassMatchers): boolean;
 export interface BypassCheck {

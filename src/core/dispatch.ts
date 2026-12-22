@@ -4,25 +4,24 @@
 import { APPLY_PATCH_TOOL_NAME, DEFAULT_DEDUP_WINDOW_MS } from "../constants"
 import { AnalyzerRegistry, type TestCheckerRunner } from "./analyzer"
 import { GuardBudget } from "./budget"
-import type { Bypass } from "./bypass"
-import type { GuardBaseConfig, Severity, StripPolicy, TestEngine } from "./config"
-import { createDebugLog } from "./debug"
-import { extractPatchChanges, extractToolChange, firstString, readFileIfExists, type ExtractedChange } from "./diff"
+import { bypassMatchers, type Bypass } from "./bypass"
+import { callMemoKey, type CallMemo } from "./call-memo"
+import type { GuardBaseConfig, Severity, TestEngine } from "./config"
+import { createDebugLog, testDebugEnabled } from "./debug"
+import { firstString, readFileIfExists } from "./diff"
 import { appendFeedback, didNotRunMessage, fallbackMessage, type Finding } from "./feedback"
+import { contentHasBypass, contentHasDisableMarker, extractAfterChanges, outputFailed, REMOVAL_BLOCKING_MARKERS, resolveGuardConfig, SessionOnce, textHasBypass } from "./guard-lifecycle"
 import { PendingCallStore, type PendingToolCall } from "./pending"
 import { formatBypassNote, renderAnalyzerResults, renderBypassFooter } from "./result-pipeline"
 import { isTriggeredTool } from "./triggers"
+import { isHarnessPath, isTestConfigPath, isTestFileForAnalysis } from "../rules/tests/patterns"
 import { createTestEngineAnalyzer } from "../rules/tests/analyzer"
 import { resolveRuleSeverity } from "../rules/tests/rule-ids"
 import type { ToolExecuteInput, ToolExecuteOutput, ToolGuard } from "../types"
 
-const debugLog = createDebugLog(
-  "test-guard",
-  process.env.TEST_GUARD_DEBUG === "1" || process.env.COMMENT_CHECKER_DEBUG === "1",
-)
+const debugLog = createDebugLog("test-guard", testDebugEnabled())
 
-// Unknown ids are logged once per session per id, never once per finding.
-const unknownRuleWarned = new Set<string>()
+const PLUGIN_MARKERS = bypassMatchers("test-guard")
 
 export interface ResolvedTestGuard extends GuardBaseConfig {
   testPatterns: string[]
@@ -31,23 +30,25 @@ export interface ResolvedTestGuard extends GuardBaseConfig {
   // Detection engine: the downloaded `test-checker` binary (default) with the
   // in-process regex rules as the fail-open fallback.
   engine?: TestEngine
-  // `guard cleanup` removal tier; absent means `balanced`.
-  stripPolicy?: StripPolicy
+  directory?: string
 }
 
 const DEFAULT_TEST_GUARD: ResolvedTestGuard = {
-  enabled: true,
+  enabled: false,
   testPatterns: [],
   checks: {},
   maxWarningsPerFile: 0,
   engine: "binary",
   stripPolicy: "balanced",
+  autoFix: "off",
+  minConfidence: "medium",
 }
 
 export type TestGuard = ToolGuard
 
 export interface TestGuardDeps {
   runTestChecker?: TestCheckerRunner
+  memo?: CallMemo
 }
 
 export function createTestGuard(
@@ -59,14 +60,14 @@ export function createTestGuard(
   const registry = new AnalyzerRegistry()
   registry.register(createTestEngineAnalyzer(getResolved, deps.runTestChecker))
   // One "did not run" warning per session, independent of the finding budget.
-  const didNotRunWarned = new Set<string>()
+  const didNotRunWarned = new SessionOnce()
+  const noticeWarned = new SessionOnce()
+  // Unknown ids are logged once per session per id, never once per finding.
+  const unknownRuleWarned = new SessionOnce()
+  const memo = deps.memo
 
   function resolve(): ResolvedTestGuard {
-    try {
-      return getResolved()
-    } catch {
-      return DEFAULT_TEST_GUARD
-    }
+    return resolveGuardConfig(getResolved, DEFAULT_TEST_GUARD)
   }
 
   function before(input: ToolExecuteInput, output: { args: Record<string, unknown> }): void {
@@ -83,8 +84,11 @@ export function createTestGuard(
 
       let preimage: string | undefined
       const filePath = firstString(args, "filePath", "file_path", "path")
-      if (toolLower !== APPLY_PATCH_TOOL_NAME && filePath && typeof args.content === "string") {
-        preimage = readFileIfExists(filePath)
+      const relevantPath =
+        filePath !== undefined &&
+        (isTestFileForAnalysis(filePath, resolved.testPatterns) || isHarnessPath(filePath) || isTestConfigPath(filePath))
+      if (toolLower !== APPLY_PATCH_TOOL_NAME && filePath && relevantPath && typeof args.content === "string") {
+        preimage = memo ? memo.preimage(callMemoKey(input.sessionID, input.callID, toolLower), filePath) : readFileIfExists(filePath)
       }
       pending.set(input.callID, { args, preimage })
     } catch (err) {
@@ -98,16 +102,21 @@ export function createTestGuard(
       if (!resolved.enabled) return
 
       const toolLower = input.tool.toLowerCase()
-      let changes: ExtractedChange[] = []
-      const failed = output.output.toLowerCase().startsWith("error")
+      let changes: ReturnType<typeof extractAfterChanges> = []
+      const failed = outputFailed(output.output)
 
       if (toolLower === APPLY_PATCH_TOOL_NAME) {
-        if (isTriggeredTool(resolved.triggerTools, APPLY_PATCH_TOOL_NAME) && !failed) changes = extractPatchChanges(output.metadata)
+        if (isTriggeredTool(resolved.triggerTools, APPLY_PATCH_TOOL_NAME) && !failed) {
+          const derive = () => extractAfterChanges(toolLower, output.metadata, undefined)
+          const key = callMemoKey(input.sessionID, input.callID, toolLower)
+          changes = memo ? memo.changes(key, derive) : derive()
+        }
       } else if (isTriggeredTool(resolved.triggerTools, toolLower)) {
         const call = pending.take(input.callID)
         if (call && !failed) {
-          const change = extractToolChange(toolLower, call.args, call.preimage)
-          if (change) changes.push(change)
+          const derive = () => extractAfterChanges(toolLower, output.metadata, call)
+          const key = callMemoKey(input.sessionID, input.callID, toolLower)
+          changes = memo ? memo.changes(key, derive) : derive()
         }
       } else {
         pending.delete(input.callID)
@@ -121,22 +130,36 @@ export function createTestGuard(
 
         const findings: Finding[] = []
         const bypassNotes: string[] = []
+        const summaries: string[] = []
         let didNotRun: string | undefined
+        let notice: string | undefined
         let fallbackUsed = false
+        const memoKey = callMemoKey(input.sessionID, input.callID, toolLower)
         for (const change of changes) {
+          const diskText =
+            toolLower === "write"
+              ? change.newText
+              : memo
+                ? memo.read(memoKey, change.filePath)
+                : readFileIfExists(change.filePath)
           const results = await registry.run("after", {
             tool: input.tool,
             sessionID: input.sessionID,
             change,
+            strip:
+              !textHasBypass(change.newText, REMOVAL_BLOCKING_MARKERS) && !contentHasBypass(diskText, REMOVAL_BLOCKING_MARKERS),
           })
 
           const changeFindings: Finding[] = []
           const changeBypasses: Bypass[] = []
+          const diskDisabled = toolLower !== "write" && contentHasDisableMarker(diskText, PLUGIN_MARKERS)
           for (const result of results) {
-            if (result.findings) changeFindings.push(...result.findings)
+            if (result.findings && !diskDisabled) changeFindings.push(...result.findings)
             if (result.bypasses) changeBypasses.push(...result.bypasses)
             if (result.didNotRun !== undefined) didNotRun ??= result.didNotRun
             if (result.fallbackUsed) fallbackUsed = true
+            if (result.summary) summaries.push(result.summary)
+            if (result.notice) notice ??= result.notice
           }
 
           for (const bypass of changeBypasses) {
@@ -155,12 +178,8 @@ export function createTestGuard(
             // Exact config key, then a legacy alias, then warn. A binary id the
             // plugin does not know must never be silently disabled.
             const resolution = resolveRuleSeverity(resolved.checks, rule)
-            if (!resolution.known) {
-              const key = `${input.sessionID}\u0000${rule}`
-              if (!unknownRuleWarned.has(key)) {
-                unknownRuleWarned.add(key)
-                debugLog(`unknown test-checker rule id "${rule}" — enabled at warn`)
-              }
+            if (!resolution.known && unknownRuleWarned.claim(`${input.sessionID}\u0000${rule}`)) {
+              debugLog(`unknown test-checker rule id "${rule}" - enabled at warn`)
             }
             if (resolution.severity === "off") continue
             if (!budget.shouldEmit(input.sessionID, rule, change.filePath)) continue
@@ -169,8 +188,7 @@ export function createTestGuard(
           }
         }
 
-        if (didNotRun !== undefined && !didNotRunWarned.has(input.sessionID)) {
-          didNotRunWarned.add(input.sessionID)
+        if (didNotRun !== undefined && didNotRunWarned.claim(input.sessionID)) {
           parts.push(
             fallbackUsed
               ? fallbackMessage("test-checker", didNotRun)
@@ -187,6 +205,8 @@ export function createTestGuard(
           message = message.length > 0 ? `${message}\n\n${footer}` : footer
         }
         if (message.length > 0) parts.push(message)
+        for (const summary of summaries) parts.push(summary)
+        if (notice !== undefined && noticeWarned.claim(input.sessionID)) parts.push(notice)
       }
 
       if (parts.length === 0) return

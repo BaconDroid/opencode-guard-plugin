@@ -25,7 +25,6 @@ if [ "$1" = "--version" ]; then echo "comment-checker ${version}"; exit 0; fi
 {
   printf 'ARGS:'
   printf '%s\\037' "$@"
-  printf '\\nACQUIT:%s' "\${COMMENT_CHECKER_KEYWORD_ACQUIT:-}"
   printf '\\nSTDIN:'
   cat
   printf '\\036===END===\\036\\n'
@@ -47,14 +46,19 @@ const testCacheBase = join(cacheRoot, "opencode-guard-plugin", "test-checker")
 const testBinaryDir = join(testCacheBase, testVersion)
 const testBinaryPath = join(testBinaryDir, process.platform === "win32" ? "test-checker.exe" : "test-checker")
 const testModePath = join(cacheRoot, "test-mode")
+const testArgsPath = join(cacheRoot, "test-args")
 
 mkdirSync(testBinaryDir, { recursive: true })
 writeFileSync(join(testCacheBase, "latest.json"), JSON.stringify({ version: testVersion, checkedAt: Date.now() }))
 writeFileSync(testBinaryPath, `#!/bin/sh
 if [ "$1" = "--version" ]; then echo "test-checker ${testVersion}"; exit 0; fi
+printf '%s\n' "$*" >> '${testArgsPath}'
 cat > /dev/null
 case "$(cat '${testModePath}')" in
   clean) printf '%s\\n' 'TEST QUALITY DETECTED: no weakened tests.' >&2; exit 0 ;;
+  clean-summary) printf '%s\\n' '[test-checker] cleanup pass (balanced): 0 proposed, 1 kept awaiting approval.' '  kept awaiting approval: a [no-assertion]' >&2; exit 0 ;;
+  withheld) printf '%s\\n' '[test-checker] Withheld: 1 finding(s) withheld by the confidence threshold (min-confidence: medium); this is not a clean pass' >&2; exit 0 ;;
+  strip-summary) printf '%s\\n' 'TEST QUALITY DETECTED' '<findings file="/work/a.test.ts"><finding line-number="2" rule="skip-focus-added" confidence="high">Focused test added.</finding></findings>' '[test-checker] cleanup pass (balanced): 1 proposed, 0 kept awaiting approval.' '  proposed: a [no-assertion]' >&2; exit 2 ;;
   *) printf '%s\\n' 'TEST QUALITY DETECTED' '<findings file="/work/a.test.ts"><finding line-number="2" rule="skip-focus-added" confidence="high">Focused test added.</finding></findings>' >&2; exit 2 ;;
 esac
 `)
@@ -76,7 +80,6 @@ interface CommentCheckerHooks {
 
 interface Invocation {
   args: string[]
-  keywordAcquit: string
   input: HookInput
 }
 
@@ -191,14 +194,9 @@ async function cliInvocations(): Promise<Invocation[]> {
     .split(RECORD_END)
     .filter(block => block.length > 0)
     .map(block => {
-      const acquitLabel = "\nACQUIT:"
-      const acquitSeparator = block.indexOf(acquitLabel)
-      const argsPart = block.slice("ARGS:".length, acquitSeparator)
-      const acquitStart = acquitSeparator + acquitLabel.length
-      const separator = block.indexOf("\nSTDIN:", acquitStart)
+      const separator = block.indexOf("\nSTDIN:")
       return {
-        args: argsPart.split(UNIT_SEP).filter(arg => arg.length > 0),
-        keywordAcquit: block.slice(acquitStart, separator),
+        args: block.slice("ARGS:".length, separator).split(UNIT_SEP).filter(arg => arg.length > 0),
         input: JSON.parse(block.slice(separator + "\nSTDIN:".length)) as HookInput,
       }
     })
@@ -210,6 +208,18 @@ function writeOutput(output: string): AfterOutput {
 
 function writeArgs(content: string): { args: Record<string, unknown> } {
   return { args: { filePath: "/tmp/file.ts", content } }
+}
+
+const approvedRoot = mkdtempSync(join(tmpdir(), "comment-checker-approved-"))
+mkdirSync(join(approvedRoot, ".git"), { recursive: true })
+writeFileSync(
+  join(approvedRoot, ".comment-checker.json"),
+  JSON.stringify({ remove: [{ glob: "**/*.ts", reasons: ["unnecessary-comment"], reason: "prose carries no signal" }] }),
+)
+const approvedFile = join(approvedRoot, "file.ts")
+
+function writeArgsAt(filePath: string, content: string): { args: Record<string, unknown> } {
+  return { args: { filePath, content } }
 }
 
 function editArgs(
@@ -226,12 +236,14 @@ const ENV_KEYS = [
   "COMMENT_CHECKER_MAX_WARNINGS_PER_FILE",
   "COMMENT_CHECKER_TOOLS",
   "COMMENT_CHECKER_TIMEOUT_MS",
-  "COMMENT_CHECKER_KEYWORD_ACQUIT",
+  "COMMENT_CHECKER_AUTO_FIX",
+  "COMMENT_GUARD_AUTO_FIX",
   "TEST_GUARD_ENGINE",
 ] as const
 
 beforeEach(() => {
   writeFileSync(logPath, "")
+  writeFileSync(testArgsPath, "")
   writeFileSync(modePath, "comment")
   writeFileSync(testModePath, "findings")
   for (const key of ENV_KEYS) delete process.env[key]
@@ -263,10 +275,69 @@ test("keeps the output untouched when the CLI reports no comments", async () => 
   const hooks = await newSession()
   const output = writeOutput("Wrote file successfully.")
 
-  await hooks["tool.execute.before"](TOOL_AFTER_INPUT, writeArgs("const a = 1\n"))
+  await hooks["tool.execute.before"](TOOL_AFTER_INPUT, writeArgs("// explain\nconst a = 1\n"))
   await hooks["tool.execute.after"](TOOL_AFTER_INPUT, output)
 
   expect(output.output).toBe("Wrote file successfully.")
+  expect(await cliInvocations()).toHaveLength(1)
+})
+
+test("skips the comment-checker spawn when the edited file holds no comment opener", async () => {
+  const editDir = mkdtempSync(join(tmpdir(), "no-comment-edit-"))
+  const filePath = join(editDir, "file.ts")
+  writeFileSync(filePath, "const a = 2\n")
+  const hooks = await newSession()
+  const output = writeOutput("Edited file successfully.")
+
+  await hooks["tool.execute.before"](
+    { tool: "edit", sessionID: "no-comment-edit", callID: "no-comment-edit" },
+    editArgs(filePath, "const a = 1\n", "const a = 2\n"),
+  )
+  await hooks["tool.execute.after"]({ tool: "edit", sessionID: "no-comment-edit", callID: "no-comment-edit" }, output)
+
+  expect(output.output).toBe("Edited file successfully.")
+  expect(await cliInvocations()).toHaveLength(0)
+})
+
+test("still spawns the comment checker when the edited file carries a comment opener", async () => {
+  const editDir = mkdtempSync(join(tmpdir(), "trailing-edit-"))
+  const filePath = join(editDir, "file.rs")
+  writeFileSync(filePath, "pub fn f<'a>(s: &'a str) -> &'a str { s } // keep tied\n")
+  const hooks = await newSession()
+  const output = writeOutput("Edited file successfully.")
+
+  await hooks["tool.execute.before"](
+    { tool: "edit", sessionID: "trailing-edit", callID: "trailing-edit" },
+    editArgs(filePath, "const a = 1\n", "pub fn f<'a>(s: &'a str) -> &'a str { s } // keep tied\n"),
+  )
+  await hooks["tool.execute.after"]({ tool: "edit", sessionID: "trailing-edit", callID: "trailing-edit" }, output)
+
+  expect(await cliInvocations()).toHaveLength(1)
+})
+
+test("spawns the comment checker for a .comment-checker.json edit with no comment token", async () => {
+  const configDir = mkdtempSync(join(tmpdir(), "config-edit-"))
+  const filePath = join(configDir, ".comment-checker.json")
+  writeFileSync(filePath, '{"allow":[{"glob":"src/foo.ts","reasons":["unnecessary-comment"],"reason":"legacy notes"}]}\n')
+  const hooks = await newSession()
+  const output = writeOutput("Wrote file successfully.")
+
+  await hooks["tool.execute.before"](TOOL_AFTER_INPUT, writeArgsAt(filePath, '{"allow":[]}\n'))
+  await hooks["tool.execute.after"](TOOL_AFTER_INPUT, output)
+
+  expect(await cliInvocations()).toHaveLength(1)
+})
+
+test("spawns the comment checker for an Elm block comment the raw token scan recognizes", async () => {
+  const elmDir = mkdtempSync(join(tmpdir(), "elm-edit-"))
+  const filePath = join(elmDir, "Main.elm")
+  writeFileSync(filePath, "{- module docs -}\nmodule Main exposing (..)\n")
+  const hooks = await newSession()
+  const output = writeOutput("Wrote file successfully.")
+
+  await hooks["tool.execute.before"](TOOL_AFTER_INPUT, writeArgsAt(filePath, "{- module docs -}\nmodule Main exposing (..)\n"))
+  await hooks["tool.execute.after"](TOOL_AFTER_INPUT, output)
+
   expect(await cliInvocations()).toHaveLength(1)
 })
 
@@ -325,7 +396,8 @@ test("runs without a prompt when the options have none", async () => {
   await hooks["tool.execute.after"](TOOL_AFTER_INPUT, output)
 
   const calls = await cliInvocations()
-  expect(calls[0]!.args).toEqual([])
+  expect(calls[0]!.args).not.toContain("--prompt")
+  expect(calls[0]!.args).toEqual(["--min-confidence", "low"])
 })
 
 test("stops warning about a file once max_warnings_per_file is reached", async () => {
@@ -534,35 +606,107 @@ test("lets an environment variable override the plugin options", async () => {
   expect(calls[0]!.args).not.toContain("FROM OPTIONS")
 })
 
-test("sends the default keyword_acquit mode to the CLI", async () => {
+test("does not pass a removal pass to the CLI by default", async () => {
   const hooks = await newSession()
   const output = writeOutput("Wrote file successfully.")
 
   await hooks["tool.execute.before"](TOOL_AFTER_INPUT, writeArgs("// explain\n"))
   await hooks["tool.execute.after"](TOOL_AFTER_INPUT, output)
 
-  expect((await cliInvocations())[0]!.keywordAcquit).toBe("proven-only")
+  expect((await cliInvocations())[0]!.args).not.toContain("--strip")
 })
 
-test("reads keyword_acquit from the plugin options", async () => {
-  const hooks = await newSession({ comment_checker: { keyword_acquit: "never" } })
+test("passes --strip --propose when auto_fix is propose and the repo approves a removal", async () => {
+  const hooks = await newSession({ comment_guard: { auto_fix: "propose" } })
+  const output = writeOutput("Wrote file successfully.")
+
+  await hooks["tool.execute.before"](TOOL_AFTER_INPUT, writeArgsAt(approvedFile, "// explain\n"))
+  await hooks["tool.execute.after"](TOOL_AFTER_INPUT, output)
+
+  const args = (await cliInvocations())[0]!.args
+  expect(args).toContain("--strip")
+  expect(args).toContain("--propose")
+  expect(args[args.indexOf("--strip-policy") + 1]).toBe("balanced")
+})
+
+test("passes --strip without --propose when auto_fix is apply and honours strip_policy", async () => {
+  const hooks = await newSession({ comment_guard: { auto_fix: "apply", strip_policy: "aggressive" } })
+  const output = writeOutput("Wrote file successfully.")
+
+  await hooks["tool.execute.before"](TOOL_AFTER_INPUT, writeArgsAt(approvedFile, "// explain\n"))
+  await hooks["tool.execute.after"](TOOL_AFTER_INPUT, output)
+
+  const args = (await cliInvocations())[0]!.args
+  expect(args).toContain("--strip")
+  expect(args).not.toContain("--propose")
+  expect(args[args.indexOf("--strip-policy") + 1]).toBe("aggressive")
+})
+
+test("delegates the removal approval to the binary when auto_fix is apply", async () => {
+  const hooks = await newSession({ comment_guard: { auto_fix: "apply" } })
   const output = writeOutput("Wrote file successfully.")
 
   await hooks["tool.execute.before"](TOOL_AFTER_INPUT, writeArgs("// explain\n"))
   await hooks["tool.execute.after"](TOOL_AFTER_INPUT, output)
 
-  expect((await cliInvocations())[0]!.keywordAcquit).toBe("never")
+  expect((await cliInvocations())[0]!.args).toContain("--strip")
 })
 
-test("lets an environment variable override the keyword_acquit option", async () => {
-  process.env.COMMENT_CHECKER_KEYWORD_ACQUIT = "never"
-  const hooks = await newSession({ comment_checker: { keyword_acquit: "proven-only" } })
+test("accepts the canonical comment_guard key and the legacy comment_checker key", async () => {
+  for (const key of ["comment_guard", "comment_checker"]) {
+    writeFileSync(logPath, "")
+    const hooks = await newSession({ [key]: { auto_fix: "propose" } })
+    const output = writeOutput("Wrote file successfully.")
+    await hooks["tool.execute.before"](TOOL_AFTER_INPUT, writeArgsAt(approvedFile, "// explain\n"))
+    await hooks["tool.execute.after"](TOOL_AFTER_INPUT, output)
+    expect((await cliInvocations())[0]!.args).toContain("--propose")
+  }
+})
+
+test("COMMENT_GUARD_* env wins over the legacy COMMENT_CHECKER_* env", async () => {
+  process.env.COMMENT_CHECKER_AUTO_FIX = "apply"
+  process.env.COMMENT_GUARD_AUTO_FIX = "propose"
+  const hooks = await newSession()
+  const output = writeOutput("Wrote file successfully.")
+
+  await hooks["tool.execute.before"](TOOL_AFTER_INPUT, writeArgsAt(approvedFile, "// explain\n"))
+  await hooks["tool.execute.after"](TOOL_AFTER_INPUT, output)
+
+  expect((await cliInvocations())[0]!.args).toContain("--propose")
+})
+
+test("flat options configure the comment guard only, never the test guard", async () => {
+  const hooks = await newSession({ auto_fix: "apply" })
+  const output = writeOutput("Wrote file successfully.")
+
+  await hooks["tool.execute.before"](TOOL_AFTER_INPUT, writeArgsAt(approvedFile, "// explain\n"))
+  await hooks["tool.execute.after"](TOOL_AFTER_INPUT, output)
+
+  expect((await cliInvocations())[0]!.args).toContain("--strip")
+  expect(await Bun.file(testArgsPath).text()).not.toContain("--strip")
+})
+
+test("passes min_confidence to the comment checker", async () => {
+  const hooks = await newSession({ comment_guard: { min_confidence: "high" } })
   const output = writeOutput("Wrote file successfully.")
 
   await hooks["tool.execute.before"](TOOL_AFTER_INPUT, writeArgs("// explain\n"))
   await hooks["tool.execute.after"](TOOL_AFTER_INPUT, output)
 
-  expect((await cliInvocations())[0]!.keywordAcquit).toBe("never")
+  const args = (await cliInvocations())[0]!.args
+  expect(args[args.indexOf("--min-confidence") + 1]).toBe("high")
+})
+
+test("passes the default medium min_confidence to the test checker", async () => {
+  const hooks = await newSession({ comment_guard: { tools: ["none"] }, test_guard: {} })
+  const output = writeOutput("Wrote file successfully.")
+
+  await hooks["tool.execute.before"]({ tool: "write", sessionID: "stub-minconf", callID: "stub-minconf" }, {
+    args: { filePath: "/work/a.test.ts", content: FOCUSED_TEST_CONTENT },
+  })
+  await hooks["tool.execute.after"]({ tool: "write", sessionID: "stub-minconf", callID: "stub-minconf" }, output)
+
+  expect(await Bun.file(testArgsPath).text()).toContain("--min-confidence medium")
 })
 
 test("reads max_warnings_per_file from the plugin options", async () => {
@@ -1041,8 +1185,102 @@ test("test-checker binary: the bypass footer still appears on the binary path", 
   })
   await hooks["tool.execute.after"]({ tool: "write", sessionID: "stub-bypass", callID: "stub-bypass" }, output)
 
-  expect(output.output).toContain("skip-focus-added")
+  expect(output.output).not.toContain("skip-focus-added")
   expect(output.output).toContain("Test guard bypass recorded")
 })
 
 
+
+test("canonicalises a V2 tool alias given through the environment", async () => {
+  process.env.COMMENT_GUARD_TOOLS = "patch"
+  const hooks = await newSession()
+  const output = writeOutput("Success. Updated the following files:")
+  output.metadata = {
+    files: [
+      {
+        type: "add",
+        filePath: "/work/src/p.ts",
+        relativePath: "src/p.ts",
+        patch: "@@ -0,0 +1,1 @@\n+// header by patch\n",
+      },
+    ],
+  }
+
+  await hooks["tool.execute.after"]({ tool: APPLY_PATCH_TOOL_NAME, sessionID: "alias-env", callID: "alias-env" }, output)
+
+  expect(await cliInvocations()).toHaveLength(1)
+})
+
+test("test-guard auto_fix passes --strip --propose and strip_policy to test-checker", async () => {
+  const hooks = await newSession({ comment_checker: { tools: ["none"] }, test_guard: { auto_fix: "propose", strip_policy: "aggressive" } })
+  const output = writeOutput("Wrote file successfully.")
+
+  await hooks["tool.execute.before"]({ tool: "write", sessionID: "tg-autofix", callID: "tg-autofix" }, {
+    args: { filePath: "/work/a.test.ts", content: FOCUSED_TEST_CONTENT },
+  })
+  await hooks["tool.execute.after"]({ tool: "write", sessionID: "tg-autofix", callID: "tg-autofix" }, output)
+
+  const args = await Bun.file(testArgsPath).text()
+  expect(args).toContain("--strip")
+  expect(args).toContain("--propose")
+  expect(args).toContain("--strip-policy aggressive")
+})
+
+test("a test-guard or comment-guard marker in a test change blocks --strip", async () => {
+  for (const marker of ["// test-guard: allow intentional", "// comment-guard: allow intentional"]) {
+    writeFileSync(testArgsPath, "")
+    const hooks = await newSession({ comment_checker: { tools: ["none"] }, test_guard: { auto_fix: "apply" } })
+    const output = writeOutput("Wrote file successfully.")
+    await hooks["tool.execute.before"]({ tool: "write", sessionID: `tg-marker-${marker}`, callID: `tg-marker-${marker}` }, {
+      args: { filePath: "/work/a.test.ts", content: `${marker}\nit.only('a', () => {\n  expect(1).toBe(1)\n})\n` },
+    })
+    await hooks["tool.execute.after"]({ tool: "write", sessionID: `tg-marker-${marker}`, callID: `tg-marker-${marker}` }, output)
+    expect(await Bun.file(testArgsPath).text()).not.toContain("--strip")
+  }
+})
+
+test("renders the test-checker cleanup summary from a findings run", async () => {
+  writeFileSync(testModePath, "strip-summary")
+  const hooks = await newSession({ comment_checker: { tools: ["none"] }, test_guard: { auto_fix: "propose" } })
+  const output = writeOutput("Wrote file successfully.")
+
+  await hooks["tool.execute.before"]({ tool: "write", sessionID: "tg-summary", callID: "tg-summary" }, {
+    args: { filePath: "/work/a.test.ts", content: FOCUSED_TEST_CONTENT },
+  })
+  await hooks["tool.execute.after"]({ tool: "write", sessionID: "tg-summary", callID: "tg-summary" }, output)
+
+  expect(output.output).toContain("[test-checker] cleanup pass (balanced): 1 proposed")
+  expect(output.output).toContain("proposed: a [no-assertion]")
+})
+
+test("renders the test-checker cleanup summary from an exit-0 run", async () => {
+  writeFileSync(testModePath, "clean-summary")
+  const hooks = await newSession({ comment_checker: { tools: ["none"] }, test_guard: { auto_fix: "propose" } })
+  const output = writeOutput("Wrote file successfully.")
+
+  await hooks["tool.execute.before"]({ tool: "write", sessionID: "tg-clean-summary", callID: "tg-clean-summary" }, {
+    args: { filePath: "/work/a.test.ts", content: FOCUSED_TEST_CONTENT },
+  })
+  await hooks["tool.execute.after"]({ tool: "write", sessionID: "tg-clean-summary", callID: "tg-clean-summary" }, output)
+
+  expect(output.output).toContain("[test-checker] cleanup pass (balanced): 0 proposed, 1 kept awaiting approval.")
+})
+
+test("shows a Withheld notice from test-checker once per session", async () => {
+  writeFileSync(testModePath, "withheld")
+  const hooks = await newSession({ comment_checker: { tools: ["none"] }, test_guard: {} })
+
+  for (const callID of ["withheld-1", "withheld-2"]) {
+    const output = writeOutput("Wrote file successfully.")
+    await hooks["tool.execute.before"]({ tool: "write", sessionID: "withheld-session", callID }, {
+      args: { filePath: "/work/a.test.ts", content: FOCUSED_TEST_CONTENT },
+    })
+    await hooks["tool.execute.after"]({ tool: "write", sessionID: "withheld-session", callID }, output)
+    if (callID === "withheld-1") {
+      expect(output.output).toContain("[test-checker] Withheld:")
+      expect(output.output).toContain("this is not a clean pass")
+    } else {
+      expect(output.output).toBe("Wrote file successfully.")
+    }
+  }
+})

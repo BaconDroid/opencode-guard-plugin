@@ -32,12 +32,20 @@ function createDebugLog(prefix, enabled) {
 `);
   };
 }
+function guardDebugEnabled() {
+  return process.env.GUARD_DEBUG === "1";
+}
+function commentDebugEnabled() {
+  return guardDebugEnabled() || process.env.COMMENT_CHECKER_DEBUG === "1";
+}
+function testDebugEnabled() {
+  return guardDebugEnabled() || process.env.TEST_GUARD_DEBUG === "1" || process.env.COMMENT_CHECKER_DEBUG === "1";
+}
 
 // src/downloader.ts
-var debugLog = createDebugLog("comment-checker:downloader", process.env.COMMENT_CHECKER_DEBUG === "1");
-var REPO = "BaconDroid/comment-checker";
-var LATEST_URL = `https://github.com/${REPO}/releases/latest`;
+var debugLog = createDebugLog("comment-checker:downloader", commentDebugEnabled());
 var LATEST_TTL_MS = 24 * 60 * 60 * 1000;
+var LATEST_FETCH_TIMEOUT_MS = 5000;
 var LATEST_CACHE_FILE = "latest.json";
 var PLATFORM_MAP = {
   "darwin-arm64": { os: "darwin", arch: "arm64", ext: "tar.gz" },
@@ -46,16 +54,50 @@ var PLATFORM_MAP = {
   "linux-x64": { os: "linux", arch: "amd64", ext: "tar.gz" },
   "win32-x64": { os: "windows", arch: "amd64", ext: "zip" }
 };
-function getCacheDir() {
+var COMMENT_CHECKER_SPEC = {
+  label: "comment-checker",
+  repo: "BaconDroid/comment-checker",
+  cacheSubdir: "bin",
+  binaryName: () => COMMENT_CHECKER_BINARY_NAME,
+  fallbackVersion: COMMENT_CHECKER_FALLBACK_VERSION,
+  disabledHint: "Comment checking disabled."
+};
+var TEST_CHECKER_SPEC = {
+  label: "test-checker",
+  repo: "BaconDroid/test-checker",
+  cacheSubdir: "test-checker",
+  binaryName: () => getTestCheckerBinaryName(),
+  versionEnvVar: "TEST_CHECKER_VERSION",
+  disabledHint: "Test checking disabled."
+};
+function getPluginCacheRoot() {
   const xdgCache = process.env.XDG_CACHE_HOME;
   const base = xdgCache || join(homedir(), ".cache");
-  return join(base, "opencode-guard-plugin", "bin");
+  return join(base, "opencode-guard-plugin");
 }
-function getCachedBinaryPath(version) {
+function cacheDirFor(spec) {
+  return join(getPluginCacheRoot(), spec.cacheSubdir);
+}
+function getCacheDir() {
+  return cacheDirFor(COMMENT_CHECKER_SPEC);
+}
+function getTestCheckerCacheDir() {
+  return cacheDirFor(TEST_CHECKER_SPEC);
+}
+function getTestCheckerBinaryName() {
+  return process.platform === "win32" ? "test-checker.exe" : "test-checker";
+}
+function getCachedBinaryPathFor(spec, version) {
   if (!version)
     return null;
-  const binaryPath = join(getCacheDir(), version, COMMENT_CHECKER_BINARY_NAME);
+  const binaryPath = join(cacheDirFor(spec), version, spec.binaryName());
   return existsSync(binaryPath) ? binaryPath : null;
+}
+function getCachedBinaryPath(version) {
+  return getCachedBinaryPathFor(COMMENT_CHECKER_SPEC, version);
+}
+function getCachedTestCheckerPath(version) {
+  return getCachedBinaryPathFor(TEST_CHECKER_SPEC, version);
 }
 function getCachedVersionForPath(binaryPath, cacheDir) {
   const rel = relative(cacheDir, binaryPath);
@@ -67,64 +109,96 @@ function getCachedVersionForPath(binaryPath, cacheDir) {
 function getCommentCheckerVersionFromCachePath(binaryPath) {
   return getCachedVersionForPath(binaryPath, getCacheDir());
 }
+function getTestCheckerVersionFromCachePath(binaryPath) {
+  return getCachedVersionForPath(binaryPath, getTestCheckerCacheDir());
+}
+var VERSION_PATTERN = /^\d+\.\d+\.\d+$/;
+function isPlainVersion(value) {
+  return typeof value === "string" && VERSION_PATTERN.test(value);
+}
 function parseLatestTag(location) {
   if (!location)
     return null;
   const match = location.match(/\/tag\/v?(\d+\.\d+\.\d+)$/);
   return match ? match[1] : null;
 }
-function getLatestCachePath() {
-  return join(getCacheDir(), LATEST_CACHE_FILE);
+function getLatestCachePath(spec) {
+  return join(cacheDirFor(spec), LATEST_CACHE_FILE);
 }
-function readLatestCache() {
+function readLatestCache(spec) {
   try {
-    const parsed = JSON.parse(readFileSync(getLatestCachePath(), "utf8"));
-    if (typeof parsed.version === "string" && parsed.version.length > 0 && typeof parsed.checkedAt === "number") {
+    const parsed = JSON.parse(readFileSync(getLatestCachePath(spec), "utf8"));
+    if (isPlainVersion(parsed.version) && typeof parsed.checkedAt === "number") {
       return { version: parsed.version, checkedAt: parsed.checkedAt };
     }
   } catch {
-    debugLog("no latest-version cache");
+    debugLog(`no ${spec.label} latest-version cache`);
   }
   return null;
 }
-function writeLatestCache(version) {
+function writeLatestCache(spec, version) {
   try {
-    const dir = getCacheDir();
+    const dir = cacheDirFor(spec);
     if (!existsSync(dir))
       mkdirSync(dir, { recursive: true });
-    writeFileSync(getLatestCachePath(), JSON.stringify({ version, checkedAt: Date.now() }));
+    writeFileSync(getLatestCachePath(spec), JSON.stringify({ version, checkedAt: Date.now() }));
   } catch (err) {
-    debugLog("failed to cache latest version:", err);
+    debugLog(`failed to cache ${spec.label} latest version:`, err);
   }
 }
-function getPreferredCommentCheckerVersionSync() {
-  return readLatestCache()?.version ?? COMMENT_CHECKER_FALLBACK_VERSION;
+function getPinnedVersion(spec) {
+  if (!spec.versionEnvVar)
+    return null;
+  const version = process.env[spec.versionEnvVar]?.trim();
+  return isPlainVersion(version) ? version : null;
 }
-async function getLatestCommentCheckerVersion() {
-  const cached = readLatestCache();
+function getPreferredVersionSyncFor(spec) {
+  return getPinnedVersion(spec) ?? readLatestCache(spec)?.version ?? spec.fallbackVersion ?? null;
+}
+function getPreferredCommentCheckerVersionSync() {
+  return getPreferredVersionSyncFor(COMMENT_CHECKER_SPEC) ?? COMMENT_CHECKER_FALLBACK_VERSION;
+}
+function getPreferredTestCheckerVersionSync() {
+  return getPreferredVersionSyncFor(TEST_CHECKER_SPEC);
+}
+async function getLatestVersionFor(spec) {
+  const pinned = getPinnedVersion(spec);
+  if (pinned)
+    return pinned;
+  const cached = readLatestCache(spec);
   if (cached && Date.now() - cached.checkedAt < LATEST_TTL_MS) {
     return cached.version;
   }
   try {
-    const response = await fetch(LATEST_URL, { redirect: "manual" });
+    const response = await fetch(`https://github.com/${spec.repo}/releases/latest`, {
+      redirect: "manual",
+      signal: AbortSignal.timeout(LATEST_FETCH_TIMEOUT_MS)
+    });
     const version = parseLatestTag(response.headers.get("location"));
     if (version) {
-      debugLog("resolved latest comment-checker release:", version);
-      writeLatestCache(version);
+      debugLog(`resolved latest ${spec.label} release:`, version);
+      writeLatestCache(spec, version);
       return version;
     }
-    debugLog("could not parse latest release location:", response.headers.get("location"));
+    debugLog(`could not parse latest ${spec.label} release location:`, response.headers.get("location"));
   } catch (err) {
-    debugLog("failed to resolve latest release:", err);
+    debugLog(`failed to resolve latest ${spec.label} release:`, err);
   }
   if (cached)
     return cached.version;
-  return COMMENT_CHECKER_FALLBACK_VERSION;
+  return spec.fallbackVersion ?? null;
 }
-function cleanupStaleCache(version) {
+async function getLatestCommentCheckerVersion() {
+  return await getLatestVersionFor(COMMENT_CHECKER_SPEC) ?? COMMENT_CHECKER_FALLBACK_VERSION;
+}
+async function getLatestTestCheckerVersion() {
+  return getLatestVersionFor(TEST_CHECKER_SPEC);
+}
+function cleanupStaleCacheFor(spec, version) {
+  const cacheDir = cacheDirFor(spec);
   let entries;
   try {
-    entries = readdirSync(getCacheDir());
+    entries = readdirSync(cacheDir);
   } catch {
     return;
   }
@@ -132,11 +206,17 @@ function cleanupStaleCache(version) {
     if (entry === version || entry === LATEST_CACHE_FILE)
       continue;
     try {
-      rmSync(join(getCacheDir(), entry), { recursive: true, force: true });
+      rmSync(join(cacheDir, entry), { recursive: true, force: true });
     } catch (err) {
-      debugLog("Failed to remove stale cache entry:", entry, err);
+      debugLog(`Failed to remove stale ${spec.label} cache entry:`, entry, err);
     }
   }
+}
+function cleanupStaleCache(version) {
+  cleanupStaleCacheFor(COMMENT_CHECKER_SPEC, version);
+}
+function cleanupTestCheckerStaleCache(version) {
+  cleanupStaleCacheFor(TEST_CHECKER_SPEC, version);
 }
 async function extractTarGz(archivePath, destDir) {
   debugLog("Extracting tar.gz:", archivePath, "to", destDir);
@@ -165,185 +245,32 @@ async function extractZip(archivePath, destDir) {
     throw new Error(`zip extraction failed (exit ${exitCode}): ${stderr}`);
   }
 }
-async function downloadCommentChecker(versionOverride) {
+function resolveDownloadVersion(spec, versionOverride) {
+  return versionOverride ?? getPinnedVersion(spec) ?? spec.fallbackVersion ?? null;
+}
+async function downloadBinary(spec, versionOverride) {
   const platformKey = `${process.platform}-${process.arch}`;
   const platformInfo = PLATFORM_MAP[platformKey];
   if (!platformInfo) {
     debugLog("Unsupported platform:", platformKey);
     return null;
   }
-  const version = versionOverride ?? COMMENT_CHECKER_FALLBACK_VERSION;
-  const cacheDir = join(getCacheDir(), version);
-  const binaryName = COMMENT_CHECKER_BINARY_NAME;
-  const binaryPath = join(cacheDir, binaryName);
-  if (existsSync(binaryPath)) {
-    debugLog("Binary already cached at:", binaryPath);
-    return binaryPath;
-  }
-  const { os, arch, ext } = platformInfo;
-  const assetName = `comment-checker_v${version}_${os}_${arch}.${ext}`;
-  const downloadUrl = `https://github.com/${REPO}/releases/download/v${version}/${assetName}`;
-  debugLog("Downloading from:", downloadUrl);
-  console.log("[opencode-guard-plugin] Downloading comment-checker binary...");
-  try {
-    if (!existsSync(cacheDir)) {
-      mkdirSync(cacheDir, { recursive: true });
-    }
-    const response = await fetch(downloadUrl, { redirect: "follow" });
-    if (!response.ok) {
-      throw new Error(`HTTP ${response.status}: ${response.statusText}`);
-    }
-    const archivePath = join(cacheDir, assetName);
-    const arrayBuffer = await response.arrayBuffer();
-    await Bun.write(archivePath, arrayBuffer);
-    debugLog("Downloaded archive to:", archivePath);
-    if (ext === "tar.gz") {
-      await extractTarGz(archivePath, cacheDir);
-    } else {
-      await extractZip(archivePath, cacheDir);
-    }
-    if (existsSync(archivePath)) {
-      unlinkSync(archivePath);
-    }
-    if (process.platform !== "win32" && existsSync(binaryPath)) {
-      chmodSync(binaryPath, 493);
-    }
-    debugLog("Successfully downloaded binary to:", binaryPath);
-    console.log("[opencode-guard-plugin] comment-checker binary ready.");
-    cleanupStaleCache(version);
-    return binaryPath;
-  } catch (err) {
-    debugLog("Failed to download:", err);
-    console.error(`[opencode-guard-plugin] Failed to download comment-checker: ${err instanceof Error ? err.message : err}`);
-    console.error("[opencode-guard-plugin] Comment checking disabled.");
-    return null;
-  }
-}
-async function ensureCommentCheckerBinary(versionOverride) {
-  const version = versionOverride ?? await getLatestCommentCheckerVersion();
-  const cachedPath = getCachedBinaryPath(version);
-  if (cachedPath) {
-    debugLog("Using cached binary:", cachedPath);
-    cleanupStaleCache(version);
-    return cachedPath;
-  }
-  return downloadCommentChecker(version);
-}
-var TEST_REPO = "BaconDroid/test-checker";
-var TEST_LATEST_URL = `https://github.com/${TEST_REPO}/releases/latest`;
-function getTestCheckerCacheDir() {
-  const xdgCache = process.env.XDG_CACHE_HOME;
-  const base = xdgCache || join(homedir(), ".cache");
-  return join(base, "opencode-guard-plugin", "test-checker");
-}
-function getTestCheckerBinaryName() {
-  return process.platform === "win32" ? "test-checker.exe" : "test-checker";
-}
-function getCachedTestCheckerPath(version) {
-  if (!version)
-    return null;
-  const binaryPath = join(getTestCheckerCacheDir(), version, getTestCheckerBinaryName());
-  return existsSync(binaryPath) ? binaryPath : null;
-}
-function getTestCheckerVersionFromCachePath(binaryPath) {
-  return getCachedVersionForPath(binaryPath, getTestCheckerCacheDir());
-}
-function getTestCheckerVersion() {
-  const version = process.env.TEST_CHECKER_VERSION;
-  return typeof version === "string" && version.trim().length > 0 ? version.trim() : null;
-}
-function getTestLatestCachePath() {
-  return join(getTestCheckerCacheDir(), LATEST_CACHE_FILE);
-}
-function readTestLatestCache() {
-  try {
-    const parsed = JSON.parse(readFileSync(getTestLatestCachePath(), "utf8"));
-    if (typeof parsed.version === "string" && parsed.version.length > 0 && typeof parsed.checkedAt === "number") {
-      return { version: parsed.version, checkedAt: parsed.checkedAt };
-    }
-  } catch {
-    debugLog("no test-checker latest-version cache");
-  }
-  return null;
-}
-function writeTestLatestCache(version) {
-  try {
-    const dir = getTestCheckerCacheDir();
-    if (!existsSync(dir))
-      mkdirSync(dir, { recursive: true });
-    writeFileSync(getTestLatestCachePath(), JSON.stringify({ version, checkedAt: Date.now() }));
-  } catch (err) {
-    debugLog("failed to cache test-checker latest version:", err);
-  }
-}
-function getPreferredTestCheckerVersionSync() {
-  return getTestCheckerVersion() ?? readTestLatestCache()?.version ?? null;
-}
-async function getLatestTestCheckerVersion() {
-  const pinned = getTestCheckerVersion();
-  if (pinned)
-    return pinned;
-  const cached = readTestLatestCache();
-  if (cached && Date.now() - cached.checkedAt < LATEST_TTL_MS) {
-    return cached.version;
-  }
-  try {
-    const response = await fetch(TEST_LATEST_URL, { redirect: "manual" });
-    const version = parseLatestTag(response.headers.get("location"));
-    if (version) {
-      debugLog("resolved latest test-checker release:", version);
-      writeTestLatestCache(version);
-      return version;
-    }
-    debugLog("could not parse latest test-checker release location:", response.headers.get("location"));
-  } catch (err) {
-    debugLog("failed to resolve latest test-checker release:", err);
-  }
-  if (cached)
-    return cached.version;
-  return getTestCheckerVersion();
-}
-function cleanupTestCheckerStaleCache(version) {
-  let entries;
-  try {
-    entries = readdirSync(getTestCheckerCacheDir());
-  } catch {
-    return;
-  }
-  for (const entry of entries) {
-    if (entry === version || entry === LATEST_CACHE_FILE)
-      continue;
-    try {
-      rmSync(join(getTestCheckerCacheDir(), entry), { recursive: true, force: true });
-    } catch (err) {
-      debugLog("Failed to remove stale test-checker cache entry:", entry, err);
-    }
-  }
-}
-async function downloadTestChecker(versionOverride) {
-  const platformKey = `${process.platform}-${process.arch}`;
-  const platformInfo = PLATFORM_MAP[platformKey];
-  if (!platformInfo) {
-    debugLog("Unsupported platform:", platformKey);
-    return null;
-  }
-  const version = versionOverride ?? getTestCheckerVersion();
+  const version = resolveDownloadVersion(spec, versionOverride);
   if (!version) {
-    debugLog("Cannot resolve a test-checker version; refusing to download a stale binary");
+    debugLog(`Cannot resolve a ${spec.label} version; refusing to download a stale binary`);
     return null;
   }
-  const cacheDir = join(getTestCheckerCacheDir(), version);
-  const binaryName = getTestCheckerBinaryName();
-  const binaryPath = join(cacheDir, binaryName);
+  const cacheDir = join(cacheDirFor(spec), version);
+  const binaryPath = join(cacheDir, spec.binaryName());
   if (existsSync(binaryPath)) {
     debugLog("Binary already cached at:", binaryPath);
     return binaryPath;
   }
   const { os, arch, ext } = platformInfo;
-  const assetName = `test-checker_v${version}_${os}_${arch}.${ext}`;
-  const downloadUrl = `https://github.com/${TEST_REPO}/releases/download/v${version}/${assetName}`;
+  const assetName = `${spec.label}_v${version}_${os}_${arch}.${ext}`;
+  const downloadUrl = `https://github.com/${spec.repo}/releases/download/v${version}/${assetName}`;
   debugLog("Downloading from:", downloadUrl);
-  console.log("[opencode-guard-plugin] Downloading test-checker binary...");
+  console.log(`[opencode-guard-plugin] Downloading ${spec.label} binary...`);
   try {
     if (!existsSync(cacheDir)) {
       mkdirSync(cacheDir, { recursive: true });
@@ -368,27 +295,33 @@ async function downloadTestChecker(versionOverride) {
       chmodSync(binaryPath, 493);
     }
     debugLog("Successfully downloaded binary to:", binaryPath);
-    console.log("[opencode-guard-plugin] test-checker binary ready.");
-    cleanupTestCheckerStaleCache(version);
+    console.log(`[opencode-guard-plugin] ${spec.label} binary ready.`);
+    cleanupStaleCacheFor(spec, version);
     return binaryPath;
   } catch (err) {
-    debugLog("Failed to download test-checker:", err);
-    console.error(`[opencode-guard-plugin] Failed to download test-checker: ${err instanceof Error ? err.message : err}`);
-    console.error("[opencode-guard-plugin] Test checking disabled.");
+    debugLog(`Failed to download ${spec.label}:`, err);
+    console.error(`[opencode-guard-plugin] Failed to download ${spec.label}: ${err instanceof Error ? err.message : err}`);
+    console.error(`[opencode-guard-plugin] ${spec.disabledHint}`);
     return null;
   }
 }
-async function ensureTestCheckerBinary(versionOverride) {
-  const version = versionOverride ?? await getLatestTestCheckerVersion();
+async function ensureBinary(spec, versionOverride) {
+  const version = versionOverride ?? await getLatestVersionFor(spec);
   if (!version)
     return null;
-  const cachedPath = getCachedTestCheckerPath(version);
+  const cachedPath = getCachedBinaryPathFor(spec, version);
   if (cachedPath) {
-    debugLog("Using cached test-checker binary:", cachedPath);
-    cleanupTestCheckerStaleCache(version);
+    debugLog(`Using cached ${spec.label} binary:`, cachedPath);
+    cleanupStaleCacheFor(spec, version);
     return cachedPath;
   }
-  return downloadTestChecker(version);
+  return downloadBinary(spec, version);
+}
+function ensureCommentCheckerBinary(versionOverride) {
+  return ensureBinary(COMMENT_CHECKER_SPEC, versionOverride);
+}
+function ensureTestCheckerBinary(versionOverride) {
+  return ensureBinary(TEST_CHECKER_SPEC, versionOverride);
 }
 
 // src/core/runner.ts
@@ -437,8 +370,20 @@ async function runProcess(args, options = {}) {
   }
 }
 
+// src/core/text.ts
+var TRUNCATED_CELL = 120;
+function safeCodePoint(codePoint) {
+  return Number.isFinite(codePoint) && codePoint >= 0 && codePoint <= 1114111 ? String.fromCodePoint(codePoint) : "\uFFFD";
+}
+function decodeXml(value) {
+  return value.replace(/&#x([0-9a-fA-F]+);/g, (_match, hex) => safeCodePoint(Number.parseInt(hex, 16))).replace(/&#(\d+);/g, (_match, dec) => safeCodePoint(Number.parseInt(dec, 10))).replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, "&");
+}
+function escapeCell(value) {
+  return value.replace(/\|/g, "\\|").replace(/\n/g, " ").slice(0, TRUNCATED_CELL);
+}
+
 // src/cli.ts
-var debugLog2 = createDebugLog("comment-checker:cli", process.env.COMMENT_CHECKER_DEBUG === "1");
+var debugLog2 = createDebugLog("comment-checker:cli", commentDebugEnabled());
 function commentHookInput(options) {
   return {
     session_id: options.sessionID,
@@ -449,62 +394,126 @@ function commentHookInput(options) {
     tool_input: options.toolInput
   };
 }
-function findCommentCheckerPathSync() {
-  const version = getPreferredCommentCheckerVersionSync();
-  const cachedPath = getCachedBinaryPath(version);
-  if (cachedPath) {
-    debugLog2("found binary in cache:", cachedPath);
-    cleanupStaleCache(version);
-    return cachedPath;
+function createBinaryResolver(spec) {
+  let resolvedPath = null;
+  let initPromise = null;
+  function findSync() {
+    const version = spec.preferredVersionSync();
+    if (!version) {
+      debugLog2(`cannot resolve a ${spec.label} version; binary engine unavailable`);
+      return null;
+    }
+    const cachedPath = spec.cachedPathFor(version);
+    if (cachedPath) {
+      debugLog2(`found ${spec.label} in cache:`, cachedPath);
+      spec.cleanupStale(version);
+      return cachedPath;
+    }
+    debugLog2(`no ${spec.label} binary found in known locations`);
+    return null;
   }
-  debugLog2("no binary found in known locations");
-  return null;
-}
-var resolvedCliPath = null;
-var initPromise = null;
-async function getCommentCheckerPath() {
-  if (resolvedCliPath !== null) {
-    return resolvedCliPath;
-  }
-  if (initPromise) {
+  async function getPath() {
+    if (resolvedPath !== null) {
+      return resolvedPath;
+    }
+    if (initPromise) {
+      return initPromise;
+    }
+    initPromise = (async () => {
+      const cachedPath = findSync();
+      if (cachedPath && existsSync2(cachedPath)) {
+        resolvedPath = cachedPath;
+        debugLog2(`using sync-resolved ${spec.label} path:`, cachedPath);
+        return cachedPath;
+      }
+      const version = await spec.latestVersion();
+      if (!version) {
+        debugLog2(`cannot resolve a ${spec.label} version; binary engine unavailable`);
+        return null;
+      }
+      const syncPath = findSync();
+      if (syncPath && existsSync2(syncPath)) {
+        resolvedPath = syncPath;
+        debugLog2(`using sync-resolved ${spec.label} path:`, syncPath);
+        return syncPath;
+      }
+      debugLog2(`triggering lazy ${spec.label} download...`);
+      const downloadedPath = await spec.ensure(version);
+      if (downloadedPath) {
+        resolvedPath = downloadedPath;
+        debugLog2(`using downloaded ${spec.label} path:`, downloadedPath);
+        return downloadedPath;
+      }
+      debugLog2(`no ${spec.label} binary available`);
+      return null;
+    })();
     return initPromise;
   }
-  initPromise = (async () => {
-    const version = await getLatestCommentCheckerVersion();
-    const syncPath = findCommentCheckerPathSync();
-    if (syncPath && existsSync2(syncPath)) {
-      resolvedCliPath = syncPath;
-      debugLog2("using sync-resolved path:", syncPath);
-      return syncPath;
-    }
-    debugLog2("triggering lazy download...");
-    const downloadedPath = await ensureCommentCheckerBinary(version);
-    if (downloadedPath) {
-      resolvedCliPath = downloadedPath;
-      debugLog2("using downloaded path:", downloadedPath);
-      return downloadedPath;
-    }
-    debugLog2("no binary available");
-    return null;
-  })();
-  return initPromise;
+  function getPathSync() {
+    return resolvedPath ?? findSync();
+  }
+  function startBackgroundInit() {
+    if (initPromise)
+      return;
+    initPromise = getPath();
+    initPromise.then((path) => {
+      debugLog2(`${spec.label} background init complete:`, path || "no binary");
+    }).catch((err) => {
+      debugLog2(`${spec.label} background init error:`, err);
+    });
+  }
+  return { findSync, getPath, getPathSync, startBackgroundInit };
+}
+var commentCheckerResolver = createBinaryResolver({
+  label: "comment-checker",
+  preferredVersionSync: getPreferredCommentCheckerVersionSync,
+  cachedPathFor: (version) => getCachedBinaryPath(version),
+  latestVersion: getLatestCommentCheckerVersion,
+  ensure: (version) => ensureCommentCheckerBinary(version),
+  cleanupStale: cleanupStaleCache
+});
+var testCheckerResolver = createBinaryResolver({
+  label: "test-checker",
+  preferredVersionSync: getPreferredTestCheckerVersionSync,
+  cachedPathFor: (version) => getCachedTestCheckerPath(version),
+  latestVersion: getLatestTestCheckerVersion,
+  ensure: (version) => ensureTestCheckerBinary(version),
+  cleanupStale: cleanupTestCheckerStaleCache
+});
+function getCommentCheckerPath() {
+  return commentCheckerResolver.getPath();
 }
 function getCommentCheckerPathSync() {
-  return resolvedCliPath ?? findCommentCheckerPathSync();
+  return commentCheckerResolver.getPathSync();
 }
 function startBackgroundInit() {
-  if (initPromise)
-    return;
-  initPromise = getCommentCheckerPath();
-  initPromise.then((path) => {
-    debugLog2("background init complete:", path || "no binary");
-  }).catch((err) => {
-    debugLog2("background init error:", err);
-  });
+  commentCheckerResolver.startBackgroundInit();
+}
+function getTestCheckerPath() {
+  return testCheckerResolver.getPath();
+}
+function getTestCheckerPathSync() {
+  return testCheckerResolver.getPathSync();
+}
+function startTestCheckerBackgroundInit() {
+  testCheckerResolver.startBackgroundInit();
 }
 function firstLine(text) {
   return text.trim().split(`
 `)[0]?.trim() ?? "";
+}
+function removalArgs(options) {
+  const args = [];
+  if (options.strip === true) {
+    args.push("--strip");
+  }
+  if (options.propose === true) {
+    args.push("--propose");
+  }
+  if (options.strip === true && options.stripPolicy !== undefined) {
+    args.push("--strip-policy", options.stripPolicy);
+  }
+  return args;
 }
 var binaryVersionCache = new Map;
 async function readBinaryVersion(binaryPath, binaryName, timeoutMs) {
@@ -532,7 +541,7 @@ function didNotRunComment(reason) {
   return { hasComments: false, message: "", didNotRun: { reason } };
 }
 async function runCommentChecker(input, options = {}) {
-  const binaryPath = options.cliPath ?? resolvedCliPath ?? getCommentCheckerPathSync();
+  const binaryPath = options.cliPath ?? getCommentCheckerPathSync();
   if (!binaryPath) {
     debugLog2("comment-checker binary not found");
     return didNotRunComment("binary not found");
@@ -547,13 +556,13 @@ async function runCommentChecker(input, options = {}) {
     return didNotRunComment(stale);
   }
   const jsonInput = JSON.stringify(input);
-  debugLog2("running comment-checker with input:", jsonInput.substring(0, 200));
+  debugLog2("running comment-checker for", input.tool_name, input.tool_input.file_path ?? "", `${jsonInput.length} bytes`);
   const args = [binaryPath];
   if (options.prompt && options.prompt.trim().length > 0) {
     args.push("--prompt", options.prompt);
   }
-  const env = options.keywordAcquit ? { COMMENT_CHECKER_KEYWORD_ACQUIT: options.keywordAcquit } : undefined;
-  const outcome = await runProcess(args, { stdin: jsonInput, timeoutMs: options.timeoutMs, env });
+  args.push(...removalArgs(options), ...minConfidenceArgs(options));
+  const outcome = await runProcess(args, { stdin: jsonInput, timeoutMs: options.timeoutMs });
   if (outcome === "timeout") {
     debugLog2("comment-checker abandoned after timeout or stream failure");
     return didNotRunComment("timed out or could not be spawned");
@@ -566,76 +575,25 @@ async function runCommentChecker(input, options = {}) {
   if (exitCode === 2) {
     return { hasComments: true, message: stderr };
   }
-  debugLog2("unexpected exit code:", exitCode, "stderr:", stderr);
+  debugLog2("unexpected exit code:", exitCode, "stderr:", firstLine(stderr));
   const detail = firstLine(stderr);
   return didNotRunComment(`exited with code ${exitCode}${detail ? `: ${detail}` : ""}`);
 }
-function findTestCheckerPathSync() {
-  const version = getPreferredTestCheckerVersionSync();
-  if (!version) {
-    debugLog2("cannot resolve a test-checker version; binary engine unavailable");
-    return null;
-  }
-  const cachedPath = getCachedTestCheckerPath(version);
-  if (cachedPath) {
-    debugLog2("found test-checker in cache:", cachedPath);
-    cleanupTestCheckerStaleCache(version);
-    return cachedPath;
-  }
-  debugLog2("no test-checker binary found in known locations");
-  return null;
+var CLEANUP_SUMMARY_MARKER = "[test-checker] cleanup pass";
+function parseWithheldNotice(stderr) {
+  const line = stderr.split(`
+`).find((entry) => entry.startsWith("[test-checker] Withheld:"));
+  return line?.trim();
 }
-var resolvedTestCliPath = null;
-var testInitPromise = null;
-async function getTestCheckerPath() {
-  if (resolvedTestCliPath !== null) {
-    return resolvedTestCliPath;
-  }
-  if (testInitPromise) {
-    return testInitPromise;
-  }
-  testInitPromise = (async () => {
-    const version = await getLatestTestCheckerVersion();
-    if (!version) {
-      debugLog2("cannot resolve a test-checker version; binary engine unavailable");
-      return null;
-    }
-    const syncPath = findTestCheckerPathSync();
-    if (syncPath && existsSync2(syncPath)) {
-      resolvedTestCliPath = syncPath;
-      debugLog2("using sync-resolved test-checker path:", syncPath);
-      return syncPath;
-    }
-    debugLog2("triggering lazy test-checker download...");
-    const downloadedPath = await ensureTestCheckerBinary(version);
-    if (downloadedPath) {
-      resolvedTestCliPath = downloadedPath;
-      debugLog2("using downloaded test-checker path:", downloadedPath);
-      return downloadedPath;
-    }
-    debugLog2("no test-checker binary available");
-    return null;
-  })();
-  return testInitPromise;
-}
-function getTestCheckerPathSync() {
-  return resolvedTestCliPath ?? findTestCheckerPathSync();
-}
-function startTestCheckerBackgroundInit() {
-  if (testInitPromise)
+function parseCleanupSummary(stderr) {
+  const index = stderr.indexOf(CLEANUP_SUMMARY_MARKER);
+  if (index < 0)
     return;
-  testInitPromise = getTestCheckerPath();
-  testInitPromise.then((path) => {
-    debugLog2("test-checker background init complete:", path || "no binary");
-  }).catch((err) => {
-    debugLog2("test-checker background init error:", err);
-  });
+  const summary = stderr.slice(index).trim();
+  return summary.length > 0 ? summary : undefined;
 }
-function safeCodePoint(codePoint) {
-  return Number.isFinite(codePoint) && codePoint >= 0 && codePoint <= 1114111 ? String.fromCodePoint(codePoint) : "\uFFFD";
-}
-function decodeXml(value) {
-  return value.replace(/&#x([0-9a-fA-F]+);/g, (_match, hex) => safeCodePoint(Number.parseInt(hex, 16))).replace(/&#(\d+);/g, (_match, dec) => safeCodePoint(Number.parseInt(dec, 10))).replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, "&");
+function minConfidenceArgs(options) {
+  return options.minConfidence ? ["--min-confidence", options.minConfidence] : [];
 }
 function parseXmlAttributes(attrText) {
   const attributes = {};
@@ -676,7 +634,7 @@ function parseTestCheckerFindings(stderr, fallbackFile) {
   return findings.length > 0 ? findings : null;
 }
 async function runTestChecker(input, options = {}) {
-  const binaryPath = options.cliPath ?? resolvedTestCliPath ?? getTestCheckerPathSync();
+  const binaryPath = options.cliPath ?? getTestCheckerPathSync();
   if (!binaryPath) {
     debugLog2("test-checker binary not found");
     return { kind: "did-not-run", reason: "binary not found" };
@@ -691,18 +649,27 @@ async function runTestChecker(input, options = {}) {
     return { kind: "did-not-run", reason: stale };
   }
   const jsonInput = JSON.stringify(input);
-  debugLog2("running test-checker with input:", jsonInput.substring(0, 200));
-  const outcome = await runProcess([binaryPath], { stdin: jsonInput, timeoutMs: options.timeoutMs });
+  debugLog2("running test-checker for", input.tool_name, input.tool_input.file_path ?? "", `${jsonInput.length} bytes`);
+  const args = [binaryPath, ...removalArgs(options), ...minConfidenceArgs(options)];
+  const outcome = await runProcess(args, { stdin: jsonInput, timeoutMs: options.timeoutMs });
   if (outcome === "timeout") {
     debugLog2("test-checker abandoned after timeout or stream failure");
     return { kind: "did-not-run", reason: "timed out or could not be spawned" };
   }
   const { stdout, stderr, exitCode } = outcome;
   debugLog2("test-checker exit code:", exitCode, "stdout length:", stdout.length, "stderr length:", stderr.length);
-  if (exitCode === 0)
-    return { kind: "findings", findings: [] };
+  if (exitCode === 0) {
+    const summary = parseCleanupSummary(stderr);
+    const withheld = parseWithheldNotice(stderr);
+    return {
+      kind: "findings",
+      findings: [],
+      ...summary ? { summary } : {},
+      ...withheld ? { withheld } : {}
+    };
+  }
   if (exitCode !== 2) {
-    debugLog2("unexpected test-checker exit code:", exitCode, "stderr:", stderr);
+    debugLog2("unexpected test-checker exit code:", exitCode, "stderr:", firstLine(stderr));
     const detail = firstLine(stderr);
     return { kind: "did-not-run", reason: `exited with code ${exitCode}${detail ? `: ${detail}` : ""}` };
   }
@@ -711,7 +678,14 @@ async function runTestChecker(input, options = {}) {
     debugLog2("no parseable <finding> in test-checker stderr; falling back");
     return { kind: "fallback" };
   }
-  return { kind: "findings", findings };
+  const summary = parseCleanupSummary(stderr);
+  const withheld = parseWithheldNotice(stderr);
+  return {
+    kind: "findings",
+    findings,
+    ...summary ? { summary } : {},
+    ...withheld ? { withheld } : {}
+  };
 }
 
 // src/core/config.ts
@@ -731,23 +705,21 @@ function asStripPolicy(value) {
     return normalized;
   return;
 }
-function asKeywordAcquit(value) {
+function asMinConfidence(value) {
   if (typeof value !== "string")
     return;
   const normalized = value.trim().toLowerCase();
-  if (normalized === "proven-only" || normalized === "never")
+  if (normalized === "low" || normalized === "medium" || normalized === "high")
     return normalized;
   return;
 }
-function optionContainer(value, key) {
-  if (!value || typeof value !== "object" || Array.isArray(value))
+function asAutoFix(value) {
+  if (typeof value !== "string")
     return;
-  const object = value;
-  const nested = object[key];
-  if (nested && typeof nested === "object" && !Array.isArray(nested)) {
-    return nested;
-  }
-  return object;
+  const normalized = value.trim().toLowerCase();
+  if (normalized === "off" || normalized === "propose" || normalized === "apply")
+    return normalized;
+  return;
 }
 function asString(value) {
   return typeof value === "string" && value.trim().length > 0 ? value : undefined;
@@ -792,8 +764,13 @@ function asLevel(value) {
     return normalized;
   return;
 }
-function resolveOption(coerce, envKey, key, inputs) {
-  return coerce(process.env[envKey]) ?? coerce(inputs.options?.[key]) ?? coerce(inputs.config?.[key]);
+function resolveOption(coerce, envKey, key, inputs, legacyEnvKeys = []) {
+  for (const candidate of [envKey, ...legacyEnvKeys]) {
+    const resolved = coerce(process.env[candidate]);
+    if (resolved !== undefined)
+      return resolved;
+  }
+  return coerce(inputs.options?.[key]) ?? coerce(inputs.config?.[key]);
 }
 function resolveRuleConfig(schema, sources) {
   const optionsChecks = asRecord(sources.options?.checks);
@@ -821,107 +798,6 @@ function asRecord(value) {
   if (!value || typeof value !== "object" || Array.isArray(value))
     return;
   return value;
-}
-
-// src/core/analyzer.ts
-function runAnalyzer(analyzer, ctx) {
-  try {
-    if (!analyzer.isEnabled())
-      return {};
-    return analyzer.analyze(ctx);
-  } catch {
-    return {};
-  }
-}
-
-class AnalyzerRegistry {
-  analyzers = [];
-  register(analyzer) {
-    this.analyzers.push(analyzer);
-  }
-  forTrigger(trigger) {
-    return this.analyzers.filter((analyzer) => analyzer.trigger === trigger);
-  }
-  async run(trigger, ctx) {
-    const results = [];
-    for (const analyzer of this.forTrigger(trigger)) {
-      try {
-        if (!analyzer.isEnabled())
-          continue;
-        results.push(await analyzer.analyze(ctx));
-      } catch {}
-    }
-    return results;
-  }
-}
-
-// src/core/budget.ts
-class GuardBudget {
-  dedupWindowMs;
-  ttlMs;
-  maxWarningsPerFile;
-  seen = new Map;
-  perFile = new Map;
-  constructor(options = {}) {
-    this.dedupWindowMs = options.dedupWindowMs ?? DEFAULT_DEDUP_WINDOW_MS;
-    this.ttlMs = options.ttlMs ?? 60000;
-    this.maxWarningsPerFile = options.maxWarningsPerFile ?? 0;
-  }
-  setMaxWarningsPerFile(value) {
-    this.maxWarningsPerFile = value;
-  }
-  setDedupWindowMs(value) {
-    this.dedupWindowMs = value;
-  }
-  key(sessionID, ruleID, filePath) {
-    return `${sessionID}\x00${ruleID}\x00${filePath}`;
-  }
-  fileKey(sessionID, filePath) {
-    return `${sessionID}\x00${filePath}`;
-  }
-  cleanup(now = Date.now()) {
-    for (const [key, timestamp] of this.seen) {
-      if (now - timestamp > this.ttlMs)
-        this.seen.delete(key);
-    }
-    for (const [key, counter] of this.perFile) {
-      if (now - counter.lastSeen > this.ttlMs)
-        this.perFile.delete(key);
-    }
-  }
-  shouldEmit(sessionID, ruleID, filePath, now = Date.now()) {
-    this.cleanup(now);
-    const key = this.key(sessionID, ruleID, filePath);
-    const last = this.seen.get(key);
-    if (last !== undefined && now - last < this.dedupWindowMs)
-      return false;
-    if (this.maxWarningsPerFile > 0) {
-      const counter = this.perFile.get(this.fileKey(sessionID, filePath));
-      if (counter && counter.count >= this.maxWarningsPerFile)
-        return false;
-    }
-    return true;
-  }
-  record(sessionID, ruleID, filePath, now = Date.now()) {
-    this.seen.set(this.key(sessionID, ruleID, filePath), now);
-    if (this.maxWarningsPerFile <= 0)
-      return;
-    const key = this.fileKey(sessionID, filePath);
-    const existing = this.perFile.get(key);
-    if (existing) {
-      existing.count += 1;
-      existing.lastSeen = now;
-    } else {
-      this.perFile.set(key, { count: 1, lastSeen: now });
-    }
-  }
-  touch(sessionID, now = Date.now()) {
-    const prefix = `${sessionID}\x00`;
-    for (const [key, counter] of this.perFile) {
-      if (key.startsWith(prefix))
-        counter.lastSeen = now;
-    }
-  }
 }
 
 // src/core/diff.ts
@@ -1448,6 +1324,230 @@ function extractPatchChanges(metadata) {
   return changes;
 }
 
+// src/core/pending.ts
+var PENDING_CALL_TTL = 60000;
+
+class PendingCallStore {
+  entries = new Map;
+  ttlMs;
+  constructor(options = {}) {
+    this.ttlMs = options.ttlMs ?? PENDING_CALL_TTL;
+  }
+  set(callID, value, now = Date.now()) {
+    this.entries.set(callID, { value, timestamp: now });
+  }
+  get(callID) {
+    return this.entries.get(callID)?.value;
+  }
+  take(callID) {
+    const entry = this.entries.get(callID);
+    if (!entry)
+      return;
+    this.entries.delete(callID);
+    return entry.value;
+  }
+  delete(callID) {
+    this.entries.delete(callID);
+  }
+  prune(now = Date.now()) {
+    for (const [callID, entry] of this.entries) {
+      if (now - entry.timestamp > this.ttlMs)
+        this.entries.delete(callID);
+    }
+  }
+}
+
+// src/core/call-memo.ts
+function callMemoKey(sessionID, callID, tool) {
+  return `${sessionID}\x00${callID}\x00${tool.toLowerCase()}`;
+}
+
+class CallMemo {
+  store = new PendingCallStore;
+  preimage(callID, filePath) {
+    const entry = this.entry(callID);
+    if (entry.preimage?.filePath === filePath)
+      return entry.preimage.content;
+    const content = readFileIfExists(filePath);
+    entry.preimage = { filePath, content };
+    return content;
+  }
+  read(key, filePath) {
+    const entry = this.entry(key);
+    if (entry.disk?.filePath === filePath)
+      return entry.disk.content;
+    const content = readFileIfExists(filePath);
+    entry.disk = { filePath, content };
+    return content;
+  }
+  changes(callID, derive) {
+    const entry = this.entry(callID);
+    entry.changes ??= derive();
+    return entry.changes;
+  }
+  entry(callID) {
+    this.store.prune();
+    const existing = this.store.get(callID);
+    if (existing)
+      return existing;
+    const created = {};
+    this.store.set(callID, created);
+    return created;
+  }
+}
+
+// src/core/analyzer.ts
+var debugLog3 = createDebugLog("analyzer", guardDebugEnabled());
+function runAnalyzer(analyzer, ctx) {
+  try {
+    if (!analyzer.isEnabled())
+      return {};
+    return analyzer.analyze(ctx);
+  } catch {
+    return {};
+  }
+}
+
+class AnalyzerRegistry {
+  analyzers = [];
+  register(analyzer) {
+    this.analyzers.push(analyzer);
+  }
+  forTrigger(trigger) {
+    return this.analyzers.filter((analyzer) => analyzer.trigger === trigger);
+  }
+  async run(trigger, ctx) {
+    const results = [];
+    for (const analyzer of this.forTrigger(trigger)) {
+      try {
+        if (!analyzer.isEnabled())
+          continue;
+        results.push(await analyzer.analyze(ctx));
+      } catch (err) {
+        debugLog3(`analyzer ${analyzer.id} failed (fail-open):`, err);
+      }
+    }
+    return results;
+  }
+}
+
+// src/core/budget.ts
+class GuardBudget {
+  dedupWindowMs;
+  ttlMs;
+  maxWarningsPerFile;
+  seen = new Map;
+  perFile = new Map;
+  constructor(options = {}) {
+    this.dedupWindowMs = options.dedupWindowMs ?? DEFAULT_DEDUP_WINDOW_MS;
+    this.ttlMs = options.ttlMs ?? 60000;
+    this.maxWarningsPerFile = options.maxWarningsPerFile ?? 0;
+  }
+  setMaxWarningsPerFile(value) {
+    this.maxWarningsPerFile = value;
+  }
+  setDedupWindowMs(value) {
+    this.dedupWindowMs = value;
+  }
+  key(sessionID, ruleID, filePath) {
+    return `${sessionID}\x00${ruleID}\x00${filePath}`;
+  }
+  fileKey(sessionID, filePath) {
+    return `${sessionID}\x00${filePath}`;
+  }
+  cleanup(now = Date.now()) {
+    for (const [key, timestamp] of this.seen) {
+      if (now - timestamp > this.ttlMs)
+        this.seen.delete(key);
+    }
+    for (const [key, counter] of this.perFile) {
+      if (now - counter.lastSeen > this.ttlMs)
+        this.perFile.delete(key);
+    }
+  }
+  shouldEmit(sessionID, ruleID, filePath, now = Date.now()) {
+    this.cleanup(now);
+    const key = this.key(sessionID, ruleID, filePath);
+    const last = this.seen.get(key);
+    if (last !== undefined && now - last < this.dedupWindowMs)
+      return false;
+    if (this.maxWarningsPerFile > 0) {
+      const counter = this.perFile.get(this.fileKey(sessionID, filePath));
+      if (counter && counter.count >= this.maxWarningsPerFile)
+        return false;
+    }
+    return true;
+  }
+  record(sessionID, ruleID, filePath, now = Date.now()) {
+    this.seen.set(this.key(sessionID, ruleID, filePath), now);
+    if (this.maxWarningsPerFile <= 0)
+      return;
+    const key = this.fileKey(sessionID, filePath);
+    const existing = this.perFile.get(key);
+    if (existing) {
+      existing.count += 1;
+      existing.lastSeen = now;
+    } else {
+      this.perFile.set(key, { count: 1, lastSeen: now });
+    }
+  }
+  touch(sessionID, now = Date.now()) {
+    const prefix = `${sessionID}\x00`;
+    for (const [key, counter] of this.perFile) {
+      if (key.startsWith(prefix))
+        counter.lastSeen = now;
+    }
+  }
+}
+
+// src/core/bypass.ts
+var BYPASS_WINDOW = 2;
+function bypassMatchers(prefix) {
+  const names = (typeof prefix === "string" ? [prefix] : prefix).map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
+  return {
+    allow: new RegExp(`(?:${names}):\\s*allow\\b`, "i"),
+    allowReason: new RegExp(`(?:${names}):\\s*allow\\s*(.*)$`, "i"),
+    disableFile: new RegExp(`(?:${names})-disable-file\\b`, "i")
+  };
+}
+function collectBypasses(text, matchers) {
+  const bypasses = [];
+  const lines = text.split(`
+`);
+  for (let i = 0;i < lines.length; i++) {
+    const line = lines[i];
+    const allow = line.match(matchers.allowReason);
+    if (allow)
+      bypasses.push({ kind: "allow", line: i + 1, reason: allow[1].trim() });
+    if (matchers.disableFile.test(line))
+      bypasses.push({ kind: "disable-file", line: i + 1, reason: "" });
+  }
+  return bypasses;
+}
+function isFileDisabled(text, matchers) {
+  return matchers.disableFile.test(text);
+}
+function applyBypass(newText, matchers) {
+  const notes = collectBypasses(newText, matchers);
+  return {
+    notes,
+    fileDisabled: isFileDisabled(newText, matchers),
+    covers: (line) => withinAllowWindow(newText, line, matchers)
+  };
+}
+function withinAllowWindow(text, line, matchers, window = BYPASS_WINDOW) {
+  if (line <= 0)
+    return false;
+  const lines = text.split(`
+`);
+  const from = Math.max(0, line - 1 - window);
+  const to = Math.min(lines.length, line + window);
+  for (let i = from;i < to; i++)
+    if (matchers.allow.test(lines[i] ?? ""))
+      return true;
+  return false;
+}
+
 // src/core/feedback.ts
 var TEST_GUARD_MARKER = "<!-- opencode-test-guard -->";
 var DEFAULT_CUSTOM_PROMPT = `TEST QUALITY DETECTED:
@@ -1501,37 +1601,51 @@ function appendFeedback(output, message) {
   appendGuardMessage(output, message, TEST_GUARD_MARKER);
 }
 
-// src/core/pending.ts
-var PENDING_CALL_TTL = 60000;
+// src/core/guard-lifecycle.ts
+function outputFailed(text) {
+  return text.slice(0, 5).toLowerCase() === "error";
+}
+function resolveGuardConfig(getResolved, fallback) {
+  try {
+    return getResolved();
+  } catch {
+    return fallback;
+  }
+}
 
-class PendingCallStore {
-  entries = new Map;
-  ttlMs;
-  constructor(options = {}) {
-    this.ttlMs = options.ttlMs ?? PENDING_CALL_TTL;
+class SessionOnce {
+  seen = new Set;
+  claim(key) {
+    if (this.seen.has(key))
+      return false;
+    this.seen.add(key);
+    return true;
   }
-  set(callID, value, now = Date.now()) {
-    this.entries.set(callID, { value, timestamp: now });
-  }
-  get(callID) {
-    return this.entries.get(callID)?.value;
-  }
-  take(callID) {
-    const entry = this.entries.get(callID);
-    if (!entry)
-      return;
-    this.entries.delete(callID);
-    return entry.value;
-  }
-  delete(callID) {
-    this.entries.delete(callID);
-  }
-  prune(now = Date.now()) {
-    for (const [callID, entry] of this.entries) {
-      if (now - entry.timestamp > this.ttlMs)
-        this.entries.delete(callID);
-    }
-  }
+}
+function extractAfterChanges(toolLower, metadata, pendingCall) {
+  if (toolLower === APPLY_PATCH_TOOL_NAME)
+    return extractPatchChanges(metadata);
+  if (!pendingCall)
+    return [];
+  const change = extractToolChange(toolLower, pendingCall.args, pendingCall.preimage);
+  return change ? [change] : [];
+}
+var REMOVAL_BLOCKING_MARKERS = bypassMatchers([
+  "comment-guard",
+  "comment-checker",
+  "test-guard",
+  "test-checker"
+]);
+function textHasBypass(text, matchers) {
+  return text.split(`
+`).some((line) => matchers.allow.test(line) || matchers.disableFile.test(line));
+}
+function contentHasBypass(content, matchers) {
+  return content !== undefined && textHasBypass(content, matchers);
+}
+function contentHasDisableMarker(content, matchers) {
+  return content !== undefined && content.split(`
+`).some((line) => matchers.disableFile.test(line));
 }
 
 // src/core/result-pipeline.ts
@@ -1837,53 +1951,6 @@ function isConditionalSkip(line) {
   return CONDITIONAL_SKIP_PATTERNS.some((pattern) => pattern.test(line));
 }
 
-// src/core/bypass.ts
-var BYPASS_WINDOW = 2;
-function bypassMatchers(prefix) {
-  return {
-    allow: new RegExp(`${prefix}:\\s*allow\\b`, "i"),
-    allowReason: new RegExp(`${prefix}:\\s*allow\\s*(.*)$`, "i"),
-    disableFile: new RegExp(`${prefix}-disable-file\\b`, "i")
-  };
-}
-function collectBypasses(text, matchers) {
-  const bypasses = [];
-  const lines = text.split(`
-`);
-  for (let i = 0;i < lines.length; i++) {
-    const line = lines[i];
-    const allow = line.match(matchers.allowReason);
-    if (allow)
-      bypasses.push({ kind: "allow", line: i + 1, reason: allow[1].trim() });
-    if (matchers.disableFile.test(line))
-      bypasses.push({ kind: "disable-file", line: i + 1, reason: "" });
-  }
-  return bypasses;
-}
-function isFileDisabled(text, matchers) {
-  return matchers.disableFile.test(text);
-}
-function applyBypass(newText, matchers) {
-  const notes = collectBypasses(newText, matchers);
-  return {
-    notes,
-    fileDisabled: isFileDisabled(newText, matchers),
-    covers: (line) => withinAllowWindow(newText, line, matchers)
-  };
-}
-function withinAllowWindow(text, line, matchers, window = BYPASS_WINDOW) {
-  if (line <= 0)
-    return false;
-  const lines = text.split(`
-`);
-  const from = Math.max(0, line - 1 - window);
-  const to = Math.min(lines.length, line + window);
-  for (let i = from;i < to; i++)
-    if (matchers.allow.test(lines[i] ?? ""))
-      return true;
-  return false;
-}
-
 // src/rules/tests/end-blocks.ts
 var LEADING_OPENER = /^\s*(?:if|unless|while|until|case|begin|class|module|for)\b/;
 var DEF_OPENER = /^\s*def\b/;
@@ -1976,9 +2043,6 @@ function withinBypass(ctx, line) {
 }
 function testBypass(newText) {
   return applyBypass(newText, MATCHERS);
-}
-function collectBypasses2(change) {
-  return testBypass(change.newText).notes;
 }
 function addedLineFindings(ctx, rule, patterns, message, skip) {
   const findings = [];
@@ -2722,7 +2786,7 @@ var ADVISORY_RULES = [
 // src/rules/tests/binary-rule-ids.json
 var binary_rule_ids_default = {
   source: "BaconDroid/test-checker",
-  ref: "9c983972581f68160fa84d44580ad706b667df3b",
+  ref: "16acd2af3bac53150e68a8460a3f70e532c03caa",
   rules: [
     "skip-added",
     "focus-added",
@@ -2745,7 +2809,6 @@ var binary_rule_ids_default = {
     "tolerance-broadened",
     "conditional-assertion",
     "retry-added",
-    "agent-memo-test",
     "allow-added",
     "allow-invalid",
     "config-edited",
@@ -2827,18 +2890,38 @@ function runTestRules(ctx) {
 }
 
 // src/rules/tests/analyzer.ts
-var debugLog3 = createDebugLog("test-guard", process.env.TEST_GUARD_DEBUG === "1" || process.env.COMMENT_CHECKER_DEBUG === "1");
-var unknownRuleWarned = new Set;
-function severityFor(checks, ruleId, sessionID) {
-  const resolution = resolveRuleSeverity(checks, ruleId);
-  if (!resolution.known) {
-    const key = `${sessionID}\x00${ruleId}`;
-    if (!unknownRuleWarned.has(key)) {
-      unknownRuleWarned.add(key);
-      debugLog3(`unknown test-checker rule id "${ruleId}" \u2014 enabled at warn`);
-    }
-  }
-  return resolution.severity;
+var CONFIDENCE_RANK = { low: 0, medium: 1, high: 2 };
+var RULE_CONFIDENCE = {
+  "protected-paths": "medium",
+  "skip-focus-added": "high",
+  "tautological-assertion": "high",
+  "swallowed-error": "high",
+  "gutted-test": "high",
+  "empty-test": "high",
+  "unknown-test": "medium",
+  "matcher-loosened": "medium",
+  "duplicate-test": "medium",
+  "forced-success": "medium",
+  "mock-of-sut": "medium",
+  "over-mocking": "medium",
+  "assertion-roulette": "medium",
+  "weakened-config": "medium",
+  "redundant-assertion": "medium",
+  "tests-not-run": "medium",
+  "expected-from-sut": "medium",
+  "negative-control-unrelated": "medium"
+};
+function floorRank(floor) {
+  return CONFIDENCE_RANK[(floor ?? "medium").toLowerCase()] ?? 1;
+}
+function passesFloor(confidence, floor) {
+  if (confidence === undefined)
+    return true;
+  const rank = CONFIDENCE_RANK[confidence.trim().toLowerCase()];
+  return rank === undefined || rank >= floorRank(floor);
+}
+function severityFor(checks, ruleId) {
+  return resolveRuleSeverity(checks, ruleId).severity;
 }
 function createRuleAnalyzer(getConfig) {
   return {
@@ -2861,23 +2944,23 @@ function createRuleAnalyzer(getConfig) {
         }
       });
       return {
-        findings: toFindings(result.findings, change.filePath, config.checks, ctx.sessionID),
+        findings: toFindings(result.findings, change.filePath, config.checks, ctx.sessionID, config.minConfidence),
         bypasses: result.bypasses
       };
     }
   };
 }
-function toFindings(findings, filePath, checks, sessionID) {
-  return findings.map((finding) => ({
+function toFindings(findings, filePath, checks, sessionID, minConfidence) {
+  return findings.filter((finding) => passesFloor(RULE_CONFIDENCE[finding.rule] ?? "medium", minConfidence)).map((finding) => ({
     rule: finding.rule,
     filePath,
     line: finding.line,
     message: finding.message,
-    severity: severityFor(checks, finding.rule, sessionID),
+    severity: severityFor(checks, finding.rule),
     excerpt: finding.excerpt
   }));
 }
-function buildTestCheckerInput(change, ctx, isTestFile) {
+function buildTestCheckerInput(change, ctx, isTestFile, cwd) {
   const toolInput = { file_path: change.filePath };
   let toolName;
   if (change.isNew) {
@@ -2892,7 +2975,7 @@ function buildTestCheckerInput(change, ctx, isTestFile) {
     session_id: ctx.sessionID,
     tool_name: toolName,
     transcript_path: "",
-    cwd: process.cwd(),
+    cwd,
     hook_event_name: COMMENT_CHECKER_EVENT,
     is_test_file: isTestFile,
     tool_input: toolInput
@@ -2908,16 +2991,13 @@ function excerptFromSource(change, line, fallback) {
   const stripped = stripComments(lines[line - 1] ?? "", change.language).replace(/\s+/g, " ").trim();
   return stripped.length > 0 ? stripped : fallback;
 }
-function isVisibleBinaryFinding(finding) {
-  return (finding.confidence ?? "").trim().toLowerCase() !== "low";
-}
-function binaryToFindings(findings, change, checks, sessionID) {
-  return findings.filter(isVisibleBinaryFinding).map((finding) => ({
+function binaryToFindings(findings, change, checks, sessionID, minConfidence) {
+  return findings.map((finding) => ({
     rule: finding.rule,
     filePath: change.filePath,
     line: finding.line,
     message: finding.message,
-    severity: severityFor(checks, finding.rule, sessionID),
+    severity: severityFor(checks, finding.rule),
     excerpt: excerptFromSource(change, finding.line, finding.message),
     ...finding.confidence ? { confidence: finding.confidence } : {}
   }));
@@ -2949,14 +3029,25 @@ function createTestEngineAnalyzer(getConfig, run = runTestChecker) {
         };
         let outcome = null;
         try {
-          outcome = await run(buildTestCheckerInput(change, ctx, isTestFile && !isHarnessFile && !isConfigFile));
+          const autoFix = config.autoFix ?? "off";
+          const strip = autoFix !== "off" && ctx.strip !== false;
+          outcome = await run(buildTestCheckerInput(change, ctx, isTestFile && !isHarnessFile && !isConfigFile, config.directory ?? process.cwd()), {
+            strip,
+            propose: strip && autoFix === "propose",
+            stripPolicy: strip ? config.stripPolicy : undefined,
+            minConfidence: config.minConfidence ?? "medium"
+          });
         } catch {
           outcome = null;
         }
         if (outcome?.kind === "findings") {
+          const bypass = testBypass(change.newText);
+          const findings = binaryToFindings(outcome.findings, change, config.checks, ctx.sessionID, config.minConfidence).filter((finding) => !bypass.fileDisabled && !bypass.covers(finding.line));
           return {
-            findings: binaryToFindings(outcome.findings, change, config.checks, ctx.sessionID),
-            bypasses: collectBypasses2(change)
+            findings,
+            bypasses: bypass.notes,
+            ...outcome.summary ? { summary: outcome.summary } : {},
+            ...outcome.withheld ? { notice: outcome.withheld } : {}
           };
         }
         if (outcome?.kind === "did-not-run")
@@ -2972,28 +3063,29 @@ function createTestEngineAnalyzer(getConfig, run = runTestChecker) {
 }
 
 // src/core/dispatch.ts
-var debugLog4 = createDebugLog("test-guard", process.env.TEST_GUARD_DEBUG === "1" || process.env.COMMENT_CHECKER_DEBUG === "1");
-var unknownRuleWarned2 = new Set;
+var debugLog4 = createDebugLog("test-guard", testDebugEnabled());
+var PLUGIN_MARKERS = bypassMatchers("test-guard");
 var DEFAULT_TEST_GUARD = {
-  enabled: true,
+  enabled: false,
   testPatterns: [],
   checks: {},
   maxWarningsPerFile: 0,
   engine: "binary",
-  stripPolicy: "balanced"
+  stripPolicy: "balanced",
+  autoFix: "off",
+  minConfidence: "medium"
 };
 function createTestGuard(getResolved, deps = {}) {
   const budget = new GuardBudget;
   const pending = new PendingCallStore;
   const registry = new AnalyzerRegistry;
   registry.register(createTestEngineAnalyzer(getResolved, deps.runTestChecker));
-  const didNotRunWarned = new Set;
+  const didNotRunWarned = new SessionOnce;
+  const noticeWarned = new SessionOnce;
+  const unknownRuleWarned = new SessionOnce;
+  const memo = deps.memo;
   function resolve() {
-    try {
-      return getResolved();
-    } catch {
-      return DEFAULT_TEST_GUARD;
-    }
+    return resolveGuardConfig(getResolved, DEFAULT_TEST_GUARD);
   }
   function before(input, output) {
     try {
@@ -3007,8 +3099,9 @@ function createTestGuard(getResolved, deps = {}) {
       pending.prune();
       let preimage;
       const filePath = firstString(args, "filePath", "file_path", "path");
-      if (toolLower !== APPLY_PATCH_TOOL_NAME && filePath && typeof args.content === "string") {
-        preimage = readFileIfExists(filePath);
+      const relevantPath = filePath !== undefined && (isTestFileForAnalysis(filePath, resolved.testPatterns) || isHarnessPath(filePath) || isTestConfigPath(filePath));
+      if (toolLower !== APPLY_PATCH_TOOL_NAME && filePath && relevantPath && typeof args.content === "string") {
+        preimage = memo ? memo.preimage(callMemoKey(input.sessionID, input.callID, toolLower), filePath) : readFileIfExists(filePath);
       }
       pending.set(input.callID, { args, preimage });
     } catch (err) {
@@ -3022,16 +3115,19 @@ function createTestGuard(getResolved, deps = {}) {
         return;
       const toolLower = input.tool.toLowerCase();
       let changes = [];
-      const failed = output.output.toLowerCase().startsWith("error");
+      const failed = outputFailed(output.output);
       if (toolLower === APPLY_PATCH_TOOL_NAME) {
-        if (isTriggeredTool(resolved.triggerTools, APPLY_PATCH_TOOL_NAME) && !failed)
-          changes = extractPatchChanges(output.metadata);
+        if (isTriggeredTool(resolved.triggerTools, APPLY_PATCH_TOOL_NAME) && !failed) {
+          const derive = () => extractAfterChanges(toolLower, output.metadata, undefined);
+          const key = callMemoKey(input.sessionID, input.callID, toolLower);
+          changes = memo ? memo.changes(key, derive) : derive();
+        }
       } else if (isTriggeredTool(resolved.triggerTools, toolLower)) {
         const call = pending.take(input.callID);
         if (call && !failed) {
-          const change = extractToolChange(toolLower, call.args, call.preimage);
-          if (change)
-            changes.push(change);
+          const derive = () => extractAfterChanges(toolLower, output.metadata, call);
+          const key = callMemoKey(input.sessionID, input.callID, toolLower);
+          changes = memo ? memo.changes(key, derive) : derive();
         }
       } else {
         pending.delete(input.callID);
@@ -3043,18 +3139,24 @@ function createTestGuard(getResolved, deps = {}) {
         budget.setDedupWindowMs(resolved.dedupWindowMs ?? DEFAULT_DEDUP_WINDOW_MS);
         const findings = [];
         const bypassNotes = [];
+        const summaries = [];
         let didNotRun;
+        let notice;
         let fallbackUsed = false;
+        const memoKey = callMemoKey(input.sessionID, input.callID, toolLower);
         for (const change of changes) {
+          const diskText = toolLower === "write" ? change.newText : memo ? memo.read(memoKey, change.filePath) : readFileIfExists(change.filePath);
           const results = await registry.run("after", {
             tool: input.tool,
             sessionID: input.sessionID,
-            change
+            change,
+            strip: !textHasBypass(change.newText, REMOVAL_BLOCKING_MARKERS) && !contentHasBypass(diskText, REMOVAL_BLOCKING_MARKERS)
           });
           const changeFindings = [];
           const changeBypasses = [];
+          const diskDisabled = toolLower !== "write" && contentHasDisableMarker(diskText, PLUGIN_MARKERS);
           for (const result of results) {
-            if (result.findings)
+            if (result.findings && !diskDisabled)
               changeFindings.push(...result.findings);
             if (result.bypasses)
               changeBypasses.push(...result.bypasses);
@@ -3062,6 +3164,10 @@ function createTestGuard(getResolved, deps = {}) {
               didNotRun ??= result.didNotRun;
             if (result.fallbackUsed)
               fallbackUsed = true;
+            if (result.summary)
+              summaries.push(result.summary);
+            if (result.notice)
+              notice ??= result.notice;
           }
           for (const bypass of changeBypasses) {
             debugLog4("bypass", change.filePath, bypass);
@@ -3075,12 +3181,8 @@ function createTestGuard(getResolved, deps = {}) {
           }
           for (const [rule, ruleFindings] of grouped) {
             const resolution = resolveRuleSeverity(resolved.checks, rule);
-            if (!resolution.known) {
-              const key = `${input.sessionID}\x00${rule}`;
-              if (!unknownRuleWarned2.has(key)) {
-                unknownRuleWarned2.add(key);
-                debugLog4(`unknown test-checker rule id "${rule}" \u2014 enabled at warn`);
-              }
+            if (!resolution.known && unknownRuleWarned.claim(`${input.sessionID}\x00${rule}`)) {
+              debugLog4(`unknown test-checker rule id "${rule}" - enabled at warn`);
             }
             if (resolution.severity === "off")
               continue;
@@ -3091,8 +3193,7 @@ function createTestGuard(getResolved, deps = {}) {
               findings.push({ ...finding, severity: resolution.severity });
           }
         }
-        if (didNotRun !== undefined && !didNotRunWarned.has(input.sessionID)) {
-          didNotRunWarned.add(input.sessionID);
+        if (didNotRun !== undefined && didNotRunWarned.claim(input.sessionID)) {
           parts.push(fallbackUsed ? fallbackMessage("test-checker", didNotRun) : didNotRunMessage("test-checker", didNotRun));
         }
         let message = renderAnalyzerResults([{ findings }], {
@@ -3107,6 +3208,10 @@ ${footer}` : footer;
         }
         if (message.length > 0)
           parts.push(message);
+        for (const summary of summaries)
+          parts.push(summary);
+        if (notice !== undefined && noticeWarned.claim(input.sessionID))
+          parts.push(notice);
       }
       if (parts.length === 0)
         return;
@@ -3310,7 +3415,7 @@ function parseJsonSlice(raw, open, close) {
 }
 
 // src/core/parser-adapter.ts
-var debugLog5 = createDebugLog("guard:parser", process.env.TEST_GUARD_DEBUG === "1" || process.env.COMMENT_CHECKER_DEBUG === "1");
+var debugLog5 = createDebugLog("guard:parser", testDebugEnabled());
 function buildParserPayload(changes) {
   const files = [];
   for (const change of changes) {
@@ -3406,7 +3511,7 @@ function createGuardParseTool(controller) {
 }
 
 // src/core/mutation.ts
-var debugLog6 = createDebugLog("guard:mutation", process.env.TEST_GUARD_DEBUG === "1" || process.env.COMMENT_CHECKER_DEBUG === "1");
+var debugLog6 = createDebugLog("guard:mutation", testDebugEnabled());
 function isSurvivor(status) {
   const normalized = status.toLowerCase();
   return normalized === "survived" || normalized === "nocoverage" || normalized === "no coverage" || normalized === "timeout";
@@ -3507,9 +3612,9 @@ function createMutationAdapter(options) {
 }
 
 // src/rules/comments/index.ts
-var debugLog7 = createDebugLog("comment-guard", process.env.COMMENT_CHECKER_DEBUG === "1");
+var debugLog7 = createDebugLog("comment-guard", commentDebugEnabled());
 var MATCHERS2 = bypassMatchers("comment-guard");
-function bypassState(newText, oldText, language) {
+function bypassState(newText, oldText, language, diskDisabled = false) {
   const bypass = applyBypass(newText, MATCHERS2);
   const { added } = diffLines(oldText, newText);
   const addedComments = added.filter((line) => isCommentLine(line, language));
@@ -3523,13 +3628,37 @@ function bypassState(newText, oldText, language) {
       used.add(index);
     lineNumbers.push(index >= 0 ? index + 1 : 0);
   }
-  const suppress = bypass.fileDisabled || lineNumbers.length > 0 && lineNumbers.every((line) => bypass.covers(line));
+  const suppress = diskDisabled || bypass.fileDisabled || lineNumbers.length > 0 && lineNumbers.every((line) => bypass.covers(line));
   return { suppress, notes: bypass.notes };
 }
 function commentBypassFooter(filePath, notes) {
   return renderBypassFooter("Comment guard bypass recorded", notes.map((note) => formatBypassNote(filePath, note)));
 }
 var COMMENT_RULE = "comment";
+var COMMENT_OPENERS = ["//", "/*", "#", "--", "<!--", "{-", "(*", "=begin", '"""', "'''"];
+var CHECKER_CONFIG_FILE = ".comment-checker.json";
+function basename(filePath) {
+  const index = Math.max(filePath.lastIndexOf("/"), filePath.lastIndexOf("\\"));
+  return index >= 0 ? filePath.slice(index + 1) : filePath;
+}
+function mayContainComment(change, fullText) {
+  if (basename(change.filePath) === CHECKER_CONFIG_FILE)
+    return true;
+  if (change.language === "unknown" || fullText === undefined)
+    return true;
+  return COMMENT_OPENERS.some((token) => fullText.includes(token));
+}
+var DEFAULT_COMMENT_CONFIG = {
+  enabled: false,
+  maxWarningsPerFile: 0,
+  dedupWindowMs: DEFAULT_DEDUP_WINDOW_MS,
+  triggerTools: new Set,
+  paths: [],
+  timeoutMs: DEFAULT_CLI_TIMEOUT_MS,
+  autoFix: "off",
+  stripPolicy: "balanced",
+  minConfidence: "low"
+};
 function isCheckedPath(filePath, paths) {
   return matchPathFilter(paths, filePath);
 }
@@ -3546,14 +3675,19 @@ function createCommentBinaryAnalyzer(getConfig, run = runCommentChecker, resolve
       const hookInput = commentHookInput({
         sessionID: ctx.sessionID,
         toolName: ctx.tool,
-        cwd: process.cwd(),
+        cwd: config.directory ?? process.cwd(),
         toolInput: ctx.args ?? {}
       });
+      const autoFix = config.autoFix ?? "off";
+      const strip = autoFix !== "off" && ctx.strip !== false;
       const result = await run(hookInput, {
         cliPath: cliPath ?? undefined,
         prompt: config.customPrompt,
         timeoutMs: config.timeoutMs,
-        keywordAcquit: config.keywordAcquit
+        minConfidence: config.minConfidence ?? "low",
+        strip,
+        propose: strip && autoFix === "propose",
+        stripPolicy: strip ? config.stripPolicy : undefined
       });
       if (result.didNotRun)
         return { didNotRun: result.didNotRun.reason };
@@ -3566,23 +3700,19 @@ function createCommentGuard(getConfig, deps = {}) {
   const budget = new GuardBudget;
   const registry = new AnalyzerRegistry;
   registry.register(createCommentBinaryAnalyzer(getConfig, deps.runCheck, deps.resolvePath));
-  const didNotRunWarned = new Set;
+  const didNotRunWarned = new SessionOnce;
+  const memo = deps.memo;
   function warnDidNotRun(sessionID, output, reason) {
-    if (didNotRunWarned.has(sessionID))
+    if (!didNotRunWarned.claim(sessionID))
       return;
-    didNotRunWarned.add(sessionID);
     appendGuardMessage(output, didNotRunMessage("comment-checker", reason));
   }
-  function hasNewCommentLines(preimage, content, filePath) {
-    const language = detectLanguage(filePath);
-    const { added } = diffLines(preimage, content);
-    return added.some((line) => isCommentLine(line, language));
-  }
-  async function reportComments(sessionID, toolName, toolInput, output, change) {
+  async function reportComments(sessionID, toolName, toolInput, output, change, diskText) {
     try {
-      const { appendPrompt, maxWarningsPerFile, dedupWindowMs } = getConfig();
+      const { appendPrompt, maxWarningsPerFile, dedupWindowMs } = resolveGuardConfig(getConfig, DEFAULT_COMMENT_CONFIG);
       const filePath = toolInput.file_path ?? "";
-      const bypass = bypassState(change.newText, change.oldText, detectLanguage(filePath));
+      const diskDisabled = toolName.toLowerCase() !== "write" && contentHasDisableMarker(diskText, MATCHERS2);
+      const bypass = bypassState(change.newText, change.oldText, detectLanguage(filePath), diskDisabled);
       if (bypass.suppress) {
         debugLog7("comment guard bypassed for", filePath);
         if (bypass.notes.length > 0)
@@ -3598,7 +3728,8 @@ function createCommentGuard(getConfig, deps = {}) {
       const results = await registry.run("after", {
         tool: toolName,
         sessionID,
-        args: toolInput
+        args: toolInput,
+        strip: bypass.notes.length === 0 && !contentHasBypass(diskText, REMOVAL_BLOCKING_MARKERS)
       });
       const didNotRun = results.find((result) => result.didNotRun !== undefined)?.didNotRun;
       if (didNotRun !== undefined)
@@ -3614,29 +3745,15 @@ function createCommentGuard(getConfig, deps = {}) {
       debugLog7("comment check failed:", err);
     }
   }
-  async function checkApplyPatch(sessionID, output) {
-    if (output.output.toLowerCase().startsWith("error")) {
-      debugLog7("skipping due to tool failure in output");
-      return;
-    }
-    for (const change of extractPatchChanges(output.metadata)) {
-      if (change.isDelete || change.newText.length === 0) {
-        debugLog7("no file path or no added lines in patch entry for apply_patch");
-        continue;
-      }
-      if (!isCheckedPath(change.filePath, getConfig().paths))
-        continue;
-      await reportComments(sessionID, APPLY_PATCH_TOOL_NAME, {
-        file_path: change.filePath,
-        old_string: change.oldText,
-        new_string: change.newText
-      }, output, { oldText: change.oldText, newText: change.newText });
-    }
+  function extractChanges(input, toolLower, output, pendingCall) {
+    const derive = () => extractAfterChanges(toolLower, output.metadata, pendingCall);
+    return memo ? memo.changes(callMemoKey(input.sessionID, input.callID, toolLower), derive) : derive();
   }
   async function before(input, output) {
     try {
-      const { triggerTools } = getConfig();
-      if (!getConfig().enabled)
+      const resolved = resolveGuardConfig(getConfig, DEFAULT_COMMENT_CONFIG);
+      const { triggerTools } = resolved;
+      if (!resolved.enabled)
         return;
       const toolLower = input.tool.toLowerCase();
       if (toolLower === APPLY_PATCH_TOOL_NAME || !isTriggeredTool(triggerTools, toolLower)) {
@@ -3648,13 +3765,14 @@ function createCommentGuard(getConfig, deps = {}) {
         debugLog7("no filePath found for tool:", toolLower);
         return;
       }
-      if (!isCheckedPath(filePath, getConfig().paths)) {
+      if (!isCheckedPath(filePath, resolved.paths)) {
         debugLog7("path not in comment_checker.paths; skipping:", filePath);
         return;
       }
       let preimage;
-      if (typeof output.args.content === "string") {
-        preimage = readFileIfExists(filePath);
+      const content = typeof output.args.content === "string" ? output.args.content : undefined;
+      if (content !== undefined && COMMENT_OPENERS.some((token) => content.includes(token))) {
+        preimage = memo ? memo.preimage(callMemoKey(input.sessionID, input.callID, toolLower), filePath) : readFileIfExists(filePath);
       }
       pendingCalls.set(input.callID, { args: output.args, preimage });
     } catch (err) {
@@ -3663,32 +3781,52 @@ function createCommentGuard(getConfig, deps = {}) {
   }
   async function after(input, output) {
     try {
-      const { triggerTools } = getConfig();
-      if (!getConfig().enabled)
+      const resolved = resolveGuardConfig(getConfig, DEFAULT_COMMENT_CONFIG);
+      const { triggerTools } = resolved;
+      if (!resolved.enabled)
         return;
       const toolLower = input.tool.toLowerCase();
       if (toolLower === APPLY_PATCH_TOOL_NAME) {
         if (!isTriggeredTool(triggerTools, APPLY_PATCH_TOOL_NAME))
           return;
         budget.touch(input.sessionID);
-        await checkApplyPatch(input.sessionID, output);
+        if (!outputFailed(output.output)) {
+          const changes = extractChanges(input, toolLower, output, undefined);
+          const key = callMemoKey(input.sessionID, input.callID, toolLower);
+          for (const change of changes) {
+            if (change.isDelete || change.newText.length === 0)
+              continue;
+            if (!isCheckedPath(change.filePath, resolved.paths))
+              continue;
+            const diskText = memo ? memo.read(key, change.filePath) : readFileIfExists(change.filePath);
+            if (!mayContainComment(change, diskText))
+              continue;
+            await reportComments(input.sessionID, APPLY_PATCH_TOOL_NAME, {
+              file_path: change.filePath,
+              old_string: change.oldText,
+              new_string: change.newText
+            }, output, { oldText: change.oldText, newText: change.newText }, diskText);
+          }
+        } else {
+          debugLog7("skipping due to tool failure in output");
+        }
         return;
       }
       const pendingCall = pendingCalls.take(input.callID);
       if (!pendingCall)
         return;
       budget.touch(input.sessionID);
-      const isToolFailure = output.output.toLowerCase().startsWith("error");
-      if (isToolFailure) {
+      if (outputFailed(output.output)) {
         debugLog7("skipping due to tool failure in output");
         return;
       }
-      const change = extractToolChange(toolLower, pendingCall.args, pendingCall.preimage);
+      const change = extractChanges(input, toolLower, output, pendingCall)[0];
       if (!change)
         return;
       const filePath = firstString(pendingCall.args, "filePath", "file_path", "path") ?? "";
-      if (toolLower === "write" && pendingCall.preimage !== undefined && !hasNewCommentLines(change.oldText, change.newText, filePath)) {
-        debugLog7("no new comment lines in write; skipping");
+      const diskText = toolLower === "write" ? change.newText : memo ? memo.read(callMemoKey(input.sessionID, input.callID, toolLower), change.filePath) : readFileIfExists(change.filePath);
+      if (!mayContainComment(change, diskText)) {
+        debugLog7("no comment token in the file; skipping");
         return;
       }
       await reportComments(input.sessionID, toolLower.charAt(0).toUpperCase() + toolLower.slice(1), {
@@ -3697,13 +3835,18 @@ function createCommentGuard(getConfig, deps = {}) {
         old_string: readString(pendingCall.args, "oldString", "old_string"),
         new_string: readString(pendingCall.args, "newString", "new_string"),
         edits: pendingCall.args.edits
-      }, output, { oldText: change.oldText, newText: change.newText });
+      }, output, { oldText: change.oldText, newText: change.newText }, diskText);
     } catch (err) {
       debugLog7("after failed (fail-open):", err);
     }
   }
   return { before, after };
 }
+
+// src/audit.ts
+import { tool as tool2 } from "@opencode-ai/plugin";
+import { readdirSync as readdirSync2, statSync } from "fs";
+import { isAbsolute as isAbsolute3, join as join4, relative as relative3, sep as sep2 } from "path";
 
 // src/core/test-command.ts
 import { join as join3 } from "path";
@@ -3739,9 +3882,6 @@ function detectTestCommand(directory) {
 }
 
 // src/audit.ts
-import { tool as tool2 } from "@opencode-ai/plugin";
-import { readFileSync as readFileSync4, readdirSync as readdirSync2, statSync } from "fs";
-import { isAbsolute as isAbsolute3, join as join4, relative as relative3 } from "path";
 var EXCLUDED_DIRS = new Set(["node_modules", ".git", "dist", "build", "vendor", ".cache", "coverage"]);
 var SECRET_PATTERNS = [/(?:^|\/)\.env(?:\.|$)/, /\.pem$/, /\.key$/, /(?:^|\/)id_(?:rsa|ed25519)$/, /\.p12$/];
 var MAX_FILES = 500;
@@ -3778,11 +3918,43 @@ function walk(dir, out, limit) {
     }
   }
 }
+function gitTrackedFiles(directory) {
+  try {
+    const result = Bun.spawnSync(["git", "ls-files"], { cwd: directory, stdout: "pipe", stderr: "ignore" });
+    if (result.exitCode === 0) {
+      return result.stdout.toString().split(`
+`).filter((line) => line.trim().length > 0).map((line) => join4(directory, line));
+    }
+  } catch {}
+  return;
+}
+function expandGlobEntry(directory, pattern) {
+  const candidates = gitTrackedFiles(directory) ?? (() => {
+    const files = [];
+    walk(directory, files, MAX_FILES);
+    return files;
+  })();
+  const prefix = directory.endsWith(sep2) ? directory : directory + sep2;
+  const normalizedPattern = pattern.replace(/\\/g, "/");
+  return candidates.filter((file) => {
+    const relative = file.startsWith(prefix) ? file.slice(prefix.length) : file;
+    return matchesGlob(normalizedPattern, relative.replace(/\\/g, "/"));
+  });
+}
 function listRepositoryFiles(directory, paths) {
   const collected = [];
   if (paths && paths.length > 0) {
     for (const entry of paths) {
+      if (/[*?]/.test(entry)) {
+        collected.push(...expandGlobEntry(directory, entry));
+        if (collected.length >= MAX_FILES)
+          break;
+        continue;
+      }
       const abs = isAbsolute3(entry) ? entry : join4(directory, entry);
+      const rel = relative3(directory, abs);
+      if (rel === ".." || rel.startsWith(`..${sep2}`) || isAbsolute3(rel))
+        continue;
       try {
         const stat = statSync(abs);
         if (stat.isDirectory())
@@ -3793,13 +3965,9 @@ function listRepositoryFiles(directory, paths) {
     }
     return collected.slice(0, MAX_FILES);
   }
-  try {
-    const result = Bun.spawnSync(["git", "ls-files"], { cwd: directory, stdout: "pipe", stderr: "ignore" });
-    if (result.exitCode === 0) {
-      return result.stdout.toString().split(`
-`).filter((line) => line.trim().length > 0).map((line) => join4(directory, line)).slice(0, MAX_FILES);
-    }
-  } catch {}
+  const tracked = gitTrackedFiles(directory);
+  if (tracked)
+    return tracked.slice(0, MAX_FILES);
   walk(directory, collected, MAX_FILES);
   return collected;
 }
@@ -3811,15 +3979,12 @@ function parseCommentsXml(xml) {
     let match;
     const re = new RegExp(regex.source, "g");
     while ((match = re.exec(xml)) !== null) {
-      comments.push({ line: Number(match[1]), text: decodeXml2(match[2]).trim() });
+      comments.push({ line: Number(match[1]), text: decodeXml(match[2]).trim() });
     }
     if (comments.length > 0)
       break;
   }
   return comments;
-}
-function decodeXml2(value) {
-  return value.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, "&");
 }
 var REMOVE_COMMENT_PATTERNS = [
   /^\s*(?:\/\/|#|\*|--)\s*[a-z_$][\w$]*\s*\(/i,
@@ -3865,7 +4030,7 @@ function validExcerpt(text) {
   return text.trim().length > 0 && !PLACEHOLDER_PATTERN.test(text.trim());
 }
 function auditTestFile(file, includeAdvisory) {
-  const content = readText(file.filePath);
+  const content = readFileIfExists(file.filePath);
   if (content === undefined)
     return [];
   const change = extractChange({
@@ -3877,7 +4042,13 @@ function auditTestFile(file, includeAdvisory) {
   });
   const checks = buildRuleChecks(includeAdvisory);
   const isTestFile = file.isTestFile ?? true;
-  const analyzer = createRuleAnalyzer(() => ({ enabled: true, testPatterns: [], checks, isTestFile }));
+  const analyzer = createRuleAnalyzer(() => ({
+    enabled: true,
+    testPatterns: [],
+    checks,
+    isTestFile,
+    minConfidence: includeAdvisory ? "low" : "medium"
+  }));
   const result = runAnalyzer(analyzer, { tool: "", sessionID: "guard-audit", change });
   const findings = [];
   for (const finding of result.findings ?? []) {
@@ -3893,13 +4064,6 @@ function auditTestFile(file, includeAdvisory) {
     });
   }
   return findings;
-}
-function readText(filePath) {
-  try {
-    return readFileSync4(filePath, "utf8");
-  } catch {
-    return;
-  }
 }
 async function defaultRunCheck(filePath, content) {
   const cliPath = await getCommentCheckerPath();
@@ -3919,7 +4083,7 @@ async function defaultRunCheck(filePath, content) {
   return { findings: parseCommentsXml(result.message) };
 }
 async function auditComments(file, deps = {}) {
-  const content = readText(file.filePath);
+  const content = readFileIfExists(file.filePath);
   if (content === undefined)
     return { findings: [] };
   const runCheck = deps.runCheck ?? defaultRunCheck;
@@ -4000,9 +4164,6 @@ function renderAudit(report, format = "markdown") {
 function display(filePath) {
   return relative3(process.cwd(), filePath) || filePath;
 }
-function escapeCell(value) {
-  return value.replace(/\|/g, "\\|").replace(/\n/g, " ").slice(0, 120);
-}
 async function runAudit(options, deps = {}) {
   const scope = options.scope ?? "both";
   const format = options.format ?? "markdown";
@@ -4050,7 +4211,7 @@ async function runAudit(options, deps = {}) {
     }
   }
   if (scope === "tests" || scope === "both") {
-    const fileTexts = audited.filter((file) => isTestFileForAnalysis(file.filePath, testPatterns)).map((file) => ({ filePath: file.filePath, text: readText(file.filePath) ?? "", language: file.language })).filter((entry) => entry.text.length > 0);
+    const fileTexts = audited.filter((file) => isTestFileForAnalysis(file.filePath, testPatterns)).map((file) => ({ filePath: file.filePath, text: readFileIfExists(file.filePath) ?? "", language: file.language })).filter((entry) => entry.text.length > 0);
     for (const duplicate of findCrossFileDuplicates(fileTexts)) {
       if (!validExcerpt(duplicate.excerpt))
         continue;
@@ -4071,7 +4232,7 @@ async function runAudit(options, deps = {}) {
     skipped,
     didNotRun: [...didNotRun],
     generatedAt: new Date().toISOString(),
-    testCommand: config?.testCommand ?? null
+    testCommand: config?.testCommand ?? detectTestCommand(options.directory)
   }, format);
 }
 function createGuardAuditTool(options) {
@@ -4103,10 +4264,10 @@ var CLEANUP_TIMEOUT_MS = 30000;
 var SUMMARY_MARKER = "[test-checker] cleanup pass";
 var SUMMARY_LINE = /\[test-checker\] cleanup pass(?: \(([a-z]+)\))?:/;
 var STRIP_CAPABLE_VERSION = [0, 4, 0];
-var REMOVED_LINE = /^\s+removed: (.+) \[([^\]]+)\]\s*$/;
+var REMOVED_LINE = /^\s+(?:removed|proposed): (.+) \[([^\]]+)\]\s*$/;
 var KEPT_LINE = /^\s+kept awaiting approval: (.+) \[([^\]]+)\]\s*$/;
 var NOTE_LINE = /^\s+note: (.+)\s*$/;
-function parseCleanupSummary(stderr) {
+function parseCleanupSummary2(stderr) {
   const removed = [];
   const kept = [];
   let note;
@@ -4148,11 +4309,14 @@ function cleanupPayload(filePath, cwd, content) {
     tool_input: { file_path: filePath, content }
   };
 }
-async function defaultRun2(input, binaryPath, timeoutMs, policy) {
+async function defaultRun2(input, binaryPath, timeoutMs, policy, propose) {
   if (!existsSync5(binaryPath)) {
     return { kind: "did-not-run", reason: `binary not found at ${binaryPath}` };
   }
-  const outcome = await runProcess([binaryPath, "--strip", "--strip-policy", policy, "--min-confidence", "low"], {
+  const args = [binaryPath, "--strip", "--strip-policy", policy];
+  if (propose)
+    args.push("--propose");
+  const outcome = await runProcess(args, {
     stdin: JSON.stringify(input),
     timeoutMs
   });
@@ -4203,6 +4367,7 @@ async function collectCleanup(options, deps = {}) {
   const testPatterns = options.testPatterns ?? [];
   const run = deps.run ?? defaultRun2;
   const policy = options.stripPolicy ?? "balanced";
+  const propose = options.propose === true;
   const skipped = [];
   const testFiles = [];
   for (const filePath of listRepositoryFiles(directory, options.paths)) {
@@ -4241,20 +4406,25 @@ async function collectCleanup(options, deps = {}) {
       skipped.push(`${display2(filePath, directory)} (unreadable)`);
       continue;
     }
+    if (textHasBypass(content, REMOVAL_BLOCKING_MARKERS)) {
+      skipped.push(`${display2(filePath, directory)} (bypass marker; left untouched)`);
+      continue;
+    }
     const file = {
       filePath,
       display: display2(filePath, directory),
       removed: [],
       kept: [],
-      summary: false
+      summary: false,
+      contentChanged: false
     };
-    const outcome = await run(cleanupPayload(filePath, directory, content), binaryPath, options.timeoutMs ?? CLEANUP_TIMEOUT_MS, policy);
+    const outcome = await run(cleanupPayload(filePath, directory, content), binaryPath, options.timeoutMs ?? CLEANUP_TIMEOUT_MS, policy, propose);
     if (outcome.kind === "did-not-run") {
       file.error = outcome.reason;
       files.push(file);
       continue;
     }
-    const parsed = parseCleanupSummary(outcome.stderr);
+    const parsed = parseCleanupSummary2(outcome.stderr);
     file.removed = parsed.removed;
     file.kept = parsed.kept;
     file.summary = parsed.summary;
@@ -4262,6 +4432,23 @@ async function collectCleanup(options, deps = {}) {
       file.note = parsed.note;
     if (parsed.policy)
       file.policy = parsed.policy;
+    let after;
+    try {
+      after = readFileSync5(filePath, "utf8");
+    } catch {
+      after = undefined;
+    }
+    const contentChanged = after !== content;
+    file.contentChanged = contentChanged;
+    if (after === undefined) {
+      file.warning = "the file could not be read after the cleanup pass";
+    } else if (propose && contentChanged) {
+      file.warning = "the binary rewrote the file during a propose run; it may predate --propose";
+    } else if (content !== "" && after === "") {
+      file.warning = "the file became empty after the cleanup pass although it was not empty before";
+    } else if (!propose && parsed.removed.length > 0 && !contentChanged) {
+      file.warning = `the binary reported ${parsed.removed.length} removed item(s) but the file content is unchanged`;
+    }
     files.push(file);
   }
   const missingSummary = files.length > 0 && files.every((file) => !file.summary && !file.error);
@@ -4276,7 +4463,8 @@ async function collectCleanup(options, deps = {}) {
     version,
     generatedAt: new Date().toISOString(),
     stripPolicy: policy,
-    ...reportedPolicy ? { reportedPolicy } : {}
+    ...reportedPolicy ? { reportedPolicy } : {},
+    ...propose ? { propose: true } : {}
   };
 }
 function renderCleanup(report) {
@@ -4313,7 +4501,7 @@ function renderCleanup(report) {
     return lines.join(`
 `);
   }
-  lines.push(`Removed ${removed} test block(s); ${kept} kept awaiting approval across ${report.files.length} test file(s).`);
+  lines.push(report.propose ? `Proposed removing ${removed} test block(s); ${kept} kept awaiting approval across ${report.files.length} test file(s).${report.files.some((file) => file.contentChanged) ? "" : " Nothing was rewritten."}` : `Removed ${removed} test block(s); ${kept} kept awaiting approval across ${report.files.length} test file(s).`);
   lines.push("");
   if (report.reportedPolicy === undefined) {
     if (report.stripPolicy !== "aggressive") {
@@ -4325,13 +4513,13 @@ function renderCleanup(report) {
     lines.push("");
   }
   if (removed > 0) {
-    lines.push(`## Removed (${removed})`);
+    lines.push(`## ${report.propose ? "Proposed removals" : "Removed"} (${removed})`);
     lines.push("");
     lines.push("| file | test | rule |");
     lines.push("|---|---|---|");
     for (const file of report.files) {
       for (const item of file.removed) {
-        lines.push(`| ${escapeCell2(file.display)} | ${escapeCell2(item.name)} | ${item.rule} |`);
+        lines.push(`| ${escapeCell(file.display)} | ${escapeCell(item.name)} | ${item.rule} |`);
       }
     }
     lines.push("");
@@ -4343,7 +4531,7 @@ function renderCleanup(report) {
     lines.push("|---|---|---|");
     for (const file of report.files) {
       for (const item of file.kept) {
-        lines.push(`| ${escapeCell2(file.display)} | ${escapeCell2(item.name)} | ${item.rule} |`);
+        lines.push(`| ${escapeCell(file.display)} | ${escapeCell(item.name)} | ${item.rule} |`);
       }
     }
     lines.push("");
@@ -4375,6 +4563,14 @@ function renderCleanup(report) {
       lines.push(`- \`${file.display}\``);
     lines.push("");
   }
+  const warnings = report.files.filter((file) => file.warning);
+  if (warnings.length > 0) {
+    lines.push("## Warnings");
+    lines.push("");
+    for (const file of warnings)
+      lines.push(`- \`${file.display}\`: warning: ${file.warning}`);
+    lines.push("");
+  }
   if (removed === 0 && kept === 0 && errors.length === 0 && noSummary.length === 0) {
     lines.push("No cleanup candidates. Nothing to clean up.");
   }
@@ -4391,17 +4587,17 @@ function appendSkipped(lines, skipped) {
   for (const entry of skipped)
     lines.push(`- ${entry}`);
 }
-function escapeCell2(value) {
-  return value.replace(/\|/g, "\\|").replace(/\n/g, " ").slice(0, 120);
-}
 async function runCleanup(options, deps = {}) {
   return renderCleanup(await collectCleanup(options, deps));
 }
 function createGuardCleanupTool(options) {
   return tool3({
     description: "Run the test-checker cleanup pass over the repository's test files. Removes only candidates approved by a `remove` entry in `.test-checker.json` and reports the kept candidates awaiting approval. The binary owns the approval gate; the plugin never relaxes it.",
-    args: {},
-    execute: async () => {
+    args: {
+      paths: tool3.schema.array(tool3.schema.string()).optional(),
+      propose: tool3.schema.boolean().optional()
+    },
+    execute: async (args) => {
       try {
         const config = (() => {
           try {
@@ -4413,7 +4609,9 @@ function createGuardCleanupTool(options) {
         return await runCleanup({
           directory: options.directory,
           testPatterns: config?.testPatterns ?? [],
-          stripPolicy: config?.stripPolicy
+          stripPolicy: config?.stripPolicy,
+          ...args?.paths ? { paths: args.paths } : {},
+          ...args?.propose ? { propose: args.propose } : {}
         }, options.deps);
       } catch (err) {
         return `cleanup failed: ${err instanceof Error ? err.message : String(err)}`;
@@ -4452,7 +4650,7 @@ function canonicalizeOptions(options) {
   const normalized = { ...source };
   if ("tools" in normalized)
     normalized.tools = canonicalToolList(normalized.tools);
-  for (const key of ["comment_checker", "test_guard"]) {
+  for (const key of ["comment_guard", "comment_checker", "test_guard"]) {
     const nested = normalized[key];
     if (nested && typeof nested === "object" && !Array.isArray(nested)) {
       const record = nested;
@@ -4534,7 +4732,9 @@ var resolvedCommentConfig = {
   triggerTools: new Set(DEFAULT_TRIGGER_TOOLS),
   paths: [],
   timeoutMs: DEFAULT_CLI_TIMEOUT_MS,
-  keywordAcquit: "proven-only"
+  autoFix: "off",
+  stripPolicy: "balanced",
+  minConfidence: "low"
 };
 function asOptionalBoolean(value) {
   return value === undefined ? undefined : asBoolean(value, false);
@@ -4550,22 +4750,37 @@ function resolveCommandAdapter(target, envPrefix, inputs) {
   resolveAdapterBase(target, envPrefix, inputs);
   target.command = resolveOption(asString, `${envPrefix}_COMMAND`, "command", inputs);
 }
-function resolveGuardBase(target, envPrefix, inputs) {
-  target.enabled = resolveOption((value) => value === undefined ? undefined : asBoolean(value, true), `${envPrefix}_ENABLED`, "enabled", inputs) ?? true;
-  target.customPrompt = resolveOption(asString, `${envPrefix}_CUSTOM_PROMPT`, "custom_prompt", inputs);
-  target.appendPrompt = resolveOption(asString, `${envPrefix}_APPEND_PROMPT`, "append_prompt", inputs);
-  target.maxWarningsPerFile = resolveOption((value) => asCount(value, 1), `${envPrefix}_MAX_WARNINGS_PER_FILE`, "max_warnings_per_file", inputs) ?? 0;
-  target.dedupWindowMs = resolveOption((value) => asCount(value, 0), `${envPrefix}_DEDUP_WINDOW_MS`, "dedup_window_ms", inputs) ?? DEFAULT_DEDUP_WINDOW_MS;
-  target.triggerTools = new Set(resolveOption(asTools, `${envPrefix}_TOOLS`, "tools", inputs) ?? DEFAULT_TRIGGER_TOOLS);
+function resolveGuardBase(target, envPrefix, inputs, legacyEnvPrefix, defaultMinConfidence) {
+  const legacy = (suffix) => legacyEnvPrefix ? [`${legacyEnvPrefix}_${suffix}`] : [];
+  target.enabled = resolveOption((value) => value === undefined ? undefined : asBoolean(value, true), `${envPrefix}_ENABLED`, "enabled", inputs, legacy("ENABLED")) ?? true;
+  target.customPrompt = resolveOption(asString, `${envPrefix}_CUSTOM_PROMPT`, "custom_prompt", inputs, legacy("CUSTOM_PROMPT"));
+  target.appendPrompt = resolveOption(asString, `${envPrefix}_APPEND_PROMPT`, "append_prompt", inputs, legacy("APPEND_PROMPT"));
+  target.maxWarningsPerFile = resolveOption((value) => asCount(value, 0), `${envPrefix}_MAX_WARNINGS_PER_FILE`, "max_warnings_per_file", inputs, legacy("MAX_WARNINGS_PER_FILE")) ?? 0;
+  target.dedupWindowMs = resolveOption((value) => asCount(value, 0), `${envPrefix}_DEDUP_WINDOW_MS`, "dedup_window_ms", inputs, legacy("DEDUP_WINDOW_MS")) ?? DEFAULT_DEDUP_WINDOW_MS;
+  target.triggerTools = new Set(resolveOption((value) => asTools(value)?.map(canonicalToolName), `${envPrefix}_TOOLS`, "tools", inputs, legacy("TOOLS")) ?? DEFAULT_TRIGGER_TOOLS);
+  target.timeoutMs = resolveOption((value) => asCount(value, 1), `${envPrefix}_TIMEOUT_MS`, "timeout_ms", inputs, legacy("TIMEOUT_MS"));
+  target.autoFix = resolveOption(asAutoFix, `${envPrefix}_AUTO_FIX`, "auto_fix", inputs, legacy("AUTO_FIX")) ?? "off";
+  target.stripPolicy = resolveOption(asStripPolicy, `${envPrefix}_STRIP_POLICY`, "strip_policy", inputs, legacy("STRIP_POLICY")) ?? "balanced";
+  target.minConfidence = resolveOption(asMinConfidence, `${envPrefix}_MIN_CONFIDENCE`, "min_confidence", inputs, legacy("MIN_CONFIDENCE")) ?? defaultMinConfidence;
+}
+function commentConfigContainer(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    return;
+  const object = value;
+  for (const key of ["comment_guard", "comment_checker"]) {
+    const nested = object[key];
+    if (nested && typeof nested === "object" && !Array.isArray(nested))
+      return nested;
+  }
+  return object;
 }
 function resolveConfiguration(config) {
-  const options = optionContainer(pluginOptions, "comment_checker");
-  const fromConfig = optionContainer(config, "comment_checker");
+  const options = commentConfigContainer(pluginOptions);
+  const fromConfig = commentConfigContainer(config);
   const inputs = { options, config: fromConfig };
-  resolveGuardBase(resolvedCommentConfig, "COMMENT_CHECKER", inputs);
-  resolvedCommentConfig.paths = resolveOption(asPatterns, "COMMENT_CHECKER_PATHS", "paths", inputs) ?? [];
-  resolvedCommentConfig.timeoutMs = resolveOption((value) => asCount(value, 1), "COMMENT_CHECKER_TIMEOUT_MS", "timeout_ms", inputs) ?? DEFAULT_CLI_TIMEOUT_MS;
-  resolvedCommentConfig.keywordAcquit = resolveOption(asKeywordAcquit, "COMMENT_CHECKER_KEYWORD_ACQUIT", "keyword_acquit", inputs) ?? "proven-only";
+  resolveGuardBase(resolvedCommentConfig, "COMMENT_GUARD", inputs, "COMMENT_CHECKER", "low");
+  resolvedCommentConfig.paths = resolveOption(asPatterns, "COMMENT_GUARD_PATHS", "paths", inputs, ["COMMENT_CHECKER_PATHS"]) ?? [];
+  resolvedCommentConfig.timeoutMs ??= DEFAULT_CLI_TIMEOUT_MS;
 }
 var resolvedTestGuard = {
   enabled: true,
@@ -4575,19 +4790,20 @@ var resolvedTestGuard = {
   maxWarningsPerFile: 0,
   triggerTools: new Set(DEFAULT_TRIGGER_TOOLS),
   engine: "binary",
-  stripPolicy: "balanced"
+  autoFix: "off",
+  stripPolicy: "balanced",
+  minConfidence: "medium"
 };
 var resolvedMutation = { enabled: false };
 var resolvedParser = { enabled: false };
 function resolveTestGuardConfiguration(config) {
-  const options = optionContainer(pluginOptions, "test_guard");
-  const fromConfig = optionContainer(config, "test_guard");
+  const options = asRecord(asRecord(pluginOptions)?.test_guard);
+  const fromConfig = asRecord(asRecord(config)?.test_guard);
   const inputs = { options, config: fromConfig };
-  resolveGuardBase(resolvedTestGuard, "TEST_GUARD", inputs);
+  resolveGuardBase(resolvedTestGuard, "TEST_GUARD", inputs, undefined, "medium");
   resolvedTestGuard.testPatterns = resolveOption(asPatterns, "TEST_GUARD_TEST_PATTERNS", "test_patterns", inputs) ?? [...DEFAULT_TEST_PATTERNS];
-  resolvedTestGuard.testCommand = resolveOption(asString, "TEST_GUARD_TEST_COMMAND", "test_command", inputs) ?? detectTestCommand(projectDirectory);
+  resolvedTestGuard.testCommand = resolveOption(asString, "TEST_GUARD_TEST_COMMAND", "test_command", inputs);
   resolvedTestGuard.engine = resolveOption(asEngine, "TEST_GUARD_ENGINE", "engine", inputs) ?? "binary";
-  resolvedTestGuard.stripPolicy = resolveOption(asStripPolicy, "TEST_GUARD_STRIP_POLICY", "strip_policy", inputs) ?? "balanced";
   resolveCommandAdapter(resolvedMutation, "TEST_GUARD_MUTATION", subConfigInputs(options, fromConfig, "mutation"));
   resolveCommandAdapter(resolvedParser, "TEST_GUARD_PARSER", subConfigInputs(options, fromConfig, "parser"));
   resolvedTestGuard.checks = resolveRuleConfig(DEFAULT_TEST_CHECKS, {
@@ -4604,10 +4820,15 @@ async function createHooks(input, options) {
   }
   resolveConfiguration();
   resolveTestGuardConfiguration();
-  startBackgroundInit();
-  startTestCheckerBackgroundInit();
-  const commentGuard = createCommentGuard(() => resolvedCommentConfig);
-  const testGuard = createTestGuard(() => resolvedTestGuard);
+  resolvedCommentConfig.directory = projectDirectory;
+  resolvedTestGuard.directory = projectDirectory;
+  if (resolvedCommentConfig.enabled)
+    startBackgroundInit();
+  if (resolvedTestGuard.enabled && (resolvedTestGuard.engine ?? "binary") === "binary")
+    startTestCheckerBackgroundInit();
+  const memo = new CallMemo;
+  const commentGuard = createCommentGuard(() => resolvedCommentConfig, { memo });
+  const testGuard = createTestGuard(() => resolvedTestGuard, { memo });
   const auditTool = createGuardAuditTool({ directory: projectDirectory, getConfig: () => resolvedTestGuard });
   const cleanupTool = createGuardCleanupTool({ directory: projectDirectory, getConfig: () => resolvedTestGuard });
   const parser = createParserAdapter({
@@ -4731,9 +4952,9 @@ var CommentCheckerPlugin = Plugin.define({
     return () => controller.abort();
   }
 });
-var src_default = CommentCheckerPlugin;
+var index_default = CommentCheckerPlugin;
 export {
   CommentCheckerPlugin,
   createHooks,
-  src_default as default
+  index_default as default
 };

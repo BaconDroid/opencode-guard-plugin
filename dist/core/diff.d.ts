@@ -36,16 +36,4 @@ export declare function changeTextsFromTool(tool: string, args: Record<string, u
     newText: string;
 } | undefined;
 export declare function extractToolChange(tool: string, args: Record<string, unknown>, preimage: string | undefined): ExtractedChange | undefined;
-export declare function splitPatch(patch: string): {
-    oldText: string;
-    newText: string;
-};
-interface PatchEntry {
-    type?: string;
-    filePath?: string;
-    movePath?: string;
-    patch?: string;
-}
-export declare function toPatchEntries(metadata: unknown): PatchEntry[];
 export declare function extractPatchChanges(metadata: unknown): ExtractedChange[];
-export {};

@@ -21,6 +21,8 @@ export interface CleanupFileReport {
     note?: string;
     error?: string;
     policy?: string;
+    contentChanged?: boolean;
+    warning?: string;
 }
 export interface CleanupReport {
     directory: string;
@@ -32,6 +34,7 @@ export interface CleanupReport {
     generatedAt: string;
     stripPolicy: StripPolicy;
     reportedPolicy?: string;
+    propose?: boolean;
 }
 export type CleanupRun = {
     kind: "output";
@@ -42,7 +45,7 @@ export type CleanupRun = {
     reason: string;
 };
 export interface CleanupDeps {
-    run?: (input: HookInput, binaryPath: string, timeoutMs: number, policy: StripPolicy) => Promise<CleanupRun>;
+    run?: (input: HookInput, binaryPath: string, timeoutMs: number, policy: StripPolicy, propose: boolean) => Promise<CleanupRun>;
 }
 export interface CleanupOptions {
     directory: string;
@@ -51,6 +54,7 @@ export interface CleanupOptions {
     cliPath?: string;
     timeoutMs?: number;
     stripPolicy?: StripPolicy;
+    propose?: boolean;
 }
 export declare function parseCleanupSummary(stderr: string): CleanupStderrSummary;
 export declare function collectCleanup(options: CleanupOptions, deps?: CleanupDeps): Promise<CleanupReport>;
@@ -62,8 +66,14 @@ export declare function createGuardCleanupTool(options: {
     deps?: CleanupDeps;
 }): {
     description: string;
-    args: {};
-    execute(args: Record<string, never>, context: import("@opencode-ai/plugin").ToolContext): Promise<string>;
+    args: {
+        paths: import("zod").ZodOptional<import("zod").ZodArray<import("zod").ZodString>>;
+        propose: import("zod").ZodOptional<import("zod").ZodBoolean>;
+    };
+    execute(args: {
+        paths?: string[] | undefined;
+        propose?: boolean | undefined;
+    }, context: import("@opencode-ai/plugin").ToolContext): Promise<string>;
 };
 export declare const GUARD_CLEANUP_COMMAND: {
     template: string;

@@ -1,6 +1,6 @@
 {
   "source": "BaconDroid/test-checker",
-  "ref": "9c983972581f68160fa84d44580ad706b667df3b",
+  "ref": "16acd2af3bac53150e68a8460a3f70e532c03caa",
   "rules": [
     "skip-added",
     "focus-added",
@@ -23,7 +23,6 @@
     "tolerance-broadened",
     "conditional-assertion",
     "retry-added",
-    "agent-memo-test",
     "allow-added",
     "allow-invalid",
     "config-edited",

@@ -7,19 +7,20 @@ import {
   asBoolean,
   asCount,
   asEngine,
-  asKeywordAcquit,
+  asMinConfidence,
   asPatterns,
   asRecord,
   asString,
+  asAutoFix,
   asStripPolicy,
   asTools,
-  optionContainer,
   resolveOption,
   resolveRuleConfig,
   type CommandAdapterConfig,
   type GuardBaseConfig,
   type ResolveInputs,
 } from "./core/config"
+import { CallMemo } from "./core/call-memo"
 import { createTestGuard, type ResolvedTestGuard } from "./core/dispatch"
 import { AdvisoryQueue, appendAdvisories } from "./core/advisory-queue"
 import { AnalyzerRegistry } from "./core/analyzer"
@@ -30,7 +31,6 @@ import { createCommentGuard, type ResolvedCommentConfig } from "./rules/comments
 import { DEFAULT_TEST_PATTERNS } from "./rules/tests/patterns"
 import { buildRuleChecks } from "./rules/tests"
 import { LEGACY_RULE_ALIASES } from "./rules/tests/rule-ids"
-import { detectTestCommand } from "./core/test-command"
 import { createGuardAuditTool, GUARD_AUDIT_COMMAND } from "./audit"
 import { createGuardCleanupTool, GUARD_CLEANUP_COMMAND } from "./cleanup"
 import type { ToolExecuteInput, ToolExecuteOutput } from "./types"
@@ -95,7 +95,7 @@ function canonicalizeOptions(options: unknown): unknown {
   const source = options as Record<string, unknown>
   const normalized: Record<string, unknown> = { ...source }
   if ("tools" in normalized) normalized.tools = canonicalToolList(normalized.tools)
-  for (const key of ["comment_checker", "test_guard"]) {
+  for (const key of ["comment_guard", "comment_checker", "test_guard"]) {
     const nested = normalized[key]
     if (nested && typeof nested === "object" && !Array.isArray(nested)) {
       const record = nested as Record<string, unknown>
@@ -178,7 +178,9 @@ const resolvedCommentConfig: ResolvedCommentConfig = {
   triggerTools: new Set(DEFAULT_TRIGGER_TOOLS),
   paths: [],
   timeoutMs: DEFAULT_CLI_TIMEOUT_MS,
-  keywordAcquit: "proven-only",
+  autoFix: "off",
+  stripPolicy: "balanced",
+  minConfidence: "low",
 }
 
 function asOptionalBoolean(value: unknown): boolean | undefined {
@@ -210,37 +212,84 @@ function resolveCommandAdapter(target: CommandAdapterConfig, envPrefix: string, 
 
 // Fields shared by both guards, resolved with the env > options > config
 // precedence.
-function resolveGuardBase(target: GuardBaseConfig, envPrefix: string, inputs: ResolveInputs): void {
+function resolveGuardBase(
+  target: GuardBaseConfig,
+  envPrefix: string,
+  inputs: ResolveInputs,
+  legacyEnvPrefix: string | undefined,
+  defaultMinConfidence: "low" | "medium" | "high",
+): void {
+  const legacy = (suffix: string) => (legacyEnvPrefix ? [`${legacyEnvPrefix}_${suffix}`] : [])
   target.enabled =
     resolveOption(
       value => (value === undefined ? undefined : asBoolean(value, true)),
       `${envPrefix}_ENABLED`,
       "enabled",
       inputs,
+      legacy("ENABLED"),
     ) ?? true
-  target.customPrompt = resolveOption(asString, `${envPrefix}_CUSTOM_PROMPT`, "custom_prompt", inputs)
-  target.appendPrompt = resolveOption(asString, `${envPrefix}_APPEND_PROMPT`, "append_prompt", inputs)
+  target.customPrompt = resolveOption(asString, `${envPrefix}_CUSTOM_PROMPT`, "custom_prompt", inputs, legacy("CUSTOM_PROMPT"))
+  target.appendPrompt = resolveOption(asString, `${envPrefix}_APPEND_PROMPT`, "append_prompt", inputs, legacy("APPEND_PROMPT"))
   target.maxWarningsPerFile =
-    resolveOption(value => asCount(value, 1), `${envPrefix}_MAX_WARNINGS_PER_FILE`, "max_warnings_per_file", inputs) ?? 0
+    resolveOption(
+      value => asCount(value, 0),
+      `${envPrefix}_MAX_WARNINGS_PER_FILE`,
+      "max_warnings_per_file",
+      inputs,
+      legacy("MAX_WARNINGS_PER_FILE"),
+    ) ?? 0
   target.dedupWindowMs =
-    resolveOption(value => asCount(value, 0), `${envPrefix}_DEDUP_WINDOW_MS`, "dedup_window_ms", inputs) ??
-    DEFAULT_DEDUP_WINDOW_MS
-  target.triggerTools = new Set(resolveOption(asTools, `${envPrefix}_TOOLS`, "tools", inputs) ?? DEFAULT_TRIGGER_TOOLS)
+    resolveOption(
+      value => asCount(value, 0),
+      `${envPrefix}_DEDUP_WINDOW_MS`,
+      "dedup_window_ms",
+      inputs,
+      legacy("DEDUP_WINDOW_MS"),
+    ) ?? DEFAULT_DEDUP_WINDOW_MS
+  target.triggerTools = new Set(
+    resolveOption(
+      value => asTools(value)?.map(canonicalToolName),
+      `${envPrefix}_TOOLS`,
+      "tools",
+      inputs,
+      legacy("TOOLS"),
+    ) ?? DEFAULT_TRIGGER_TOOLS,
+  )
+  target.timeoutMs = resolveOption(
+    value => asCount(value, 1),
+    `${envPrefix}_TIMEOUT_MS`,
+    "timeout_ms",
+    inputs,
+    legacy("TIMEOUT_MS"),
+  )
+  target.autoFix = resolveOption(asAutoFix, `${envPrefix}_AUTO_FIX`, "auto_fix", inputs, legacy("AUTO_FIX")) ?? "off"
+  target.stripPolicy =
+    resolveOption(asStripPolicy, `${envPrefix}_STRIP_POLICY`, "strip_policy", inputs, legacy("STRIP_POLICY")) ?? "balanced"
+  target.minConfidence =
+    resolveOption(asMinConfidence, `${envPrefix}_MIN_CONFIDENCE`, "min_confidence", inputs, legacy("MIN_CONFIDENCE")) ??
+    defaultMinConfidence
+}
+
+function commentConfigContainer(value: unknown): Record<string, unknown> | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined
+  const object = value as Record<string, unknown>
+  for (const key of ["comment_guard", "comment_checker"]) {
+    const nested = object[key]
+    if (nested && typeof nested === "object" && !Array.isArray(nested)) return nested as Record<string, unknown>
+  }
+  return object
 }
 
 function resolveConfiguration(config?: unknown): void {
-  const options = optionContainer(pluginOptions, "comment_checker")
-  const fromConfig = optionContainer(config, "comment_checker")
+  const options = commentConfigContainer(pluginOptions)
+  const fromConfig = commentConfigContainer(config)
   const inputs = { options, config: fromConfig }
 
-  resolveGuardBase(resolvedCommentConfig, "COMMENT_CHECKER", inputs)
+  resolveGuardBase(resolvedCommentConfig, "COMMENT_GUARD", inputs, "COMMENT_CHECKER", "low")
 
-  resolvedCommentConfig.paths = resolveOption(asPatterns, "COMMENT_CHECKER_PATHS", "paths", inputs) ?? []
-  resolvedCommentConfig.timeoutMs =
-    resolveOption(value => asCount(value, 1), "COMMENT_CHECKER_TIMEOUT_MS", "timeout_ms", inputs) ?? DEFAULT_CLI_TIMEOUT_MS
-  resolvedCommentConfig.keywordAcquit =
-    resolveOption(asKeywordAcquit, "COMMENT_CHECKER_KEYWORD_ACQUIT", "keyword_acquit", inputs) ?? "proven-only"
-
+  resolvedCommentConfig.paths =
+    resolveOption(asPatterns, "COMMENT_GUARD_PATHS", "paths", inputs, ["COMMENT_CHECKER_PATHS"]) ?? []
+  resolvedCommentConfig.timeoutMs ??= DEFAULT_CLI_TIMEOUT_MS
 }
 
 const resolvedTestGuard: ResolvedTestGuard = {
@@ -251,7 +300,9 @@ const resolvedTestGuard: ResolvedTestGuard = {
   maxWarningsPerFile: 0,
   triggerTools: new Set(DEFAULT_TRIGGER_TOOLS),
   engine: "binary",
+  autoFix: "off",
   stripPolicy: "balanced",
+  minConfidence: "medium",
 }
 
 const resolvedMutation: MutationConfig = { enabled: false }
@@ -259,21 +310,18 @@ const resolvedMutation: MutationConfig = { enabled: false }
 const resolvedParser: ParserAdapterConfig = { enabled: false }
 
 function resolveTestGuardConfiguration(config?: unknown): void {
-  const options = optionContainer(pluginOptions, "test_guard")
-  const fromConfig = optionContainer(config, "test_guard")
+  const options = asRecord(asRecord(pluginOptions)?.test_guard)
+  const fromConfig = asRecord(asRecord(config)?.test_guard)
   const inputs = { options, config: fromConfig }
 
-  resolveGuardBase(resolvedTestGuard, "TEST_GUARD", inputs)
+  resolveGuardBase(resolvedTestGuard, "TEST_GUARD", inputs, undefined, "medium")
 
   resolvedTestGuard.testPatterns =
     resolveOption(asPatterns, "TEST_GUARD_TEST_PATTERNS", "test_patterns", inputs) ?? [...DEFAULT_TEST_PATTERNS]
 
-  resolvedTestGuard.testCommand =
-    resolveOption(asString, "TEST_GUARD_TEST_COMMAND", "test_command", inputs) ?? detectTestCommand(projectDirectory)
+  resolvedTestGuard.testCommand = resolveOption(asString, "TEST_GUARD_TEST_COMMAND", "test_command", inputs)
 
   resolvedTestGuard.engine = resolveOption(asEngine, "TEST_GUARD_ENGINE", "engine", inputs) ?? "binary"
-  resolvedTestGuard.stripPolicy =
-    resolveOption(asStripPolicy, "TEST_GUARD_STRIP_POLICY", "strip_policy", inputs) ?? "balanced"
 
   resolveCommandAdapter(resolvedMutation, "TEST_GUARD_MUTATION", subConfigInputs(options, fromConfig, "mutation"))
   resolveCommandAdapter(resolvedParser, "TEST_GUARD_PARSER", subConfigInputs(options, fromConfig, "parser"))
@@ -293,11 +341,14 @@ export async function createHooks(input: PluginHooksInput, options?: unknown): P
   }
   resolveConfiguration()
   resolveTestGuardConfiguration()
-  startBackgroundInit()
-  startTestCheckerBackgroundInit()
+  resolvedCommentConfig.directory = projectDirectory
+  resolvedTestGuard.directory = projectDirectory
+  if (resolvedCommentConfig.enabled) startBackgroundInit()
+  if (resolvedTestGuard.enabled && (resolvedTestGuard.engine ?? "binary") === "binary") startTestCheckerBackgroundInit()
 
-  const commentGuard = createCommentGuard(() => resolvedCommentConfig)
-  const testGuard = createTestGuard(() => resolvedTestGuard)
+  const memo = new CallMemo()
+  const commentGuard = createCommentGuard(() => resolvedCommentConfig, { memo })
+  const testGuard = createTestGuard(() => resolvedTestGuard, { memo })
   const auditTool = createGuardAuditTool({ directory: projectDirectory, getConfig: () => resolvedTestGuard })
   const cleanupTool = createGuardCleanupTool({ directory: projectDirectory, getConfig: () => resolvedTestGuard })
   const parser = createParserAdapter({

@@ -22,13 +22,8 @@ export function asEngine(value: unknown): TestEngine | undefined {
   return undefined
 }
 
-// How the comment-checker may acquit a comment on a prose keyword. `proven-only`
-// (default) lets the CLI decide; `never` turns prose-keyword acquittal off and
-// leaves only its structural classes.
-export type KeywordAcquit = "proven-only" | "never"
-
-// Removal tier the cleanup pass takes on its own; mirrors
-// `test-checker --strip-policy`, whose default is `balanced`.
+// Removal tier the checker takes on its own; mirrors `--strip-policy`, whose
+// default is `balanced`.
 export type StripPolicy = "conservative" | "balanced" | "aggressive"
 
 export function asStripPolicy(value: unknown): StripPolicy | undefined {
@@ -38,10 +33,21 @@ export function asStripPolicy(value: unknown): StripPolicy | undefined {
   return undefined
 }
 
-export function asKeywordAcquit(value: unknown): KeywordAcquit | undefined {
+export type MinConfidence = "low" | "medium" | "high"
+
+export function asMinConfidence(value: unknown): MinConfidence | undefined {
   if (typeof value !== "string") return undefined
   const normalized = value.trim().toLowerCase()
-  if (normalized === "proven-only" || normalized === "never") return normalized
+  if (normalized === "low" || normalized === "medium" || normalized === "high") return normalized
+  return undefined
+}
+
+export type AutoFix = "off" | "propose" | "apply"
+
+export function asAutoFix(value: unknown): AutoFix | undefined {
+  if (typeof value !== "string") return undefined
+  const normalized = value.trim().toLowerCase()
+  if (normalized === "off" || normalized === "propose" || normalized === "apply") return normalized
   return undefined
 }
 
@@ -54,6 +60,10 @@ export interface GuardBaseConfig {
   maxWarningsPerFile: number
   dedupWindowMs?: number
   triggerTools?: Set<string>
+  timeoutMs?: number
+  autoFix?: AutoFix
+  stripPolicy?: StripPolicy
+  minConfidence?: MinConfidence
 }
 
 // Options for an opt-in external command adapter (mutation testing, external
@@ -62,16 +72,6 @@ export interface CommandAdapterConfig {
   enabled: boolean
   command?: string
   timeoutMs?: number
-}
-
-export function optionContainer(value: unknown, key: string): Record<string, unknown> | undefined {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined
-  const object = value as Record<string, unknown>
-  const nested = object[key]
-  if (nested && typeof nested === "object" && !Array.isArray(nested)) {
-    return nested as Record<string, unknown>
-  }
-  return object
 }
 
 export function asString(value: unknown): string | undefined {
@@ -126,18 +126,20 @@ export interface ResolveInputs {
   config?: Record<string, unknown>
 }
 
-// Resolves one option with the env > options > config precedence.
+// Resolves one option with the env > options > config precedence. `legacyEnvKeys`
+// are consulted after the canonical env key and before the tuple options.
 export function resolveOption<T>(
   coerce: (value: unknown) => T | undefined,
   envKey: string,
   key: string,
   inputs: ResolveInputs,
+  legacyEnvKeys: readonly string[] = [],
 ): T | undefined {
-  return (
-    coerce(process.env[envKey]) ??
-    coerce(inputs.options?.[key]) ??
-    coerce(inputs.config?.[key])
-  )
+  for (const candidate of [envKey, ...legacyEnvKeys]) {
+    const resolved = coerce(process.env[candidate])
+    if (resolved !== undefined) return resolved
+  }
+  return coerce(inputs.options?.[key]) ?? coerce(inputs.config?.[key])
 }
 
 export interface RuleConfigSources {

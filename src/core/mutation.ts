@@ -3,13 +3,13 @@
 // Opt-in, fail-open, never destructive.
 
 import { asRecord, type CommandAdapterConfig } from "./config"
-import { createDebugLog } from "./debug"
+import { createDebugLog, testDebugEnabled } from "./debug"
 import { createIdleAdvisory, idleMessages, type IdleAdvisoryController } from "./idle-advisory"
 import { runShellCommand } from "./runner"
 
 const debugLog = createDebugLog(
   "guard:mutation",
-  process.env.TEST_GUARD_DEBUG === "1" || process.env.COMMENT_CHECKER_DEBUG === "1",
+  testDebugEnabled(),
 )
 
 export type MutationConfig = CommandAdapterConfig

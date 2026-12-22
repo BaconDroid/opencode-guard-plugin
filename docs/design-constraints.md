@@ -7,8 +7,15 @@ product, not just the implementation.
 
 - Severity is `off` or `warn`. There is no blocking severity, and
   `guard validate-config` rejects `"block"`.
-- The guards never block a tool call and never rewrite the file. They report;
-  the agent decides what to do next.
+- The guards never block a tool call. By default they only report and never
+  rewrite the file; the agent decides what to do next.
+- Deletion is opt-in (`auto_fix`, default off) and delegated: the guard runs the
+  checker binary's `--strip` pass and never writes a file itself. Only items the
+  repo's own checker config approves (`remove` entries in `.comment-checker.json`
+  / `.test-checker.json`) may be deleted; the plugin tuple selects the mode and
+  the policy tier, never the approvals. `auto_fix: "propose"` passes
+  `--propose` and writes nothing; both guards render the checker's cleanup
+  summary (the test guard surfaces test-checker's `cleanup pass` block).
 - Fail-open everywhere: an internal guard error is swallowed and logged, so a
   guard defect cannot prevent the agent's action. This is a quality guard, not a
   security guard.
@@ -45,10 +52,24 @@ product, not just the implementation.
 - Precedence is environment > plugin tuple option; a config object is the lowest
   layer when a host supplies one. The exported entrypoint supplies none, so the
   observable precedence is environment > tuple. Env vars mirror tuple options
-  under `COMMENT_CHECKER_` and `TEST_GUARD_`.
-- Options live in the plugin tuple because OpenCode drops unknown top-level
-  keys. The plugin never writes another plugin's config; a future config-hook
-  contribution merges keys instead of overwriting the host's.
+  per guard, prefixed `COMMENT_GUARD_` and `TEST_GUARD_` (`COMMENT_CHECKER_` is
+  the legacy alias of the first and stays accepted).
+- Options live in the plugin entry (V2 `plugins` entry's `options` object, or
+  the V1 tuple) because OpenCode drops unknown top-level keys. The plugin never
+  writes another plugin's config; a future config-hook contribution merges keys
+  instead of overwriting the host's.
+- Both guards are configured the same way: one option name and one default per
+  shared concept (`enabled`, `tools`, `timeout_ms`, `auto_fix`, `strip_policy`,
+  `min_confidence`, `max_warnings_per_file`, `dedup_window_ms`, `custom_prompt`,
+  `append_prompt`),
+  resolved by one table instead of one hand-written resolver per guard. Where a
+  concept only exists on one guard (the test guard's `engine`, `checks`,
+  `mutation`, `parser`, `test_command`), it stays under that guard's own key and
+  is documented as an exception. Flat top-level options configure the comment
+  guard only; the test guard reads its nested `test_guard` object.
+- `auto_fix` is `off` by default on both guards and takes
+  `off` | `propose` | `apply`; `strip_policy` selects the checker tier and has no
+  effect while `auto_fix` is `off`.
 - Each guard owns its `enabled`, trigger tools and bypass markers; the test guard
   also owns per-rule severity. Neither reads another plugin's `disabled_hooks` or
   shares its per-session state.
@@ -85,9 +106,12 @@ product, not just the implementation.
   tampercheck (Apache-2.0), pr-test-guard (MIT), veredicto up to v0.3.3.
 - The plugin never runs a destructive command. The mutation adapter runs only
   the configured command; test-command detection reports, it does not execute.
+  The one deletion path is the checker binary's `--strip` pass (`cleanup` or
+  opt-in `auto_fix`), which removes only what the repo config's `remove` entries
+  approve; it is off in the live hook by default.
 - Audit is read-only and bounded: git-tracked files where available, excluded
   dependency and vendor directories, a 500-file cap, secret-file patterns
-  skipped, and no file content in logs. Debug logging truncates the tool payload
-  to 200 characters.
+  skipped, and no file content in logs. Debug logging never prints tool payloads:
+  it records the tool name, file path and payload length only.
 - Each rule ships three tests: a positive, a negative that stays silent, and an
   anti-false-positive case.

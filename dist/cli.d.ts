@@ -1,4 +1,4 @@
-import type { KeywordAcquit } from "./core/config";
+import type { MinConfidence, StripPolicy } from "./core/config";
 import type { CheckResult, HookInput, TestCheckerFinding, TestCheckerResult } from "./types";
 export declare function commentHookInput(options: {
     sessionID: string;
@@ -9,21 +9,30 @@ export declare function commentHookInput(options: {
 export declare function getCommentCheckerPath(): Promise<string | null>;
 export declare function getCommentCheckerPathSync(): string | null;
 export declare function startBackgroundInit(): void;
-export interface RunOptions {
-    cliPath?: string;
-    prompt?: string;
-    timeoutMs?: number;
-    keywordAcquit?: KeywordAcquit;
-    expectedVersion?: string;
-}
-export declare function runCommentChecker(input: HookInput, options?: RunOptions): Promise<CheckResult>;
 export declare function getTestCheckerPath(): Promise<string | null>;
 export declare function getTestCheckerPathSync(): string | null;
 export declare function startTestCheckerBackgroundInit(): void;
-export interface RunTestOptions {
+interface RemovalOptions {
+    strip?: boolean;
+    propose?: boolean;
+    stripPolicy?: StripPolicy;
+}
+export interface RunOptions extends RemovalOptions {
+    cliPath?: string;
+    prompt?: string;
+    timeoutMs?: number;
+    minConfidence?: MinConfidence;
+    expectedVersion?: string;
+}
+export declare function runCommentChecker(input: HookInput, options?: RunOptions): Promise<CheckResult>;
+export declare function parseWithheldNotice(stderr: string): string | undefined;
+export declare function parseCleanupSummary(stderr: string): string | undefined;
+export interface RunTestOptions extends RemovalOptions {
     cliPath?: string;
     timeoutMs?: number;
     expectedVersion?: string;
+    minConfidence?: MinConfidence;
 }
 export declare function parseTestCheckerFindings(stderr: string, fallbackFile?: string): TestCheckerFinding[] | null;
 export declare function runTestChecker(input: HookInput, options?: RunTestOptions): Promise<TestCheckerResult>;
+export {};

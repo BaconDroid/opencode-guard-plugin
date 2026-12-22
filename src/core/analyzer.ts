@@ -5,10 +5,13 @@
 // Fail-open: an analyzer error is swallowed and never propagates.
 
 import type { Bypass } from "./bypass"
+import { createDebugLog, guardDebugEnabled } from "./debug"
 import type { ExtractedChange } from "./diff"
 import type { Finding } from "./feedback"
 import type { RunTestOptions } from "../cli"
 import type { HookInput, TestCheckerResult } from "../types"
+
+const debugLog = createDebugLog("analyzer", guardDebugEnabled())
 
 export type AnalyzerTrigger = "after" | "idle" | "on-demand"
 
@@ -17,6 +20,8 @@ export interface AnalyzerContext {
   sessionID: string
   change?: ExtractedChange
   args?: Record<string, unknown>
+  // False when the call carries a plugin-only bypass marker the binary cannot see.
+  strip?: boolean
 }
 
 export interface AnalyzerResult {
@@ -35,6 +40,10 @@ export interface AnalyzerResult {
   fallbackUsed?: boolean
   // Message queued for the next tool call (idle analyzers).
   note?: string
+  // Checker cleanup-pass summary (test-checker --strip), appended to the output.
+  summary?: string
+  // Exit-0 checker notice (for example a Withheld warning), shown once per session.
+  notice?: string
 }
 
 export interface Analyzer {
@@ -85,8 +94,8 @@ export class AnalyzerRegistry {
       try {
         if (!analyzer.isEnabled()) continue
         results.push(await analyzer.analyze(ctx))
-      } catch {
-        // Fail-open on purpose: one analyzer never breaks the others.
+      } catch (err) {
+        debugLog(`analyzer ${analyzer.id} failed (fail-open):`, err)
       }
     }
     return results

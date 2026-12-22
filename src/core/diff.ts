@@ -442,7 +442,7 @@ export function extractToolChange(
 }
 
 // apply_patch reports one unified diff per file.
-export function splitPatch(patch: string): { oldText: string; newText: string } {
+function splitPatch(patch: string): { oldText: string; newText: string } {
   const removed: string[] = []
   const added: string[] = []
 
@@ -462,7 +462,7 @@ interface PatchEntry {
   patch?: string
 }
 
-export function toPatchEntries(metadata: unknown): PatchEntry[] {
+function toPatchEntries(metadata: unknown): PatchEntry[] {
   const files = (metadata as { files?: unknown } | undefined)?.files
   if (!Array.isArray(files)) return []
   const entries: PatchEntry[] = []
