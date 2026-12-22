@@ -10,7 +10,7 @@ import { applyBypass, bypassMatchers, type Bypass } from "../../core/bypass"
 import { callMemoKey, type CallMemo } from "../../core/call-memo"
 import type { GuardBaseConfig, MinConfidence } from "../../core/config"
 import { createDebugLog } from "../../core/debug"
-import { detectLanguage, diffLines, firstString, isCommentLine, readFileIfExists, readString, type ExtractedChange } from "../../core/diff"
+import { detectLanguage, diffLines, firstString, isCommentLine, readFileIfExists, readString, stripComments, type ExtractedChange, type Language } from "../../core/diff"
 import { appendGuardMessage, didNotRunMessage } from "../../core/feedback"
 import { matchPathFilter } from "../../core/glob"
 import { extractAfterChanges, fileHasBypass, fileHasDisableMarker, outputFailed, REMOVAL_BLOCKING_MARKERS, resolveGuardConfig, SessionOnce } from "../../core/guard-lifecycle"
@@ -66,6 +66,18 @@ export interface ResolvedCommentConfig extends GuardBaseConfig {
 }
 
 const COMMENT_RULE = "comment"
+
+// Cheap prefilter: a change whose added lines carry no comment token has
+// nothing the comment-checker binary could flag, so the spawn is skipped.
+function lineMayHaveComment(line: string, language: Language): boolean {
+  if (isCommentLine(line, language)) return true
+  if (line.includes("/*") || line.includes("*/")) return true
+  return stripComments(line, language) !== line
+}
+
+function hasAddedComment(change: ExtractedChange): boolean {
+  return change.addedLines.some(line => lineMayHaveComment(line, change.language))
+}
 
 export const DEFAULT_COMMENT_CONFIG: ResolvedCommentConfig = {
   enabled: false,
@@ -159,13 +171,6 @@ export function createCommentGuard(
     appendGuardMessage(output, didNotRunMessage("comment-checker", reason))
   }
 
-  // Only new comment-like lines are worth checking on `write` when the previous
-  // content is known: this avoids re-reporting pre-existing comments.
-  function hasNewCommentLines(preimage: string, content: string, filePath: string): boolean {
-    const language = detectLanguage(filePath)
-    const { added } = diffLines(preimage, content)
-    return added.some(line => isCommentLine(line, language))
-  }
 
   async function reportComments(
     sessionID: string,
@@ -268,6 +273,7 @@ export function createCommentGuard(
           for (const change of changes) {
             if (change.isDelete || change.newText.length === 0) continue
             if (!isCheckedPath(change.filePath, resolved.paths)) continue
+            if (!hasAddedComment(change)) continue
             await reportComments(input.sessionID, APPLY_PATCH_TOOL_NAME, {
               file_path: change.filePath,
               old_string: change.oldText,
@@ -294,12 +300,8 @@ export function createCommentGuard(
       if (!change) return
 
       const filePath = firstString(pendingCall.args, "filePath", "file_path", "path") ?? ""
-      if (
-        toolLower === "write" &&
-        pendingCall.preimage !== undefined &&
-        !hasNewCommentLines(change.oldText, change.newText, filePath)
-      ) {
-        debugLog("no new comment lines in write; skipping")
+      if (!hasAddedComment(change)) {
+        debugLog("no new comment lines in the change; skipping")
         return
       }
 

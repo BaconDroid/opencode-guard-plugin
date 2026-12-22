@@ -1414,6 +1414,13 @@ class GuardBudget {
     }
     return true;
   }
+  fileCapReached(sessionID, filePath, now = Date.now()) {
+    if (this.maxWarningsPerFile <= 0)
+      return false;
+    this.cleanup(now);
+    const counter = this.perFile.get(this.fileKey(sessionID, filePath));
+    return counter !== undefined && counter.count >= this.maxWarningsPerFile;
+  }
   record(sessionID, ruleID, filePath, now = Date.now()) {
     this.seen.set(this.key(sessionID, ruleID, filePath), now);
     if (this.maxWarningsPerFile <= 0)
@@ -3069,6 +3076,8 @@ function createTestGuard(getResolved, deps = {}) {
         let didNotRun;
         let fallbackUsed = false;
         for (const change of changes) {
+          if (budget.fileCapReached(input.sessionID, change.filePath))
+            continue;
           const results = await registry.run("after", {
             tool: input.tool,
             sessionID: input.sessionID,
@@ -3584,6 +3593,16 @@ function commentBypassFooter(filePath, notes) {
   return renderBypassFooter("Comment guard bypass recorded", notes.map((note) => formatBypassNote(filePath, note)));
 }
 var COMMENT_RULE = "comment";
+function lineMayHaveComment(line, language) {
+  if (isCommentLine(line, language))
+    return true;
+  if (line.includes("/*") || line.includes("*/"))
+    return true;
+  return stripComments(line, language) !== line;
+}
+function hasAddedComment(change) {
+  return change.addedLines.some((line) => lineMayHaveComment(line, change.language));
+}
 var DEFAULT_COMMENT_CONFIG = {
   enabled: false,
   maxWarningsPerFile: 0,
@@ -3643,11 +3662,6 @@ function createCommentGuard(getConfig, deps = {}) {
     if (!didNotRunWarned.claim(sessionID))
       return;
     appendGuardMessage(output, didNotRunMessage("comment-checker", reason));
-  }
-  function hasNewCommentLines(preimage, content, filePath) {
-    const language = detectLanguage(filePath);
-    const { added } = diffLines(preimage, content);
-    return added.some((line) => isCommentLine(line, language));
   }
   async function reportComments(sessionID, toolName, toolInput, output, change) {
     try {
@@ -3738,6 +3752,8 @@ function createCommentGuard(getConfig, deps = {}) {
               continue;
             if (!isCheckedPath(change.filePath, resolved.paths))
               continue;
+            if (!hasAddedComment(change))
+              continue;
             await reportComments(input.sessionID, APPLY_PATCH_TOOL_NAME, {
               file_path: change.filePath,
               old_string: change.oldText,
@@ -3761,8 +3777,8 @@ function createCommentGuard(getConfig, deps = {}) {
       if (!change)
         return;
       const filePath = firstString(pendingCall.args, "filePath", "file_path", "path") ?? "";
-      if (toolLower === "write" && pendingCall.preimage !== undefined && !hasNewCommentLines(change.oldText, change.newText, filePath)) {
-        debugLog7("no new comment lines in write; skipping");
+      if (!hasAddedComment(change)) {
+        debugLog7("no new comment lines in the change; skipping");
         return;
       }
       await reportComments(input.sessionID, toolLower.charAt(0).toUpperCase() + toolLower.slice(1), {

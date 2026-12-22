@@ -272,10 +272,37 @@ test("keeps the output untouched when the CLI reports no comments", async () => 
   const hooks = await newSession()
   const output = writeOutput("Wrote file successfully.")
 
-  await hooks["tool.execute.before"](TOOL_AFTER_INPUT, writeArgs("const a = 1\n"))
+  await hooks["tool.execute.before"](TOOL_AFTER_INPUT, writeArgs("// explain\nconst a = 1\n"))
   await hooks["tool.execute.after"](TOOL_AFTER_INPUT, output)
 
   expect(output.output).toBe("Wrote file successfully.")
+  expect(await cliInvocations()).toHaveLength(1)
+})
+
+test("skips the comment-checker spawn when an edit adds no comment line", async () => {
+  const hooks = await newSession()
+  const output = writeOutput("Edited file successfully.")
+
+  await hooks["tool.execute.before"](
+    { tool: "edit", sessionID: "no-comment-edit", callID: "no-comment-edit" },
+    editArgs("/tmp/file.ts", "const a = 1\n", "const a = 2\n"),
+  )
+  await hooks["tool.execute.after"]({ tool: "edit", sessionID: "no-comment-edit", callID: "no-comment-edit" }, output)
+
+  expect(output.output).toBe("Edited file successfully.")
+  expect(await cliInvocations()).toHaveLength(0)
+})
+
+test("still spawns the comment checker for an edit that adds a trailing comment", async () => {
+  const hooks = await newSession()
+  const output = writeOutput("Edited file successfully.")
+
+  await hooks["tool.execute.before"](
+    { tool: "edit", sessionID: "trailing-edit", callID: "trailing-edit" },
+    editArgs("/tmp/file.ts", "const a = 1\n", "const a = 2 // explain\n"),
+  )
+  await hooks["tool.execute.after"]({ tool: "edit", sessionID: "trailing-edit", callID: "trailing-edit" }, output)
+
   expect(await cliInvocations()).toHaveLength(1)
 })
 

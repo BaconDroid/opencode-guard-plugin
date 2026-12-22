@@ -36,8 +36,6 @@ The Rust guard binaries own their own roadmaps (`comment-checker/docs/roadmap.md
 
 | # | Item | Status |
 |:-:|:-----|:------|
-| D3 | Skip the comment checker spawn when the added lines of an `edit` or `apply_patch` contain no comment token (the `write` path already has this prefilter). | next |
-| D4 | Check the test guard's spendable budget before spawning the binary, as the comment guard already does. | next |
 | D5 | Run the two guards' after-hooks concurrently and assemble their appended output in a fixed order. | later |
 
 ## Block E - Auto-fix (opt-in)
