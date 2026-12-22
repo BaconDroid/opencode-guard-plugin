@@ -12,14 +12,11 @@
 //
 // `--check` compares the predicate body; the recorded `ref` is provenance
 // only, so a sibling commit that leaves the tables intact is not drift.
-import { execFileSync } from "node:child_process"
-import { readFileSync, writeFileSync } from "node:fs"
-import { dirname, join, resolve } from "node:path"
-import { fileURLToPath } from "node:url"
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
+import { gitHead, repoRoot, runContract, tcRepo } from "./contract-lib.mjs"
 
-const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..")
-const tcRepo = resolve(process.env.TC_REPO ?? join(repoRoot, "..", "test-checker"))
-const contractPath = join(tcRepo, "eval", "path-predicates.json")
+const contractPath = join(tcRepo(), "eval", "path-predicates.json")
 const outputPath = join(repoRoot, "src", "rules", "tests", "path-predicates.json")
 
 const ARRAY_FIELDS = [
@@ -65,7 +62,7 @@ export function parsePathPredicateContract(text) {
 }
 
 const contract = parsePathPredicateContract(readFileSync(contractPath, "utf8"))
-const ref = execFileSync("git", ["-C", tcRepo, "rev-parse", "HEAD"], { encoding: "utf8" }).trim()
+const ref = gitHead(tcRepo())
 const generated = `${JSON.stringify({ source: "BaconDroid/test-checker", ref, ...contract }, null, 2)}\n`
 
 function contractBody(value) {
@@ -81,22 +78,24 @@ function canonical(value) {
   return value
 }
 
-if (process.argv.includes("--check")) {
-  const current = JSON.parse(readFileSync(outputPath, "utf8"))
-  const sameContent =
-    JSON.stringify(canonical(contractBody(current))) === JSON.stringify(canonical(contractBody(contract)))
-  if (!sameContent) {
-    console.error(
-      `path-predicate contract is stale: ${outputPath} does not match ${contractPath} (${ref}). ` +
-        "Run `npm run rules:path-predicates` and commit the result.",
+runContract({
+  check: process.argv.includes("--check"),
+  outputPath,
+  generated,
+  compare(current) {
+    return (
+      JSON.stringify(canonical(contractBody(current))) === JSON.stringify(canonical(contractBody(contract)))
     )
-    process.exit(1)
-  }
-  if (current.ref !== ref) {
-    console.log(`note: recorded ref ${current.ref}, sibling at ${ref}; content matches`)
-  }
-  console.log(`path-predicate contract is up to date (${ref})`)
-} else {
-  writeFileSync(outputPath, generated)
-  console.log(`wrote path predicates from ${contractPath} (${ref}) to ${outputPath}`)
-}
+  },
+  messages: {
+    stale:
+      `path-predicate contract is stale: ${outputPath} does not match ${contractPath} (${ref}). ` +
+      "Run `npm run rules:path-predicates` and commit the result.",
+    note: current =>
+      current.ref !== ref
+        ? `note: recorded ref ${current.ref}, sibling at ${ref}; content matches`
+        : undefined,
+    upToDate: `path-predicate contract is up to date (${ref})`,
+    wrote: `wrote path predicates from ${contractPath} (${ref}) to ${outputPath}`,
+  },
+})
