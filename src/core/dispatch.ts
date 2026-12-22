@@ -6,10 +6,10 @@ import { AnalyzerRegistry, type TestCheckerRunner } from "./analyzer"
 import { GuardBudget } from "./budget"
 import { bypassMatchers, type Bypass } from "./bypass"
 import { callMemoKey, type CallMemo } from "./call-memo"
-import type { GuardBaseConfig, Severity, TestEngine } from "./config"
+import type { GuardBaseConfig, Severity } from "./config"
 import { createDebugLog, testDebugEnabled } from "./debug"
 import { firstString, readFileIfExists } from "./diff"
-import { appendFeedback, didNotRunMessage, fallbackMessage, type Finding } from "./feedback"
+import { appendFeedback, didNotRunMessage, type Finding } from "./feedback"
 import { allowFailureNotice, contentHasBypass, contentHasDisableMarker, extractAfterChanges, outputFailed, REMOVAL_BLOCKING_MARKERS, resolveGuardConfig, SessionOnce, textHasBypass } from "./guard-lifecycle"
 import { PendingCallStore, type PendingToolCall } from "./pending"
 import { formatBypassNote, renderAnalyzerResults, renderBypassFooter } from "./result-pipeline"
@@ -27,9 +27,6 @@ export interface ResolvedTestGuard extends GuardBaseConfig {
   testPatterns: string[]
   testCommand?: string | null
   checks: Record<string, Severity>
-  // Detection engine: the downloaded `test-checker` binary (default) with the
-  // in-process regex rules as the fail-open fallback.
-  engine?: TestEngine
   directory?: string
 }
 
@@ -38,7 +35,6 @@ const DEFAULT_TEST_GUARD: ResolvedTestGuard = {
   testPatterns: [],
   checks: {},
   maxWarningsPerFile: 0,
-  engine: "binary",
   stripPolicy: "balanced",
   autoFix: "off",
   minConfidence: "medium",
@@ -134,7 +130,6 @@ export function createTestGuard(
         const summaries: string[] = []
         let didNotRun: string | undefined
         let notice: string | undefined
-        let fallbackUsed = false
         const memoKey = callMemoKey(input.sessionID, input.callID, toolLower)
         for (const change of changes) {
           const diskText =
@@ -158,7 +153,6 @@ export function createTestGuard(
             if (result.findings && !diskDisabled) changeFindings.push(...result.findings)
             if (result.bypasses) changeBypasses.push(...result.bypasses)
             if (result.didNotRun !== undefined) didNotRun ??= result.didNotRun
-            if (result.fallbackUsed) fallbackUsed = true
             if (result.summary) summaries.push(result.summary)
             if (result.notice) notice ??= result.notice
           }
@@ -190,11 +184,7 @@ export function createTestGuard(
         }
 
         if (didNotRun !== undefined && allowFailureNotice(resolved.failureNotice, didNotRunWarned, input.sessionID)) {
-          parts.push(
-            fallbackUsed
-              ? fallbackMessage("test-checker", didNotRun)
-              : didNotRunMessage("test-checker", didNotRun),
-          )
+          parts.push(didNotRunMessage("test-checker", didNotRun))
         }
 
         let message = renderAnalyzerResults([{ findings }], {

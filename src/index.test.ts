@@ -36,7 +36,7 @@ esac
 `)
 chmodSync(binaryPath, 0o755)
 
-// Stub `test-checker` binary for the default (binary) test-guard engine. Planted
+// Stub `test-checker` binary for the test guard. Planted
 // in the separate test-checker cache and driven by a mode file, so the exit-0 /
 // exit-2 paths are deterministic without touching the network. On findings it
 // mirrors the real contract: a human message plus a `<findings>` XML block on
@@ -211,7 +211,6 @@ const ENV_KEYS = [
   "COMMENT_CHECKER_TIMEOUT_MS",
   "COMMENT_CHECKER_AUTO_FIX",
   "COMMENT_GUARD_AUTO_FIX",
-  "TEST_GUARD_ENGINE",
 ] as const
 
 beforeEach(() => {
@@ -1041,7 +1040,7 @@ test("test guard after hook never throws on malformed metadata", async () => {
   expect(output.output).toBe("ok")
 })
 
-// --- test-checker binary engine (default) ---
+// --- test-checker binary ---
 
 const FOCUSED_TEST_CONTENT = "it.only('a', () => {\n  expect(1).toBe(1)\n})\n"
 
@@ -1069,33 +1068,6 @@ test("test-checker binary: exit 0 emits nothing", async () => {
   await hooks["tool.execute.after"]({ tool: "write", sessionID: "stub-clean", callID: "stub-clean" }, output)
 
   expect(output.output).toBe("Wrote file successfully.")
-})
-
-test("test-checker binary: engine regex bypasses the binary", async () => {
-  const hooks = await newSession({ comment_checker: { tools: ["none"] }, test_guard: { engine: "regex" } })
-  const output = writeOutput("Wrote file successfully.")
-
-  await hooks["tool.execute.before"]({ tool: "write", sessionID: "stub-regex", callID: "stub-regex" }, {
-    args: { filePath: "/work/a.test.ts", content: FOCUSED_TEST_CONTENT },
-  })
-  await hooks["tool.execute.after"]({ tool: "write", sessionID: "stub-regex", callID: "stub-regex" }, output)
-
-  expect(output.output).toContain("skip-focus-added")
-  expect(output.output).not.toContain("Focused test added.")
-})
-
-test("test-checker binary: TEST_GUARD_ENGINE=regex bypasses the binary", async () => {
-  process.env.TEST_GUARD_ENGINE = "regex"
-  const hooks = await newSession({ comment_checker: { tools: ["none"] }, test_guard: {} })
-  const output = writeOutput("Wrote file successfully.")
-
-  await hooks["tool.execute.before"]({ tool: "write", sessionID: "stub-env", callID: "stub-env" }, {
-    args: { filePath: "/work/a.test.ts", content: FOCUSED_TEST_CONTENT },
-  })
-  await hooks["tool.execute.after"]({ tool: "write", sessionID: "stub-env", callID: "stub-env" }, output)
-
-  expect(output.output).toContain("skip-focus-added")
-  expect(output.output).not.toContain("Focused test added.")
 })
 
 test("test-checker binary: the bypass footer still appears on the binary path", async () => {

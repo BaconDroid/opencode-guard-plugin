@@ -6,6 +6,7 @@ export interface BinaryRuleIdTable {
 }
 export declare const BINARY_RULE_ID_TABLE: BinaryRuleIdTable;
 export declare const BINARY_RULE_IDS: readonly string[];
+export declare function buildRuleChecks(): Record<string, Severity>;
 export declare const LEGACY_RULE_ALIASES: Readonly<Record<string, readonly string[]>>;
 export declare const DEFAULT_RULE_SEVERITY: Severity;
 export interface RuleSeverityResolution {

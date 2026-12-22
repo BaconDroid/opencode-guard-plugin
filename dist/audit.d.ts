@@ -1,3 +1,4 @@
+import type { TestCheckerRunner } from "./core/analyzer";
 import { type Language } from "./core/diff";
 import type { ResolvedTestGuard } from "./core/dispatch";
 export interface AuditFile {
@@ -42,9 +43,18 @@ export declare function classifyComment(comment: {
     action: CommentFinding["action"];
     confidence: CommentFinding["confidence"];
 };
-export declare function auditTestFile(file: AuditFile, includeAdvisory: boolean): TestAuditFinding[];
+export declare function auditTestFile(file: AuditFile, includeAdvisory: boolean, deps?: TestAuditDeps): Promise<{
+    findings: TestAuditFinding[];
+    didNotRun?: string;
+}>;
 export interface CommentAuditDeps {
     runCheck?: (filePath: string, content: string) => Promise<CheckOutcome>;
+}
+export interface TestAuditDeps {
+    directory?: string;
+    runTest?: TestCheckerRunner;
+}
+export interface AuditDeps extends CommentAuditDeps, TestAuditDeps {
 }
 export interface CheckOutcome {
     findings: ParsedComment[];
@@ -63,11 +73,11 @@ export interface AuditRunOptions {
     directory: string;
     getConfig: () => ResolvedTestGuard;
 }
-export declare function runAudit(options: AuditRunOptions, deps?: CommentAuditDeps): Promise<string>;
+export declare function runAudit(options: AuditRunOptions, deps?: AuditDeps): Promise<string>;
 export declare function createGuardAuditTool(options: {
     directory: string;
     getConfig: () => ResolvedTestGuard;
-    deps?: CommentAuditDeps;
+    deps?: AuditDeps;
 }): {
     description: string;
     args: {

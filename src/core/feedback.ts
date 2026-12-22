@@ -14,7 +14,7 @@ export interface Finding {
   message: string
   severity: Severity
   excerpt: string
-  // Present for findings reported by the binary engine. The binary's own
+  // Present for findings reported by the binary. The binary's own
   // confidence gate already ran, so this is carried through for the reader
   // instead of being folded into the plugin's warn/off severity.
   confidence?: string
@@ -63,16 +63,10 @@ export function appendGuardMessage(output: { output: string }, message: string, 
   output.output += marker ? `\n\n${marker}\n${message}` : `\n\n${message}`
 }
 
-// The user-facing warning for a binary engine that could not run. Both guards
+// The user-facing warning for a checker binary that could not run. Both guards
 // share it so the wording (and the reason on the next line) stays identical.
 export function didNotRunMessage(tool: string, reason: string): string {
   return `${tool} did not run — nothing checked this write.\n${reason}`
-}
-
-// The test guard's regex rules ran instead of the binary. Distinct from
-// `didNotRunMessage` so the user is not told nothing checked the change.
-export function fallbackMessage(tool: string, reason: string): string {
-  return `${tool} did not run — the in-process regex rules were used instead.\n${reason}`
 }
 
 // Appends feedback to the tool output. Idempotent: a second call with the same

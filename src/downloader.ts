@@ -29,7 +29,7 @@ interface BinarySpec {
   // Release asset prefix, cache-path segment and log subject.
   label: string
   repo: string
-  // The engines use separate subdirectories so one engine's stale-cache
+  // The checkers use separate subdirectories so one checker's stale-cache
   // cleanup can never remove the other's binary.
   cacheSubdir: string
   binaryName: () => string

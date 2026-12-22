@@ -216,8 +216,11 @@ test("runTestChecker parses the exit-2 stderr findings XML for every file", asyn
   })
 })
 
-test("runTestChecker falls back when exit 2 carries no parseable finding", async () => {
-  expect(await runTestChecker(testHookInput(), { cliPath: writeFakeTestChecker("no-xml") })).toEqual({ kind: "fallback" })
+test("runTestChecker reports did not run when exit 2 carries no parseable finding", async () => {
+  expect(await runTestChecker(testHookInput(), { cliPath: writeFakeTestChecker("no-xml") })).toEqual({
+    kind: "did-not-run",
+    reason: "exited with code 2 but output could not be parsed",
+  })
 })
 
 test("runTestChecker returns no findings on exit 0 regardless of the stderr message", async () => {

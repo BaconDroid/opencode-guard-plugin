@@ -1,6 +1,4 @@
 export type Severity = "off" | "warn";
-export type TestEngine = "binary" | "regex";
-export declare function asEngine(value: unknown): TestEngine | undefined;
 export type StripPolicy = "conservative" | "balanced" | "aggressive";
 export declare function asStripPolicy(value: unknown): StripPolicy | undefined;
 export type MinConfidence = "low" | "medium" | "high";

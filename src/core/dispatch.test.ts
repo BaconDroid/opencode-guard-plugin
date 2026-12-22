@@ -7,6 +7,7 @@ import { createTestGuard, type ResolvedTestGuard, type TestGuardDeps } from "./d
 import { DEFAULT_TEST_PATTERNS } from "../rules/tests/patterns"
 import { runTestChecker } from "../cli"
 import type { Severity } from "./config"
+import type { HookInput, TestCheckerFinding } from "../types"
 
 const dir = mkdtempSync(join(tmpdir(), "test-guard-"))
 
@@ -16,11 +17,16 @@ function config(overrides: Partial<ResolvedTestGuard> = {}): ResolvedTestGuard {
     testPatterns: [...DEFAULT_TEST_PATTERNS],
     checks: { "skip-focus-added": "warn", "protected-paths": "warn" },
     maxWarningsPerFile: 0,
-    // These tests pin the deterministic regex engine; the binary engine and its
-    // fallback are covered by `rules/tests/analyzer.test.ts` and `index.test.ts`.
-    engine: "regex",
     ...overrides,
   }
+}
+
+function focusedRunner(input: HookInput) {
+  const text = input.tool_input.new_string ?? input.tool_input.content ?? ""
+  const findings: TestCheckerFinding[] = /(?:it|test|describe)\.(?:only|skip|todo)\(/.test(text)
+    ? [{ file: input.tool_input.file_path ?? "", line: 1, rule: "skip-focus-added", message: "Focused test added.", confidence: "high" }]
+    : []
+  return Promise.resolve({ kind: "findings" as const, findings })
 }
 
 type Output = { title: string; output: string; metadata: unknown }
@@ -28,7 +34,7 @@ type Output = { title: string; output: string; metadata: unknown }
 const INPUT = { tool: "write", sessionID: "s1", callID: "c1" }
 
 function guarded(resolved: ResolvedTestGuard, deps: TestGuardDeps = {}) {
-  return createTestGuard(() => resolved, deps)
+  return createTestGuard(() => resolved, { runTestChecker: focusedRunner, ...deps })
 }
 
 let counter = 0
@@ -229,7 +235,7 @@ function fakeTestChecker(name: string, body: string): string {
 }
 
 function guardWithChecker(cliPath: string) {
-  return guarded(config({ engine: "binary" }), {
+  return guarded(config(), {
     runTestChecker: input => runTestChecker(input, { cliPath, timeoutMs: 200 }),
   })
 }
@@ -253,7 +259,7 @@ const DID_NOT_RUN_CASES = [
   {
     label: "unparseable",
     body: "#!/bin/sh\ncat > /dev/null\nprintf '%s\\n' 'no xml' >&2\nexit 2\n",
-    reason: "output could not be parsed",
+    reason: "exited with code 2 but output could not be parsed",
   },
 ] as const
 
@@ -267,7 +273,7 @@ for (const scenario of DID_NOT_RUN_CASES) {
 
     const first = await writeTestFile(guard, session, `first-${scenario.label}`)
     expect(first.output).toContain("test-checker did not run")
-    expect(first.output).toContain("the in-process regex rules were used instead")
+    expect(first.output).toContain("nothing checked this write")
     expect(first.output).toContain(scenario.reason)
     expect(first.output.startsWith("Wrote file successfully.")).toBe(true)
 
@@ -277,19 +283,19 @@ for (const scenario of DID_NOT_RUN_CASES) {
   }, 20_000)
 }
 
-test("a stale cached binary announces the regex fallback once per session", async () => {
+test("a stale cached binary reports did-not-run once per session", async () => {
   const cliPath = fakeTestChecker(
     "fake-test-checker-stale-version",
     "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"test-checker 0.1.0\"; exit 0; fi\ncat > /dev/null\nexit 0\n",
   )
-  const guard = guarded(config({ engine: "binary" }), {
+  const guard = guarded(config(), {
     runTestChecker: input => runTestChecker(input, { cliPath, timeoutMs: 200, expectedVersion: "0.2.0" }),
   })
   const session = "stale-binary"
 
   const first = await writeTestFile(guard, session, "stale-first")
   expect(first.output).toContain("test-checker did not run")
-  expect(first.output).toContain("the in-process regex rules were used instead")
+  expect(first.output).toContain("nothing checked this write")
   expect(first.output).toContain("cached test-checker binary is 0.1.0 but the plugin expects 0.2.0")
 
   const second = await writeTestFile(guard, session, "stale-second")
@@ -299,7 +305,7 @@ test("a stale cached binary announces the regex fallback once per session", asyn
 for (const [mode, expected] of [["off", 0], ["always", 2]] as const) {
   test(`failure_notice=${mode} controls the test did-not-run warning`, async () => {
     const cliPath = fakeTestChecker(`fake-test-checker-failure-${mode}`, "#!/bin/sh\ncat > /dev/null\nexit 1\n")
-    const guard = guarded(config({ engine: "binary", failureNotice: mode }), {
+    const guard = guarded(config({ failureNotice: mode }), {
       runTestChecker: input => runTestChecker(input, { cliPath, timeoutMs: 200 }),
     })
     let shown = 0

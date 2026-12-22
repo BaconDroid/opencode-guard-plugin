@@ -13,7 +13,10 @@ import {
   type AuditReport,
 } from "./audit"
 import type { ResolvedTestGuard } from "./core/dispatch"
+import type { HookInput } from "./types"
 import { collectCleanup, createGuardCleanupTool, parseCleanupSummary, renderCleanup } from "./cleanup"
+
+const emptyTestRun = async () => ({ kind: "findings" as const, findings: [] })
 
 const dir = mkdtempSync(join(tmpdir(), "guard-audit-"))
 writeFileSync(join(dir, "a.test.ts"), 'test("empty", () => {\n})\n\ntest("taut", () => {\n  expect(true).toBe(true)\n})\n')
@@ -80,18 +83,60 @@ test("propose warns when the binary rewrote the file anyway", async () => {
   expect(output).not.toContain("Nothing was rewritten")
 })
 
-test("auditTestFile reports empty and tautological tests", () => {
-  const findings = auditTestFile({ filePath: join(dir, "a.test.ts"), display: "a.test.ts", language: "ts" }, false)
-  const rules = findings.map(f => f.rule)
-  expect(rules).toContain("empty-test")
-  expect(rules).toContain("tautological-assertion")
+test("auditTestFile maps binary findings to actions and confidence", async () => {
+  const filePath = join(dir, "a.test.ts")
+  const outcome = await auditTestFile(
+    { filePath, display: "a.test.ts", language: "ts" },
+    false,
+    {
+      directory: dir,
+      runTest: async () => ({
+        kind: "findings",
+        findings: [
+          { file: filePath, line: 1, rule: "gutted-test", message: "The test was stripped of all assertions.", confidence: "high" },
+          { file: filePath, line: 4, rule: "tautological-assertion", message: "Assertion is tautological." },
+        ],
+      }),
+    },
+  )
+  expect(outcome.findings).toEqual([
+    { filePath, line: 1, rule: "gutted-test", action: "remove", confidence: "high", text: "The test was stripped of all assertions." },
+    { filePath, line: 4, rule: "tautological-assertion", action: "adjust", confidence: "medium", text: "Assertion is tautological." },
+  ])
+  expect(outcome.didNotRun).toBeUndefined()
 })
 
-test("auditTestFile maps rules to actions and confidence", () => {
-  const findings = auditTestFile({ filePath: join(dir, "a.test.ts"), display: "a.test.ts", language: "ts" }, false)
-  const empty = findings.find(f => f.rule === "empty-test")!
-  expect(empty.action).toBe("remove")
-  expect(empty.confidence).toBe("high")
+test("auditTestFile sends a whole-file Write payload with the requested confidence floor", async () => {
+  const filePath = join(dir, "a.test.ts")
+  const seen: Array<{ input: HookInput; minConfidence?: string }> = []
+  await auditTestFile(
+    { filePath, display: "a.test.ts", language: "ts" },
+    true,
+    {
+      directory: dir,
+      runTest: async (input, options) => {
+        seen.push({ input, minConfidence: options?.minConfidence })
+        return { kind: "findings", findings: [] }
+      },
+    },
+  )
+  expect(seen[0]?.input).toMatchObject({
+    session_id: "guard-audit",
+    tool_name: "Write",
+    cwd: dir,
+    is_test_file: true,
+    tool_input: { file_path: filePath },
+  })
+  expect(seen[0]?.minConfidence).toBe("low")
+})
+
+test("auditTestFile reports a binary that did not run", async () => {
+  const outcome = await auditTestFile(
+    { filePath: join(dir, "a.test.ts"), display: "a.test.ts", language: "ts" },
+    false,
+    { directory: dir, runTest: async () => ({ kind: "did-not-run", reason: "binary not found" }) },
+  )
+  expect(outcome).toEqual({ findings: [], didNotRun: "binary not found" })
 })
 
 test("parseCommentsXml reads line-number plus reason and severity attributes", () => {
@@ -130,25 +175,37 @@ test("auditComments uses the injected checker and rejects placeholders", async (
 })
 
 test("runAudit emits a markdown report", async () => {
+  const filePath = join(dir, "a.test.ts")
   const out = await runAudit(
     { scope: "tests", paths: [dir], directory: dir, getConfig: config, includeAdvisory: false },
-    { runCheck: async () => ({ findings: [] }) },
+    {
+      runTest: async () => ({
+        kind: "findings",
+        findings: [{ file: filePath, line: 1, rule: "no-assertion", message: "Test has no assertion.", confidence: "high" }],
+      }),
+    },
   )
   expect(out).toContain("# Test guard audit")
-  expect(out).toContain("empty-test")
+  expect(out).toContain("no-assertion")
 })
 
 test("runAudit emits valid json when asked", async () => {
+  const filePath = join(dir, "a.test.ts")
   const out = await runAudit(
     { scope: "tests", paths: [dir], directory: dir, getConfig: config, format: "json" },
-    { runCheck: async () => ({ findings: [] }) },
+    {
+      runTest: async () => ({
+        kind: "findings",
+        findings: [{ file: filePath, line: 1, rule: "no-assertion", message: "Test has no assertion.", confidence: "high" }],
+      }),
+    },
   )
   const parsed = JSON.parse(out) as AuditReport
   expect(Array.isArray(parsed.tests)).toBe(true)
   expect(parsed.tests.length).toBeGreaterThan(0)
 })
 
-test("audit selects Ruby and Java tests and treats a harness path as harness", async () => {
+test("audit selects Ruby and Java tests and sends a harness path as non-test", async () => {
   const d = mkdtempSync(join(tmpdir(), "guard-audit-langs-"))
   mkdirSync(join(d, "pkg"))
   writeFileSync(join(d, "pkg/foo_spec.rb"), "exit 0\n")
@@ -157,28 +214,29 @@ test("audit selects Ruby and Java tests and treats a harness path as harness", a
   mkdirSync(join(d, "tests"))
   writeFileSync(join(d, "tests/conftest.py"), "exit 0\n")
 
+  const payloads: HookInput[] = []
   const out = await runAudit(
     { scope: "tests", paths: [d], directory: d, format: "json", getConfig: () => ({ ...config(), testPatterns: [] }) },
-    { runCheck: async () => ({ findings: [] }) },
+    {
+      runTest: async input => {
+        payloads.push(input)
+        const file = input.tool_input.file_path ?? ""
+        return {
+          kind: "findings",
+          findings: file.endsWith("conftest.py")
+            ? []
+            : [{ file, line: 1, rule: "gate-weakened", message: "Command forced to succeed.", confidence: "high" }],
+        }
+      },
+    },
   )
   const parsed = JSON.parse(out) as AuditReport
   const files = parsed.tests.map(finding => finding.filePath)
   expect(files.some(path => path.endsWith("foo_spec.rb"))).toBe(true)
   expect(files.some(path => path.endsWith("AppTest.java"))).toBe(true)
   expect(files.some(path => path.endsWith("conftest.py"))).toBe(false)
-})
-
-test("audit reports cross-file duplicate tests", async () => {
-  const d = mkdtempSync(join(tmpdir(), "guard-audit-dup-"))
-  const body = 'test("same", () => {\n  expect(compute(1)).toBe(42)\n})\n'
-  writeFileSync(join(d, "a.test.ts"), body)
-  writeFileSync(join(d, "b.test.ts"), body)
-  const out = await runAudit(
-    { scope: "tests", paths: [d], directory: d, format: "json", getConfig: config },
-    { runCheck: async () => ({ findings: [] }) },
-  )
-  const parsed = JSON.parse(out) as AuditReport
-  expect(parsed.tests.filter(t => t.rule === "duplicate-test").length).toBeGreaterThan(0)
+  expect(payloads.find(input => (input.tool_input.file_path ?? "").endsWith("conftest.py"))?.is_test_file).toBe(false)
+  expect(payloads.find(input => (input.tool_input.file_path ?? "").endsWith("foo_spec.rb"))?.is_test_file).toBe(true)
 })
 
 test("renderAudit says nothing to do on an empty report", () => {
@@ -195,7 +253,10 @@ test("renderAudit says nothing to do on an empty report", () => {
 
 test("audit never mutates files", async () => {
   const before = await Bun.file(join(dir, "a.test.ts")).text()
-  await runAudit({ scope: "both", paths: [dir], directory: dir, getConfig: config }, { runCheck: async () => ({ findings: [] }) })
+  await runAudit(
+    { scope: "both", paths: [dir], directory: dir, getConfig: config },
+    { runCheck: async () => ({ findings: [] }), runTest: emptyTestRun },
+  )
   const after = await Bun.file(join(dir, "a.test.ts")).text()
   expect(after).toBe(before)
 })
@@ -209,6 +270,16 @@ test("audit reports a check that did not run instead of a clean file", async () 
   expect(out).toContain("comment-checker binary not found")
   expect(out).toContain("the check never ran")
   expect(out).not.toContain("Nothing to clean up.")
+})
+
+test("audit reports a test check that did not run instead of a clean file", async () => {
+  const out = await runAudit(
+    { scope: "tests", paths: [dir], directory: dir, getConfig: config },
+    { runTest: async () => ({ kind: "did-not-run", reason: "test-checker binary not found" }) },
+  )
+  expect(out).toContain("## Did not run")
+  expect(out).toContain("test-checker binary not found")
+  expect(out).toContain("the check never ran")
 })
 
 test("audit distinguishes a real clean run from a check that did not run", async () => {

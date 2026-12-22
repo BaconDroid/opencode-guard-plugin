@@ -11,17 +11,6 @@
 
 export type Severity = "off" | "warn"
 
-// Detection engine for the test guard: the downloaded `test-checker` binary
-// (default) or the in-process deterministic rules.
-export type TestEngine = "binary" | "regex"
-
-export function asEngine(value: unknown): TestEngine | undefined {
-  if (typeof value !== "string") return undefined
-  const normalized = value.trim().toLowerCase()
-  if (normalized === "binary" || normalized === "regex") return normalized
-  return undefined
-}
-
 // Removal tier the checker takes on its own; mirrors `--strip-policy`, whose
 // default is `balanced`.
 export type StripPolicy = "conservative" | "balanced" | "aggressive"

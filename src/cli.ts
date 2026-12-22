@@ -65,7 +65,7 @@ function createBinaryResolver(spec: BinaryResolverSpec): BinaryResolver {
   function findSync(): string | null {
     const version = spec.preferredVersionSync()
     if (!version) {
-      debugLog(`cannot resolve a ${spec.label} version; binary engine unavailable`)
+      debugLog(`cannot resolve a ${spec.label} version; binary unavailable`)
       return null
     }
 
@@ -99,7 +99,7 @@ function createBinaryResolver(spec: BinaryResolverSpec): BinaryResolver {
 
       const version = await spec.latestVersion()
       if (!version) {
-        debugLog(`cannot resolve a ${spec.label} version; binary engine unavailable`)
+        debugLog(`cannot resolve a ${spec.label} version; binary unavailable`)
         return null
       }
 
@@ -151,7 +151,7 @@ const commentCheckerResolver = createBinaryResolver({
   cleanupStale: cleanupStaleCache,
 })
 
-// The test guard's binary engine. Unlike the comment-checker there is no npm
+// The test guard's binary. Unlike the comment-checker there is no npm
 // package to source a version from: the latest-release redirect and the
 // TEST_CHECKER_VERSION env override are the only sources.
 const testCheckerResolver = createBinaryResolver({
@@ -187,7 +187,7 @@ export function startTestCheckerBackgroundInit(): void {
   testCheckerResolver.startBackgroundInit()
 }
 
-// The engines only run a removal pass with `--strip`; `--propose` reports the
+// The checkers only run a removal pass with `--strip`; `--propose` reports the
 // planned removals instead, and `--strip-policy` is ignored without `--strip`.
 interface RemovalOptions {
   strip?: boolean
@@ -357,7 +357,7 @@ function parseXmlAttributes(attrText: string): Record<string, string> {
 //     <finding line-number="2" rule="R" confidence="C">message</finding>
 //   </findings>
 // One block per file, possibly several. Returns null when nothing parses, so the
-// caller falls back to the regex rules (fail-open).
+// caller reports did-not-run instead of a clean pass.
 export function parseTestCheckerFindings(stderr: string, fallbackFile?: string): TestCheckerFinding[] | null {
   const findings: TestCheckerFinding[] = []
   const blockRegex = /<findings\b([^>]*)>([\s\S]*?)<\/findings>/g
@@ -391,9 +391,8 @@ export function parseTestCheckerFindings(stderr: string, fallbackFile?: string):
 //
 //   exit 0 -> findings []  (clean)
 //   exit 2 -> findings     (the `<findings>` XML on stderr, mapped to the
-//                           test-guard shape); if nothing parses, `fallback`
-//                           so the caller uses the regex rules
-//   spawn/ENOENT/timeout/other exit -> `did-not-run`, so the caller can say so
+//                           test-guard shape); if nothing parses, did-not-run
+//   spawn/ENOENT/timeout/other exit -> did-not-run, so the caller can say so
 //                           instead of reporting a silent "no findings"
 export async function runTestChecker(input: HookInput, options: RunTestOptions = {}): Promise<TestCheckerResult> {
   const binaryPath = options.cliPath ?? getTestCheckerPathSync()
@@ -450,8 +449,8 @@ export async function runTestChecker(input: HookInput, options: RunTestOptions =
 
   const findings = parseTestCheckerFindings(stderr, input.tool_input.file_path)
   if (findings === null) {
-    debugLog("no parseable <finding> in test-checker stderr; falling back")
-    return { kind: "fallback" }
+    debugLog("no parseable <finding> in test-checker stderr")
+    return { kind: "did-not-run", reason: "exited with code 2 but output could not be parsed" }
   }
   const summary = parseCleanupSummary(stderr)
   const withheld = parseWithheldNotice(stderr)

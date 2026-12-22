@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test"
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -24,6 +24,28 @@ function writeCleanupStub(dir: string, body: string): string {
   writeFileSync(path, body)
   chmodSync(path, 0o755)
   return path
+}
+
+function writeTestCheckerCache(root: string, version = "0.1.0"): string {
+  const xdg = join(root, "xdg")
+  const cacheBase = join(xdg, "opencode-guard-plugin", "test-checker")
+  const binaryDir = join(cacheBase, version)
+  mkdirSync(binaryDir, { recursive: true })
+  writeFileSync(join(cacheBase, "latest.json"), JSON.stringify({ version, checkedAt: Date.now() }))
+  const binary = join(binaryDir, "test-checker")
+  writeFileSync(
+    binary,
+    [
+      "#!/bin/sh",
+      `if [ "$1" = "--version" ]; then echo "test-checker ${version}"; exit 0; fi`,
+      "cat > /dev/null",
+      "printf '%s\\n' 'TEST QUALITY DETECTED' '<findings file=\"a.test.ts\"><finding line-number=\"1\" rule=\"focus-added\" message=\"Focused test added.\" confidence=\"high\"></finding></findings>' >&2",
+      "exit 2",
+      "",
+    ].join("\n"),
+  )
+  chmodSync(binary, 0o755)
+  return xdg
 }
 
 function git(cwd: string, args: string[]): void {
@@ -79,9 +101,34 @@ test("guard check --diff exits non-zero when the diff weakens a test", () => {
     git(dir, ["commit", "-m", "init"])
     writeFileSync(join(dir, "a.test.ts"), "test.only('a', () => {\n  expect(1).toBe(1)\n})\n")
 
-    const result = runCli(["guard", "check", "--diff"], dir)
+    const xdg = writeTestCheckerCache(dir)
+    const result = runCli(["guard", "check", "--diff"], dir, { XDG_CACHE_HOME: xdg })
     expect(result.exitCode).toBe(1)
-    expect(result.stdout).toContain("skip-focus-added")
+    expect(result.stdout).toContain("focus-added")
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("guard check --diff reports did-not-run when test-checker is unavailable", () => {
+  const dir = mkdtempSync(join(tmpdir(), "guard-bin-git-missing-"))
+  try {
+    git(dir, ["init"])
+    git(dir, ["config", "user.email", "test@example.com"])
+    git(dir, ["config", "user.name", "test"])
+    writeFileSync(join(dir, "a.test.ts"), "test('a', () => {\n  expect(1).toBe(1)\n})\n")
+    git(dir, ["add", "."])
+    git(dir, ["commit", "-m", "init"])
+    writeFileSync(join(dir, "a.test.ts"), "test.only('a', () => {\n  expect(1).toBe(1)\n})\n")
+
+    const result = runCli(["guard", "check", "--diff"], dir, {
+      XDG_CACHE_HOME: join(dir, "empty-xdg"),
+      TEST_CHECKER_VERSION: "",
+    })
+    expect(result.exitCode).toBe(0)
+    expect(result.stdout).toContain("## Did not run")
+    expect(result.stdout).toContain("binary not found")
+    expect(result.stdout).not.toContain("No findings.")
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

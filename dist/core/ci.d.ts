@@ -1,3 +1,4 @@
+import type { TestCheckerRunner } from "./analyzer";
 import { type ExtractedChange } from "./diff";
 import { type Finding } from "./feedback";
 import type { CheckResult } from "../types";
@@ -14,7 +15,10 @@ export interface DiffCheckResult {
     output: string;
     findings: Finding[];
 }
-export declare function runDiffCheck(options: DiffCheckOptions): DiffCheckResult;
+export interface DiffCheckDeps {
+    runTest?: TestCheckerRunner;
+}
+export declare function runDiffCheck(options: DiffCheckOptions, deps?: DiffCheckDeps): Promise<DiffCheckResult>;
 export interface CommentDiffDeps {
     runCheck?: (change: ExtractedChange) => Promise<CheckResult>;
 }
