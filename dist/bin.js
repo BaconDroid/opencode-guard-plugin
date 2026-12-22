@@ -2320,6 +2320,27 @@ function parseArgs(argv) {
   }
   return { positionals, flags };
 }
+function validateConfigFile(parsed) {
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
+    return validateTupleOptions(parsed);
+  const record = parsed;
+  if (Array.isArray(record.plugins)) {
+    const errors = [];
+    for (const key of Object.keys(record)) {
+      if (key !== "$schema" && key !== "plugins")
+        errors.push(`${key} is not a recognized option`);
+    }
+    const entries = record.plugins.filter((entry) => Boolean(entry) && typeof entry === "object" && !Array.isArray(entry) && String(entry.package ?? "").includes("opencode-guard-plugin"));
+    if (entries.length === 0)
+      errors.push("no plugins entry for opencode-guard-plugin");
+    for (const entry of entries) {
+      const result = validateTupleOptions({ package: entry.package, options: entry.options ?? {} });
+      errors.push(...result.errors);
+    }
+    return { valid: errors.length === 0, errors };
+  }
+  return validateTupleOptions(parsed);
+}
 function parseScope(parsed, fallback) {
   const scope = parsed.flags.scope ?? fallback;
   if (scope === "tests" || scope === "comments" || scope === "both")
@@ -2346,7 +2367,7 @@ function validateConfigCommand(path) {
 `);
     return 2;
   }
-  const result = validateTupleOptions(parsed);
+  const result = validateConfigFile(parsed);
   if (result.valid) {
     process.stdout.write(`config is valid
 `);

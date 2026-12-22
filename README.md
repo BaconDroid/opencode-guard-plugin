@@ -355,9 +355,10 @@ opencode-guard-plugin guard cleanup [--propose | --dry-run] [--paths a,b] [--str
 
 `guard validate-config` reads the guard options object (`{ "comment_guard": {...},
 "test_guard": {...} }`; the legacy `comment_checker` key is accepted), the flat
-comment-guard form (`{ "auto_fix": "propose" }`), or a V2 plugin entry
-(`{ "package": "...", "options": { ... } }`). Unknown top-level keys are
-rejected; a full opencode config is not the input shape.
+comment-guard form (`{ "auto_fix": "propose" }`), a V2 plugin entry
+(`{ "package": "...", "options": { ... } }`), or a full opencode config
+(`{ "$schema": "...", "plugins": [{ "package": "...opencode-guard-plugin", "options": {...} }] }`,
+which validates the guard's own entry). Unknown top-level keys are rejected.
 
 `--include-advisory` lowers the test guard's confidence floor from `medium` to
 `low` in `check` and `audit` output, surfacing low-confidence findings.
