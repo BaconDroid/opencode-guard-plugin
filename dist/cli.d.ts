@@ -25,6 +25,7 @@ export interface RunOptions extends RemovalOptions {
     expectedVersion?: string;
 }
 export declare function runCommentChecker(input: HookInput, options?: RunOptions): Promise<CheckResult>;
+export declare function parseCleanupSummary(stderr: string): string | undefined;
 export interface RunTestOptions extends RemovalOptions {
     cliPath?: string;
     timeoutMs?: number;

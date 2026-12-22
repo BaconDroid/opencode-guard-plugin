@@ -129,6 +129,7 @@ export function createTestGuard(
 
         const findings: Finding[] = []
         const bypassNotes: string[] = []
+        const summaries: string[] = []
         let didNotRun: string | undefined
         let fallbackUsed = false
         for (const change of changes) {
@@ -149,6 +150,7 @@ export function createTestGuard(
             if (result.bypasses) changeBypasses.push(...result.bypasses)
             if (result.didNotRun !== undefined) didNotRun ??= result.didNotRun
             if (result.fallbackUsed) fallbackUsed = true
+            if (result.summary) summaries.push(result.summary)
           }
 
           for (const bypass of changeBypasses) {
@@ -194,6 +196,7 @@ export function createTestGuard(
           message = message.length > 0 ? `${message}\n\n${footer}` : footer
         }
         if (message.length > 0) parts.push(message)
+        for (const summary of summaries) parts.push(summary)
       }
 
       if (parts.length === 0) return

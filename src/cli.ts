@@ -316,6 +316,15 @@ export async function runCommentChecker(input: HookInput, options: RunOptions = 
   return didNotRunComment(`exited with code ${exitCode}${detail ? `: ${detail}` : ""}`)
 }
 
+const CLEANUP_SUMMARY_MARKER = "[test-checker] cleanup pass"
+
+export function parseCleanupSummary(stderr: string): string | undefined {
+  const index = stderr.indexOf(CLEANUP_SUMMARY_MARKER)
+  if (index < 0) return undefined
+  const summary = stderr.slice(index).trim()
+  return summary.length > 0 ? summary : undefined
+}
+
 export interface RunTestOptions extends RemovalOptions {
   cliPath?: string
   timeoutMs?: number
@@ -438,7 +447,10 @@ export async function runTestChecker(input: HookInput, options: RunTestOptions =
   const { stdout, stderr, exitCode } = outcome
   debugLog("test-checker exit code:", exitCode, "stdout length:", stdout.length, "stderr length:", stderr.length)
 
-  if (exitCode === 0) return { kind: "findings", findings: [] }
+  if (exitCode === 0) {
+    const summary = parseCleanupSummary(stderr)
+    return summary ? { kind: "findings", findings: [], summary } : { kind: "findings", findings: [] }
+  }
   if (exitCode !== 2) {
     debugLog("unexpected test-checker exit code:", exitCode, "stderr:", firstLine(stderr))
     const detail = firstLine(stderr)
@@ -450,5 +462,6 @@ export async function runTestChecker(input: HookInput, options: RunTestOptions =
     debugLog("no parseable <finding> in test-checker stderr; falling back")
     return { kind: "fallback" }
   }
-  return { kind: "findings", findings }
+  const summary = parseCleanupSummary(stderr)
+  return summary ? { kind: "findings", findings, summary } : { kind: "findings", findings }
 }

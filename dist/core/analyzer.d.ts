@@ -18,6 +18,7 @@ export interface AnalyzerResult {
     didNotRun?: string;
     fallbackUsed?: boolean;
     note?: string;
+    summary?: string;
 }
 export interface Analyzer {
     id: string;

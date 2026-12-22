@@ -50,6 +50,7 @@ export interface TestCheckerFinding {
 export type TestCheckerResult = {
     kind: "findings";
     findings: TestCheckerFinding[];
+    summary?: string;
 } | {
     kind: "fallback";
 } | {

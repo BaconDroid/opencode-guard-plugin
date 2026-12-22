@@ -2,7 +2,7 @@
 // src/index.ts
 import { tool as tool4 } from "@opencode-ai/plugin";
 import { Plugin } from "@opencode/plugin";
-import { isAbsolute as isAbsolute4, join as join6 } from "path";
+import { isAbsolute as isAbsolute4, join as join5 } from "path";
 
 // src/constants.ts
 var COMMENT_CHECKER_EVENT = "PostToolUse";
@@ -567,6 +567,14 @@ async function runCommentChecker(input, options = {}) {
   const detail = firstLine(stderr);
   return didNotRunComment(`exited with code ${exitCode}${detail ? `: ${detail}` : ""}`);
 }
+var CLEANUP_SUMMARY_MARKER = "[test-checker] cleanup pass";
+function parseCleanupSummary(stderr) {
+  const index = stderr.indexOf(CLEANUP_SUMMARY_MARKER);
+  if (index < 0)
+    return;
+  const summary = stderr.slice(index).trim();
+  return summary.length > 0 ? summary : undefined;
+}
 function minConfidenceArgs(options) {
   return options.minConfidence ? ["--min-confidence", options.minConfidence] : [];
 }
@@ -639,8 +647,10 @@ async function runTestChecker(input, options = {}) {
   }
   const { stdout, stderr, exitCode } = outcome;
   debugLog2("test-checker exit code:", exitCode, "stdout length:", stdout.length, "stderr length:", stderr.length);
-  if (exitCode === 0)
-    return { kind: "findings", findings: [] };
+  if (exitCode === 0) {
+    const summary = parseCleanupSummary(stderr);
+    return summary ? { kind: "findings", findings: [], summary } : { kind: "findings", findings: [] };
+  }
   if (exitCode !== 2) {
     debugLog2("unexpected test-checker exit code:", exitCode, "stderr:", firstLine(stderr));
     const detail = firstLine(stderr);
@@ -651,7 +661,8 @@ async function runTestChecker(input, options = {}) {
     debugLog2("no parseable <finding> in test-checker stderr; falling back");
     return { kind: "fallback" };
   }
-  return { kind: "findings", findings };
+  const summary = parseCleanupSummary(stderr);
+  return summary ? { kind: "findings", findings, summary } : { kind: "findings", findings };
 }
 
 // src/core/config.ts
@@ -2956,7 +2967,7 @@ function excerptFromSource(change, line, fallback) {
   return stripped.length > 0 ? stripped : fallback;
 }
 function binaryToFindings(findings, change, checks, sessionID, minConfidence) {
-  return findings.filter((finding) => passesFloor(finding.confidence, minConfidence)).map((finding) => ({
+  return findings.map((finding) => ({
     rule: finding.rule,
     filePath: change.filePath,
     line: finding.line,
@@ -3007,7 +3018,11 @@ function createTestEngineAnalyzer(getConfig, run = runTestChecker) {
         if (outcome?.kind === "findings") {
           const bypass = testBypass(change.newText);
           const findings = binaryToFindings(outcome.findings, change, config.checks, ctx.sessionID, config.minConfidence).filter((finding) => !bypass.fileDisabled && !bypass.covers(finding.line));
-          return { findings, bypasses: bypass.notes };
+          return {
+            findings,
+            bypasses: bypass.notes,
+            ...outcome.summary ? { summary: outcome.summary } : {}
+          };
         }
         if (outcome?.kind === "did-not-run")
           return fallbackWithNotice(outcome.reason);
@@ -3097,6 +3112,7 @@ function createTestGuard(getResolved, deps = {}) {
         budget.setDedupWindowMs(resolved.dedupWindowMs ?? DEFAULT_DEDUP_WINDOW_MS);
         const findings = [];
         const bypassNotes = [];
+        const summaries = [];
         let didNotRun;
         let fallbackUsed = false;
         for (const change of changes) {
@@ -3118,6 +3134,8 @@ function createTestGuard(getResolved, deps = {}) {
               didNotRun ??= result.didNotRun;
             if (result.fallbackUsed)
               fallbackUsed = true;
+            if (result.summary)
+              summaries.push(result.summary);
           }
           for (const bypass of changeBypasses) {
             debugLog4("bypass", change.filePath, bypass);
@@ -3158,6 +3176,8 @@ ${footer}` : footer;
         }
         if (message.length > 0)
           parts.push(message);
+        for (const summary of summaries)
+          parts.push(summary);
       }
       if (parts.length === 0)
         return;
@@ -3557,40 +3577,6 @@ function createMutationAdapter(options) {
   });
 }
 
-// src/core/removal-approval.ts
-import { existsSync as existsSync5, readFileSync as readFileSync4 } from "fs";
-import { dirname, join as join3 } from "path";
-var CONFIG_FILE = ".comment-checker.json";
-function gitRoot(filePath) {
-  let dir = dirname(filePath);
-  for (;; ) {
-    if (existsSync5(join3(dir, ".git")))
-      return dir;
-    const parent = dirname(dir);
-    if (parent === dir)
-      return;
-    dir = parent;
-  }
-}
-function validRemoveEntry(entry) {
-  if (!entry || typeof entry !== "object")
-    return false;
-  const record = entry;
-  const reasons = record.reasons ?? record.rules;
-  return typeof record.glob === "string" && record.glob.trim() !== "" && typeof record.reason === "string" && record.reason.trim() !== "" && Array.isArray(reasons) && reasons.some((reason) => typeof reason === "string" && reason.trim() !== "");
-}
-function hasRemovalApproval(filePath) {
-  const root = gitRoot(filePath);
-  if (!root)
-    return false;
-  try {
-    const parsed = JSON.parse(readFileSync4(join3(root, CONFIG_FILE), "utf8"));
-    return Array.isArray(parsed.remove) && parsed.remove.some(validRemoveEntry);
-  } catch {
-    return false;
-  }
-}
-
 // src/rules/comments/index.ts
 var debugLog7 = createDebugLog("comment-guard", commentDebugEnabled());
 var MATCHERS2 = bypassMatchers("comment-guard");
@@ -3660,7 +3646,7 @@ function createCommentBinaryAnalyzer(getConfig, run = runCommentChecker, resolve
       });
       const autoFix = config.autoFix ?? "off";
       const filePath = ctx.args?.file_path;
-      const strip = autoFix !== "off" && ctx.strip !== false && typeof filePath === "string" && hasRemovalApproval(filePath) && !fileHasBypass(filePath, REMOVAL_BLOCKING_MARKERS);
+      const strip = autoFix !== "off" && ctx.strip !== false && typeof filePath === "string" && !fileHasBypass(filePath, REMOVAL_BLOCKING_MARKERS);
       const result = await run(hookInput, {
         cliPath: cliPath ?? undefined,
         prompt: config.customPrompt,
@@ -3824,11 +3810,11 @@ function createCommentGuard(getConfig, deps = {}) {
 
 // src/audit.ts
 import { tool as tool2 } from "@opencode-ai/plugin";
-import { readFileSync as readFileSync5, readdirSync as readdirSync2, statSync } from "fs";
-import { isAbsolute as isAbsolute3, join as join5, relative as relative3, sep as sep2 } from "path";
+import { readFileSync as readFileSync4, readdirSync as readdirSync2, statSync } from "fs";
+import { isAbsolute as isAbsolute3, join as join4, relative as relative3, sep as sep2 } from "path";
 
 // src/core/test-command.ts
-import { join as join4 } from "path";
+import { join as join3 } from "path";
 var CANDIDATES = [
   { file: "pytest.ini", command: "pytest" },
   { file: "pyproject.toml", contains: "[tool.pytest", command: "pytest" },
@@ -3839,7 +3825,7 @@ var CANDIDATES = [
   { file: "build.gradle.kts", command: "gradle test" }
 ];
 function detectTestCommand(directory) {
-  const packageJson = readFileIfExists(join4(directory, "package.json"));
+  const packageJson = readFileIfExists(join3(directory, "package.json"));
   if (packageJson) {
     try {
       const parsed = JSON.parse(packageJson);
@@ -3850,7 +3836,7 @@ function detectTestCommand(directory) {
     } catch {}
   }
   for (const candidate of CANDIDATES) {
-    const content = readFileIfExists(join4(directory, candidate.file));
+    const content = readFileIfExists(join3(directory, candidate.file));
     if (content === undefined)
       continue;
     if (candidate.contains && !content.includes(candidate.contains))
@@ -3881,7 +3867,7 @@ function walk(dir, out, limit) {
       return;
     if (entry.startsWith(".") && entry !== ".env.example")
       continue;
-    const full = join5(dir, entry);
+    const full = join4(dir, entry);
     let stat;
     try {
       stat = statSync(full);
@@ -3902,7 +3888,7 @@ function gitTrackedFiles(directory) {
     const result = Bun.spawnSync(["git", "ls-files"], { cwd: directory, stdout: "pipe", stderr: "ignore" });
     if (result.exitCode === 0) {
       return result.stdout.toString().split(`
-`).filter((line) => line.trim().length > 0).map((line) => join5(directory, line));
+`).filter((line) => line.trim().length > 0).map((line) => join4(directory, line));
     }
   } catch {}
   return;
@@ -3930,7 +3916,7 @@ function listRepositoryFiles(directory, paths) {
           break;
         continue;
       }
-      const abs = isAbsolute3(entry) ? entry : join5(directory, entry);
+      const abs = isAbsolute3(entry) ? entry : join4(directory, entry);
       const rel = relative3(directory, abs);
       if (rel === ".." || rel.startsWith(`..${sep2}`) || isAbsolute3(rel))
         continue;
@@ -4049,7 +4035,7 @@ function auditTestFile(file, includeAdvisory) {
 }
 function readText(filePath) {
   try {
-    return readFileSync5(filePath, "utf8");
+    return readFileSync4(filePath, "utf8");
   } catch {
     return;
   }
@@ -4250,7 +4236,7 @@ var GUARD_AUDIT_COMMAND = {
 // src/cleanup.ts
 import { tool as tool3 } from "@opencode-ai/plugin";
 import { spawnSync } from "child_process";
-import { existsSync as existsSync6, readFileSync as readFileSync6 } from "fs";
+import { existsSync as existsSync5, readFileSync as readFileSync5 } from "fs";
 import { relative as relative4 } from "path";
 var CLEANUP_TIMEOUT_MS = 30000;
 var SUMMARY_MARKER = "[test-checker] cleanup pass";
@@ -4259,7 +4245,7 @@ var STRIP_CAPABLE_VERSION = [0, 4, 0];
 var REMOVED_LINE = /^\s+(?:removed|proposed): (.+) \[([^\]]+)\]\s*$/;
 var KEPT_LINE = /^\s+kept awaiting approval: (.+) \[([^\]]+)\]\s*$/;
 var NOTE_LINE = /^\s+note: (.+)\s*$/;
-function parseCleanupSummary(stderr) {
+function parseCleanupSummary2(stderr) {
   const removed = [];
   const kept = [];
   let note;
@@ -4302,7 +4288,7 @@ function cleanupPayload(filePath, cwd, content) {
   };
 }
 async function defaultRun2(input, binaryPath, timeoutMs, policy, propose) {
-  if (!existsSync6(binaryPath)) {
+  if (!existsSync5(binaryPath)) {
     return { kind: "did-not-run", reason: `binary not found at ${binaryPath}` };
   }
   const args = [binaryPath, "--strip", "--strip-policy", policy];
@@ -4393,7 +4379,7 @@ async function collectCleanup(options, deps = {}) {
   for (const filePath of testFiles) {
     let content;
     try {
-      content = readFileSync6(filePath, "utf8");
+      content = readFileSync5(filePath, "utf8");
     } catch {
       skipped.push(`${display2(filePath, directory)} (unreadable)`);
       continue;
@@ -4416,7 +4402,7 @@ async function collectCleanup(options, deps = {}) {
       files.push(file);
       continue;
     }
-    const parsed = parseCleanupSummary(outcome.stderr);
+    const parsed = parseCleanupSummary2(outcome.stderr);
     file.removed = parsed.removed;
     file.kept = parsed.kept;
     file.summary = parsed.summary;
@@ -4426,7 +4412,7 @@ async function collectCleanup(options, deps = {}) {
       file.policy = parsed.policy;
     let after;
     try {
-      after = readFileSync6(filePath, "utf8");
+      after = readFileSync5(filePath, "utf8");
     } catch {
       after = undefined;
     }
@@ -4681,7 +4667,7 @@ function canonicalPatchMetadata(metadata, directory) {
       if (typeof mapped.type !== "string" && status !== undefined)
         mapped.type = PATCH_STATUS_TO_TYPE[status];
       if (typeof mapped.filePath !== "string" && path !== undefined) {
-        mapped.filePath = isAbsolute4(path) ? path : join6(directory, path);
+        mapped.filePath = isAbsolute4(path) ? path : join5(directory, path);
       }
       return mapped;
     })

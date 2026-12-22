@@ -134,3 +134,16 @@ test("accepts min_confidence on both guards and rejects an unknown level", () =>
     expect(bad.errors.join()).toContain("min_confidence")
   }
 })
+
+test("validates a V2 plugin entry wrapper and the flat comment-guard form, rejecting unknown top-level keys", () => {
+  expect(validateTupleOptions({ package: "opencode-guard-plugin", options: { test_guard: { auto_fix: "propose" } } }).valid).toBe(true)
+  const badWrapper = validateTupleOptions({ package: 1, options: { test_guard: { auto_fix: "bogus" } } })
+  expect(badWrapper.valid).toBe(false)
+  expect(badWrapper.errors.join()).toContain("package")
+  expect(badWrapper.errors.join()).toContain("auto_fix")
+  expect(validateTupleOptions({ auto_fix: "propose" }).valid).toBe(true)
+  const badFlat = validateTupleOptions({ auto_fix: "bogus" })
+  expect(badFlat.valid).toBe(false)
+  expect(badFlat.errors.join()).toContain("auto_fix")
+  expect(validateTupleOptions({ comment_guard: { auto_fix: "off" }, mystery: true }).valid).toBe(false)
+})

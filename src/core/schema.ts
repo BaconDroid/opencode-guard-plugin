@@ -16,7 +16,28 @@ export function validateTupleOptions(value: unknown): ValidationResult {
     return { valid: false, errors: ["options must be an object"] }
   }
 
-  const options = value as Record<string, unknown>
+  let options = value as Record<string, unknown>
+  const guardKeys = ["comment_guard", "comment_checker", "test_guard"]
+  const hasGuardKey = guardKeys.some(key => key in options)
+  // A V2 plugin entry (`{ "package": ..., "options": {...} }`) validates its options object.
+  if (!hasGuardKey && isRecord(options.options)) {
+    if (options.package !== undefined && typeof options.package !== "string") errors.push("package must be a string")
+    for (const key of Object.keys(options)) {
+      if (key !== "package" && key !== "options") errors.push(`${key} is not a recognized option`)
+    }
+    options = options.options
+  }
+
+  const hasNestedComment = "comment_guard" in options || "comment_checker" in options
+  const topLevelKeys = Object.keys(options).filter(key => !guardKeys.includes(key))
+  if (!hasNestedComment && topLevelKeys.length > 0) {
+    const flat: Record<string, unknown> = {}
+    for (const key of topLevelKeys) flat[key] = options[key]
+    validateCommentChecker(flat, "options", errors)
+  } else {
+    for (const key of topLevelKeys) errors.push(`${key} is not a recognized option`)
+  }
+
   for (const key of ["comment_guard", "comment_checker"]) {
     const comment = options[key]
     if (comment !== undefined) {

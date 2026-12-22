@@ -14,8 +14,8 @@ product, not just the implementation.
   repo's own checker config approves (`remove` entries in `.comment-checker.json`
   / `.test-checker.json`) may be deleted; the plugin tuple selects the mode and
   the policy tier, never the approvals. `auto_fix: "propose"` passes
-  `--propose` and writes nothing; the comment guard reports the proposal, the
-  test guard's summary is still dropped (roadmap E1).
+  `--propose` and writes nothing; both guards render the checker's cleanup
+  summary (the test guard surfaces test-checker's `cleanup pass` block).
 - Fail-open everywhere: an internal guard error is swallowed and logged, so a
   guard defect cannot prevent the agent's action. This is a quality guard, not a
   security guard.
@@ -54,9 +54,10 @@ product, not just the implementation.
   observable precedence is environment > tuple. Env vars mirror tuple options
   per guard, prefixed `COMMENT_GUARD_` and `TEST_GUARD_` (`COMMENT_CHECKER_` is
   the legacy alias of the first and stays accepted).
-- Options live in the plugin tuple because OpenCode drops unknown top-level
-  keys. The plugin never writes another plugin's config; a future config-hook
-  contribution merges keys instead of overwriting the host's.
+- Options live in the plugin entry (V2 `plugins` entry's `options` object, or
+  the V1 tuple) because OpenCode drops unknown top-level keys. The plugin never
+  writes another plugin's config; a future config-hook contribution merges keys
+  instead of overwriting the host's.
 - Both guards are configured the same way: one option name and one default per
   shared concept (`enabled`, `tools`, `timeout_ms`, `auto_fix`, `strip_policy`,
   `min_confidence`, `max_warnings_per_file`, `dedup_window_ms`, `custom_prompt`,

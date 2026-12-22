@@ -62,23 +62,6 @@ test("engine binary uses the binary findings when it succeeds", async () => {
   expect(result.findings?.some(finding => finding.rule === "skip-focus-added" && finding.severity === "warn")).toBe(true)
 })
 
-test("engine binary hides Low-confidence findings and keeps Medium/High", async () => {
-  const engine = createTestEngineAnalyzer(
-    () => engineConfig(),
-    async () => ({
-      kind: "findings",
-      findings: [
-        { file: "/work/a.test.ts", line: 2, rule: "weakened-assertion", message: "low telemetry", confidence: "low" },
-        { file: "/work/a.test.ts", line: 3, rule: "focus-added", message: "high signal", confidence: "high" },
-      ],
-    }),
-  )
-
-  const result = await engine.analyze(ctx(change("it.only('a', () => {\n  expect(1).toBe(1)\n})\n")))
-  expect(result.findings?.some(finding => finding.rule === "weakened-assertion")).toBe(false)
-  expect(result.findings?.some(finding => finding.rule === "focus-added")).toBe(true)
-})
-
 test("engine binary falls back to the regex rules when the binary is unavailable", async () => {
   const engine = createTestEngineAnalyzer(() => engineConfig(), async () => ({ kind: "fallback" }))
 
@@ -305,15 +288,15 @@ test("passes strip options from auto_fix and strip_policy to the runner", async 
   expect(seen).toEqual([{ strip: true, propose: false, stripPolicy: "aggressive" }])
 })
 
-test("min_confidence floor filters binary findings: low shows them, medium hides Low", async () => {
+test("trusts the binary for its confidence floor on binary findings", async () => {
   const lowFinding = { file: "/work/a.test.ts", line: 2, rule: "echo-test", message: "echo test", confidence: "low" }
-  for (const [minConfidence, expected] of [["low", 1], ["medium", 0]] as const) {
+  for (const minConfidence of ["low", "medium"] as const) {
     const engine = createTestEngineAnalyzer(
       () => ({ ...engineConfig(), minConfidence }),
       async () => ({ kind: "findings", findings: [lowFinding] }),
     )
     const result = await engine.analyze(ctx(change("it('a', () => {\n  expect(1).toBe(1)\n})\n")))
-    expect(result.findings?.length ?? 0).toBe(expected)
+    expect(result.findings?.length ?? 0).toBe(1)
   }
 })
 

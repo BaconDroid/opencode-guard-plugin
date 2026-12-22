@@ -54,17 +54,20 @@ Then point your OpenCode config at the installed package, or at the built
 
 ## Configuration
 
-Options are passed as the second element of the plugin tuple; the plugin reads them from its setup context (`ctx.options`):
+On the OpenCode V2 host the plugin is an entry of the `plugins` array and its options sit in the entry's `options` object; the plugin reads them from its setup context (`ctx.options`):
 
 ```json
 {
-  "plugin": [
-    ["opencode-guard-plugin", { "comment_guard": { "custom_prompt": "DETECTED:\n{{comments}}\nFix it." } }]
+  "plugins": [
+    {
+      "package": "opencode-guard-plugin",
+      "options": { "comment_guard": { "custom_prompt": "DETECTED:\n{{comments}}\nFix it." } }
+    }
   ]
 }
 ```
 
-The two guards use the same shape: `comment_guard` and `test_guard`. `comment_checker` is the legacy name of the first key and is still accepted. Why the tuple and not a top-level key: opencode validates its config against a fixed schema, so unknown top-level keys are dropped before plugins see them. The tuple is the supported per-plugin channel and the only one this plugin reads.
+The V1 form is still accepted: `"plugin": [["opencode-guard-plugin", { "comment_guard": { ... } }]]`. The two guards use the same shape: `comment_guard` and `test_guard`. `comment_checker` is the legacy name of the first key and is still accepted. Options cannot go as unknown top-level config keys: opencode validates its config against a fixed schema and drops them before plugins see them.
 
 A full `custom_prompt` example (the plugin's warning rewritten in simple English) is in [`examples/custom-prompt.json`](examples/custom-prompt.json), with the prompt itself explained in [`docs/comment-guidelines.md`](docs/comment-guidelines.md).
 
@@ -132,15 +135,14 @@ file: it passes `--strip` (and `--propose` for `propose`) to the checker binary,
 which removes only what the repository's own checker config approves
 (`remove` entries in `.comment-checker.json` / `.test-checker.json`).
 
-Two gates must both pass before `--strip` is sent. First, an approval: the test
-guard relies on test-checker, which refuses to remove anything without a matching
-`remove` entry, and the comment guard additionally checks the git root's
-`.comment-checker.json` for a valid `remove` entry itself, because comment-checker
-treats a repo with no `remove` list as approving everything. Second, a bypass: a
-change that carries a `comment-guard:` / `comment-checker:` / `test-guard:` /
+Two gates must both pass before anything is removed. First, an approval: both
+checker binaries fail closed, so without a matching `remove` entry in the git
+root's `.comment-checker.json` / `.test-checker.json` they remove nothing and
+keep every flagged item awaiting approval. Second, a bypass: a change that
+carries a `comment-guard:` / `comment-checker:` / `test-guard:` /
 `test-checker:` marker, or whose on-disk file carries one outside the edited
-snippet, never reaches the removal pass. When no approval exists every flagged
-item is kept and reported.
+snippet, never reaches the removal pass. Both guards render the checker's
+cleanup summary (`removed:` / `proposed:` lines) when one is produced.
 
 ## Detection
 
@@ -277,10 +279,12 @@ applies to every listed binary id unless that id is configured itself:
 | `weakened-config` | `gate-weakened`, `harness-edited` | the regex flagged gate bypasses (`@ts-nocheck`, `--no-verify`, `ruff: noqa`), coverage gates (`fail_under=0`/lowered), and config files; it had no retry or numeric-tolerance pattern |
 
 Findings are also gated by the configured confidence floor (`min_confidence`,
-default `medium` for this guard): the binary receives `--min-confidence` and the
-plugin applies the same floor to its findings, so only `medium`/`high` findings
-reach the tool output by default (each is shown with its `(confidence: ...)`).
-Set `min_confidence: "low"` to surface the low-tier findings too.
+default `medium` for this guard): the binary receives `--min-confidence` and
+applies it to both its findings and its removal candidates, so only
+`medium`/`high` findings reach the tool output by default (each is shown with
+its `(confidence: ...)`). Set `min_confidence: "low"` to surface the low-tier
+findings too. The plugin applies the same floor only to the in-process regex
+fallback; binary findings are trusted as reported.
 
 The rule-id check is **advisory, not a required check**. CI runs it with
 `continue-on-error: true` after cloning tc main, so a stale checkout of the
@@ -451,10 +455,11 @@ opencode-guard-plugin guard audit [--scope comments|tests|both] [--paths a,b] [-
 opencode-guard-plugin guard cleanup [--propose | --dry-run] [--paths a,b] [--strip-policy <level>]
 ```
 
-`guard validate-config` reads the tuple options object - the same object passed
-as the plugin's second tuple element (`{ "comment_guard": {...},
-"test_guard": {...} }`; the legacy `comment_checker` key is accepted), not a full opencode config (a config containing
-`plugin` and other top-level keys would validate vacuously).
+`guard validate-config` reads the guard options object (`{ "comment_guard": {...},
+"test_guard": {...} }`; the legacy `comment_checker` key is accepted), the flat
+comment-guard form (`{ "auto_fix": "propose" }`), or a V2 plugin entry
+(`{ "package": "...", "options": { ... } }`). Unknown top-level keys are
+rejected; a full opencode config is not the input shape.
 
 `--include-advisory` includes advisory-severity rules in `check` and `audit`
 output (they are hidden by default).

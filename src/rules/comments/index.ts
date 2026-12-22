@@ -14,7 +14,6 @@ import { detectLanguage, diffLines, firstString, isCommentLine, readFileIfExists
 import { appendGuardMessage, didNotRunMessage } from "../../core/feedback"
 import { matchPathFilter } from "../../core/glob"
 import { extractAfterChanges, fileHasBypass, fileHasDisableMarker, outputFailed, REMOVAL_BLOCKING_MARKERS, resolveGuardConfig, SessionOnce } from "../../core/guard-lifecycle"
-import { hasRemovalApproval } from "../../core/removal-approval"
 import { PendingCallStore, type PendingToolCall } from "../../core/pending"
 import { formatBypassNote, renderAnalyzerResults, renderBypassFooter } from "../../core/result-pipeline"
 import { isTriggeredTool } from "../../core/triggers"
@@ -137,7 +136,6 @@ export function createCommentBinaryAnalyzer(
         autoFix !== "off" &&
         ctx.strip !== false &&
         typeof filePath === "string" &&
-        hasRemovalApproval(filePath) &&
         !fileHasBypass(filePath, REMOVAL_BLOCKING_MARKERS)
       const result = await run(hookInput, {
         cliPath: cliPath ?? undefined,

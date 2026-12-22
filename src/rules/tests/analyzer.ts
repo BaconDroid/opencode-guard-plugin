@@ -169,7 +169,7 @@ function binaryToFindings(
   sessionID: string,
   minConfidence: MinConfidence | undefined,
 ): Finding[] {
-  return findings.filter(finding => passesFloor(finding.confidence, minConfidence)).map(finding => ({
+  return findings.map(finding => ({
     rule: finding.rule,
     filePath: change.filePath,
     line: finding.line,
@@ -250,7 +250,11 @@ export function createTestEngineAnalyzer(
           const findings = binaryToFindings(outcome.findings, change, config.checks, ctx.sessionID, config.minConfidence).filter(
             finding => !bypass.fileDisabled && !bypass.covers(finding.line),
           )
-          return { findings, bypasses: bypass.notes }
+          return {
+            findings,
+            bypasses: bypass.notes,
+            ...(outcome.summary ? { summary: outcome.summary } : {}),
+          }
         }
         if (outcome?.kind === "did-not-run") return fallbackWithNotice(outcome.reason)
         if (outcome?.kind === "fallback") {

@@ -67,6 +67,6 @@ export interface TestCheckerFinding {
 //   did-not-run -> no check happened (missing/non-executable binary, spawn
 //                  failure, timeout, or an exit code other than 0/2)
 export type TestCheckerResult =
-  | { kind: "findings"; findings: TestCheckerFinding[] }
+  | { kind: "findings"; findings: TestCheckerFinding[]; summary?: string }
   | { kind: "fallback" }
   | { kind: "did-not-run"; reason: string }

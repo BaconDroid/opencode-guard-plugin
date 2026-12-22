@@ -40,6 +40,8 @@ export interface AnalyzerResult {
   fallbackUsed?: boolean
   // Message queued for the next tool call (idle analyzers).
   note?: string
+  // Checker cleanup-pass summary (test-checker --strip), appended to the output.
+  summary?: string
 }
 
 export interface Analyzer {
