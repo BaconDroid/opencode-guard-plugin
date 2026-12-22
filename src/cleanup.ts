@@ -8,7 +8,6 @@
 // rewritten instead of failing the command or throwing into the host.
 
 import { tool } from "@opencode-ai/plugin"
-import { spawnSync } from "node:child_process"
 import { existsSync, readFileSync } from "node:fs"
 import { relative } from "node:path"
 import { isSecretFile, listRepositoryFiles } from "./audit"
@@ -17,7 +16,7 @@ import type { StripPolicy } from "./core/config"
 import { detectLanguage, isSupportedLanguage } from "./core/diff"
 import type { ResolvedTestGuard } from "./core/dispatch"
 import { REMOVAL_BLOCKING_MARKERS, textHasBypass, tryResolveConfig } from "./core/guard-lifecycle"
-import { escapeCell } from "./core/text"
+import { appendSection, escapeCell } from "./core/text"
 import { runProcess } from "./core/runner"
 import { isHarnessPath, isSelectedTestPath, isTestConfigPath } from "./rules/tests/patterns"
 import type { HookInput } from "./types"
@@ -31,8 +30,6 @@ const CLEANUP_TIMEOUT_MS = 30_000
 const SUMMARY_MARKER = "[test-checker] cleanup pass"
 const SUMMARY_LINE = /\[test-checker\] cleanup pass(?: \(([a-z]+)\))?:/
 
-// `--strip` first shipped in test-checker 0.4.0 (v0.3.x has no cleanup summary).
-const STRIP_CAPABLE_VERSION = [0, 4, 0]
 const REMOVED_LINE = /^\s+(?:removed|proposed): (.+) \[([^\]]+)\]\s*$/
 const KEPT_LINE = /^\s+kept awaiting approval: (.+) \[([^\]]+)\]\s*$/
 const NOTE_LINE = /^\s+note: (.+)\s*$/
@@ -75,7 +72,6 @@ export interface CleanupReport {
   skipped: string[]
   binaryAvailable: boolean
   unsupported: boolean
-  version?: string
   generatedAt: string
   stripPolicy: StripPolicy
   // The policy the binary echoed back, when it echoes one at all: a build that
@@ -199,25 +195,6 @@ function display(filePath: string, directory: string): string {
   return relative(directory, filePath) || filePath
 }
 
-
-function readVersion(binaryPath: string): string | undefined {
-  const result = spawnSync(binaryPath, ["--version"], { encoding: "utf8", timeout: 5_000 })
-  if (result.error || typeof result.stdout !== "string") return undefined
-  const match = /(\d+)\.(\d+)\.(\d+)/.exec(result.stdout)
-  return match ? match[0] : undefined
-}
-
-
-function meetsVersion(version: string, floor: number[]): boolean {
-  const parts = version.split(".").map(Number)
-  for (let index = 0; index < floor.length; index += 1) {
-    const have = parts[index] ?? 0
-    const need = floor[index] ?? 0
-    if (have !== need) return have > need
-  }
-  return true
-}
-
 export async function collectCleanup(options: CleanupOptions, deps: CleanupDeps = {}): Promise<CleanupReport> {
   const directory = options.directory
   const testPatterns = options.testPatterns ?? []
@@ -318,9 +295,6 @@ export async function collectCleanup(options: CleanupOptions, deps: CleanupDeps 
 
   const missingSummary = files.length > 0 && files.every(file => !file.summary && !file.error)
   const reportedPolicy = files.find(file => file.policy)?.policy
-  // Only a binary that never produced a summary pays the version probe; a capable
-  // binary keeps exactly one invocation per file.
-  const version = missingSummary ? readVersion(binaryPath) : undefined
 
   return {
     directory,
@@ -328,7 +302,6 @@ export async function collectCleanup(options: CleanupOptions, deps: CleanupDeps 
     skipped,
     binaryAvailable: true,
     unsupported: missingSummary,
-    version,
     generatedAt: new Date().toISOString(),
     stripPolicy: policy,
     ...(reportedPolicy ? { reportedPolicy } : {}),
@@ -347,16 +320,6 @@ export function renderCleanup(report: CleanupReport): string {
   const kept = report.files.reduce((count, file) => count + file.kept.length, 0)
 
   if (!report.binaryAvailable) {
-    if (report.unsupported && report.version !== undefined) {
-      const belowFloor = !meetsVersion(report.version, STRIP_CAPABLE_VERSION)
-      lines.push(
-        belowFloor
-          ? `test-checker ${report.version} predates \`--strip\`; install test-checker ${STRIP_CAPABLE_VERSION.join(".")} or newer. Nothing was rewritten.`
-          : `test-checker ${report.version} did not report a cleanup pass; nothing was rewritten.`,
-      )
-      appendSkipped(lines, report.skipped)
-      return lines.join("\n")
-    }
     lines.push("No test-checker binary available; nothing was checked or rewritten.")
     appendSkipped(lines, report.skipped)
     return lines.join("\n")
@@ -416,24 +379,27 @@ export function renderCleanup(report: CleanupReport): string {
 
   const errors = report.files.filter(file => file.error)
   const noSummary = report.files.filter(file => !file.summary && !file.error)
-  for (const section of [
-    { heading: "Notes", bullets: report.files.filter(file => file.note).map(file => `- \`${file.display}\`: ${file.note}`) },
-    { heading: "Files that could not be cleaned", bullets: errors.map(file => `- \`${file.display}\`: ${file.error}`) },
-    {
-      heading: "No cleanup summary",
-      intro: "These files got no cleanup summary from the binary, which happens when it predates `--strip`. Nothing was rewritten.",
-      bullets: noSummary.map(file => `- \`${file.display}\``),
-    },
-    {
-      heading: "Warnings",
-      bullets: report.files.filter(file => file.warning).map(file => `- \`${file.display}\`: warning: ${file.warning}`),
-    },
-  ]) {
-    if (section.bullets.length === 0) continue
-    lines.push(`## ${section.heading}`, "")
-    if (section.intro) lines.push(section.intro)
-    lines.push(...section.bullets, "")
-  }
+  appendSection(
+    lines,
+    "Notes",
+    report.files.filter(file => file.note).map(file => `- \`${file.display}\`: ${file.note}`),
+  )
+  appendSection(
+    lines,
+    "Files that could not be cleaned",
+    errors.map(file => `- \`${file.display}\`: ${file.error}`),
+  )
+  appendSection(
+    lines,
+    "No cleanup summary",
+    noSummary.map(file => `- \`${file.display}\``),
+    "These files got no cleanup summary from the binary, which happens when it predates `--strip`. Nothing was rewritten.",
+  )
+  appendSection(
+    lines,
+    "Warnings",
+    report.files.filter(file => file.warning).map(file => `- \`${file.display}\`: warning: ${file.warning}`),
+  )
 
   if (removed === 0 && kept === 0 && errors.length === 0 && noSummary.length === 0) {
     lines.push("No cleanup candidates. Nothing to clean up.")

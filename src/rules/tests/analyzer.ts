@@ -4,11 +4,11 @@
 
 import type { AutoFix, MinConfidence, Severity, StripPolicy } from "../../core/config"
 import type { Finding } from "../../core/feedback"
-import type { Analyzer, AnalyzerContext, TestCheckerRunner } from "../../core/analyzer"
+import type { Analyzer, TestCheckerRunner } from "../../core/analyzer"
 import { applyBypass, bypassMatchers } from "../../core/bypass"
 import { stripComments, type ExtractedChange } from "../../core/diff"
-import type { HookInput, TestCheckerFinding, TestCheckerResult } from "../../types"
-import { runTestChecker, testCheckerHookInput } from "../../cli"
+import type { TestCheckerFinding, TestCheckerResult } from "../../types"
+import { changeTestCheckerHookInput, runTestChecker } from "../../cli"
 import { isHarnessPath, isTestConfigPath, isTestPath } from "./patterns"
 import { resolveRuleSeverity } from "./rule-ids"
 
@@ -30,28 +30,6 @@ export interface TestEngineConfig {
   stripPolicy?: StripPolicy
   directory?: string
   timeoutMs?: number
-}
-
-// Reconstructs the hook payload the test-checker binary expects from an
-// extracted change: a new file is a `Write`, anything else an `Edit`.
-// `isTestFile` is the plugin's classification: harness/config paths are sent as
-// non-test so the binary reaches its `harness-edited`/`gate-weakened` branch
-// instead of the test-file analysis.
-function buildTestCheckerInput(change: ExtractedChange, ctx: AnalyzerContext, isTestFile: boolean, cwd: string): HookInput {
-  const toolInput: HookInput["tool_input"] = { file_path: change.filePath }
-  let toolName: string
-  if (change.isNew) {
-    toolName = "Write"
-    toolInput.content = change.newText
-  } else {
-    toolName = "Edit"
-    toolInput.old_string = change.oldText
-    toolInput.new_string = change.newText
-  }
-  // The plugin already classified the path; the binary honors this so custom
-  // `test_patterns` cannot cause a false negative. Harness paths are not test
-  // files, and the binary only runs its harness rules when this is false.
-  return testCheckerHookInput({ sessionID: ctx.sessionID, toolName, cwd, isTestFile, toolInput })
 }
 
 // The excerpt shown to the user: the offending source line (comment-stripped,
@@ -91,8 +69,6 @@ export function createTestEngineAnalyzer(
   run: TestCheckerRunner = runTestChecker,
 ): Analyzer {
   return {
-    id: "test-engine",
-    trigger: "after",
     isEnabled: () => getConfig().enabled,
     analyze: async ctx => {
       const change = ctx.change
@@ -114,7 +90,11 @@ export function createTestEngineAnalyzer(
         const autoFix = config.autoFix ?? "off"
         const strip = autoFix !== "off" && ctx.strip !== false
         outcome = await run(
-          buildTestCheckerInput(change, ctx, isTestFile && !isHarnessFile && !isConfigFile, config.directory ?? process.cwd()),
+          changeTestCheckerHookInput(change, {
+            sessionID: ctx.sessionID,
+            cwd: config.directory ?? process.cwd(),
+            isTestFile: isTestFile && !isHarnessFile && !isConfigFile,
+          }),
           {
             strip,
             propose: strip && autoFix === "propose",

@@ -13,7 +13,7 @@ import { detectLanguage, isSupportedLanguage, readFileIfExists, type Language } 
 import type { ResolvedTestGuard } from "./core/dispatch"
 import { matchesGlob } from "./core/glob"
 import { tryResolveConfig } from "./core/guard-lifecycle"
-import { decodeXml, escapeCell, parseXmlAttributes } from "./core/text"
+import { appendSection, decodeXml, escapeCell, parseXmlAttributes } from "./core/text"
 import { detectTestCommand } from "./core/test-command"
 import {
   PLACEHOLDER_PATTERN,
@@ -325,18 +325,18 @@ export function renderAudit(report: AuditReport, format: "markdown" | "json" = "
     lines.push("")
   }
 
-  if (report.skipped.length > 0) {
-    lines.push("## Skipped")
-    lines.push("")
-    for (const skipped of report.skipped) lines.push(`- ${skipped}`)
-    lines.push("")
-  }
+  appendSection(
+    lines,
+    "Skipped",
+    report.skipped.map(skipped => `- ${skipped}`),
+  )
 
+  appendSection(
+    lines,
+    "Did not run",
+    report.didNotRun.map(reason => `- ${reason}`),
+  )
   if (report.didNotRun.length > 0) {
-    lines.push("## Did not run")
-    lines.push("")
-    for (const reason of report.didNotRun) lines.push(`- ${reason}`)
-    lines.push("")
     lines.push("Nothing below is evidence of a clean file: the check never ran.")
     lines.push("")
   }

@@ -359,6 +359,14 @@ async function runProcess(args, options = {}) {
 
 // src/core/text.ts
 var TRUNCATED_CELL = 120;
+function appendSection(lines, heading, bullets, intro) {
+  if (bullets.length === 0)
+    return;
+  lines.push(`## ${heading}`, "");
+  if (intro)
+    lines.push(intro);
+  lines.push(...bullets, "");
+}
 function safeCodePoint(codePoint) {
   return Number.isFinite(codePoint) && codePoint >= 0 && codePoint <= 1114111 ? String.fromCodePoint(codePoint) : "\uFFFD";
 }
@@ -400,6 +408,25 @@ function testCheckerHookInput(options) {
     is_test_file: options.isTestFile,
     tool_input: options.toolInput
   };
+}
+function changeTestCheckerHookInput(change, options) {
+  const toolInput = { file_path: change.filePath };
+  let toolName;
+  if (change.isNew) {
+    toolName = "Write";
+    toolInput.content = change.newText;
+  } else {
+    toolName = "Edit";
+    toolInput.old_string = change.oldText;
+    toolInput.new_string = change.newText;
+  }
+  return testCheckerHookInput({
+    sessionID: options.sessionID,
+    toolName,
+    cwd: options.cwd,
+    isTestFile: options.isTestFile,
+    toolInput
+  });
 }
 function createBinaryResolver(spec) {
   let resolvedPath = null;
@@ -541,21 +568,34 @@ async function staleBinaryReason(binaryPath, binaryName, expectedVersion, timeou
 function didNotRunComment(reason) {
   return { hasComments: false, message: "", didNotRun: { reason } };
 }
-async function runCommentChecker(input, options = {}) {
-  const binaryPath = options.cliPath ?? getCommentCheckerPathSync();
+async function binaryPreamble(options) {
+  const { binaryPath, binaryName } = options;
   if (!binaryPath) {
-    debugLog2("comment-checker binary not found");
-    return didNotRunComment("binary not found");
+    debugLog2(`${binaryName} binary not found`);
+    return { reason: "binary not found" };
   }
   if (!existsSync2(binaryPath)) {
-    debugLog2("comment-checker binary does not exist:", binaryPath);
-    return didNotRunComment(`binary not found at ${binaryPath}`);
+    debugLog2(`${binaryName} binary does not exist:`, binaryPath);
+    return { reason: `binary not found at ${binaryPath}` };
   }
-  const stale = await staleBinaryReason(binaryPath, "comment-checker", options.expectedVersion ?? getCommentCheckerVersionFromCachePath(binaryPath), options.timeoutMs);
+  const stale = await staleBinaryReason(binaryPath, binaryName, options.expectedVersion ?? options.cacheVersion(binaryPath), options.timeoutMs);
   if (stale) {
     debugLog2(stale);
-    return didNotRunComment(stale);
+    return { reason: stale };
   }
+  return { binaryPath };
+}
+async function runCommentChecker(input, options = {}) {
+  const preamble = await binaryPreamble({
+    binaryName: "comment-checker",
+    binaryPath: options.cliPath ?? getCommentCheckerPathSync(),
+    expectedVersion: options.expectedVersion,
+    cacheVersion: getCommentCheckerVersionFromCachePath,
+    timeoutMs: options.timeoutMs
+  });
+  if ("reason" in preamble)
+    return didNotRunComment(preamble.reason);
+  const { binaryPath } = preamble;
   const jsonInput = JSON.stringify(input);
   debugLog2("running comment-checker for", input.tool_name, input.tool_input.file_path ?? "", `${jsonInput.length} bytes`);
   const args = [binaryPath];
@@ -626,20 +666,16 @@ function parseTestCheckerFindings(stderr, fallbackFile) {
   return findings.length > 0 ? findings : null;
 }
 async function runTestChecker(input, options = {}) {
-  const binaryPath = options.cliPath ?? getTestCheckerPathSync();
-  if (!binaryPath) {
-    debugLog2("test-checker binary not found");
-    return { kind: "did-not-run", reason: "binary not found" };
-  }
-  if (!existsSync2(binaryPath)) {
-    debugLog2("test-checker binary does not exist:", binaryPath);
-    return { kind: "did-not-run", reason: `binary not found at ${binaryPath}` };
-  }
-  const stale = await staleBinaryReason(binaryPath, "test-checker", options.expectedVersion ?? getTestCheckerVersionFromCachePath(binaryPath), options.timeoutMs);
-  if (stale) {
-    debugLog2(stale);
-    return { kind: "did-not-run", reason: stale };
-  }
+  const preamble = await binaryPreamble({
+    binaryName: "test-checker",
+    binaryPath: options.cliPath ?? getTestCheckerPathSync(),
+    expectedVersion: options.expectedVersion,
+    cacheVersion: getTestCheckerVersionFromCachePath,
+    timeoutMs: options.timeoutMs
+  });
+  if ("reason" in preamble)
+    return { kind: "did-not-run", reason: preamble.reason };
+  const { binaryPath } = preamble;
   const jsonInput = JSON.stringify(input);
   debugLog2("running test-checker for", input.tool_name, input.tool_input.file_path ?? "", `${jsonInput.length} bytes`);
   const args = [binaryPath, ...removalArgs(options), ...minConfidenceArgs(options)];
@@ -650,16 +686,8 @@ async function runTestChecker(input, options = {}) {
   }
   const { stdout, stderr, exitCode } = outcome;
   debugLog2("test-checker exit code:", exitCode, "stdout length:", stdout.length, "stderr length:", stderr.length);
-  if (exitCode === 0) {
-    const summary = parseCleanupSummary(stderr);
-    const withheld = parseWithheldNotice(stderr);
-    return {
-      kind: "findings",
-      findings: [],
-      ...summary ? { summary } : {},
-      ...withheld ? { withheld } : {}
-    };
-  }
+  if (exitCode === 0)
+    return findingsResult([], stderr);
   if (exitCode !== 2) {
     debugLog2("unexpected test-checker exit code:", exitCode, "stderr:", firstLine(stderr));
     const detail = firstLine(stderr);
@@ -670,6 +698,9 @@ async function runTestChecker(input, options = {}) {
     debugLog2("no parseable <finding> in test-checker stderr");
     return { kind: "did-not-run", reason: "exited with code 2 but output could not be parsed" };
   }
+  return findingsResult(findings, stderr);
+}
+function findingsResult(findings, stderr) {
   const summary = parseCleanupSummary(stderr);
   const withheld = parseWithheldNotice(stderr);
   return {
@@ -1279,25 +1310,6 @@ function isMovedTest(change, addedByFile) {
       return false;
   return true;
 }
-function testCheckerPayload(change, directory, isTestFile) {
-  const toolInput = { file_path: change.filePath };
-  let toolName;
-  if (change.isNew) {
-    toolName = "Write";
-    toolInput.content = change.newText;
-  } else {
-    toolName = "Edit";
-    toolInput.old_string = change.oldText;
-    toolInput.new_string = change.newText;
-  }
-  return testCheckerHookInput({
-    sessionID: "guard-check",
-    toolName,
-    cwd: directory,
-    isTestFile,
-    toolInput
-  });
-}
 function renderCheckReport(header, didNotRun, body) {
   const notes = [];
   if (didNotRun.size > 0) {
@@ -1328,7 +1340,11 @@ async function runDiffCheck(options, deps = {}) {
     const file = relative2(directory, change.filePath) || change.filePath;
     let outcome;
     try {
-      outcome = await runTest(testCheckerPayload(change, directory, isTestFileForAnalysis(change.filePath, testPatterns)), { minConfidence });
+      outcome = await runTest(changeTestCheckerHookInput(change, {
+        sessionID: "guard-check",
+        cwd: directory,
+        isTestFile: isTestFileForAnalysis(change.filePath, testPatterns)
+      }), { minConfidence });
     } catch (error) {
       didNotRun.add(`${file}: ${error instanceof Error ? error.message : "test-checker failed"}`);
       continue;
@@ -1896,19 +1912,9 @@ function renderAudit(report, format = "markdown") {
     }
     lines.push("");
   }
-  if (report.skipped.length > 0) {
-    lines.push("## Skipped");
-    lines.push("");
-    for (const skipped of report.skipped)
-      lines.push(`- ${skipped}`);
-    lines.push("");
-  }
+  appendSection(lines, "Skipped", report.skipped.map((skipped) => `- ${skipped}`));
+  appendSection(lines, "Did not run", report.didNotRun.map((reason) => `- ${reason}`));
   if (report.didNotRun.length > 0) {
-    lines.push("## Did not run");
-    lines.push("");
-    for (const reason of report.didNotRun)
-      lines.push(`- ${reason}`);
-    lines.push("");
     lines.push("Nothing below is evidence of a clean file: the check never ran.");
     lines.push("");
   }
@@ -1987,13 +1993,11 @@ async function runAudit(options, deps = {}) {
 
 // src/cleanup.ts
 import { tool as tool2 } from "@opencode-ai/plugin";
-import { spawnSync } from "child_process";
 import { existsSync as existsSync5, readFileSync as readFileSync5 } from "fs";
 import { relative as relative4 } from "path";
 var CLEANUP_TIMEOUT_MS = 30000;
 var SUMMARY_MARKER = "[test-checker] cleanup pass";
 var SUMMARY_LINE = /\[test-checker\] cleanup pass(?: \(([a-z]+)\))?:/;
-var STRIP_CAPABLE_VERSION = [0, 4, 0];
 var REMOVED_LINE = /^\s+(?:removed|proposed): (.+) \[([^\]]+)\]\s*$/;
 var KEPT_LINE = /^\s+kept awaiting approval: (.+) \[([^\]]+)\]\s*$/;
 var NOTE_LINE = /^\s+note: (.+)\s*$/;
@@ -2072,23 +2076,6 @@ async function resolveBinary(cliPath) {
 }
 function display2(filePath, directory) {
   return relative4(directory, filePath) || filePath;
-}
-function readVersion(binaryPath) {
-  const result = spawnSync(binaryPath, ["--version"], { encoding: "utf8", timeout: 5000 });
-  if (result.error || typeof result.stdout !== "string")
-    return;
-  const match = /(\d+)\.(\d+)\.(\d+)/.exec(result.stdout);
-  return match ? match[0] : undefined;
-}
-function meetsVersion(version, floor) {
-  const parts = version.split(".").map(Number);
-  for (let index = 0;index < floor.length; index += 1) {
-    const have = parts[index] ?? 0;
-    const need = floor[index] ?? 0;
-    if (have !== need)
-      return have > need;
-  }
-  return true;
 }
 async function collectCleanup(options, deps = {}) {
   const directory = options.directory;
@@ -2181,14 +2168,12 @@ async function collectCleanup(options, deps = {}) {
   }
   const missingSummary = files.length > 0 && files.every((file) => !file.summary && !file.error);
   const reportedPolicy = files.find((file) => file.policy)?.policy;
-  const version = missingSummary ? readVersion(binaryPath) : undefined;
   return {
     directory,
     files,
     skipped,
     binaryAvailable: true,
     unsupported: missingSummary,
-    version,
     generatedAt: new Date().toISOString(),
     stripPolicy: policy,
     ...reportedPolicy ? { reportedPolicy } : {},
@@ -2204,13 +2189,6 @@ function renderCleanup(report) {
   const removed = report.files.reduce((count, file) => count + file.removed.length, 0);
   const kept = report.files.reduce((count, file) => count + file.kept.length, 0);
   if (!report.binaryAvailable) {
-    if (report.unsupported && report.version !== undefined) {
-      const belowFloor = !meetsVersion(report.version, STRIP_CAPABLE_VERSION);
-      lines.push(belowFloor ? `test-checker ${report.version} predates \`--strip\`; install test-checker ${STRIP_CAPABLE_VERSION.join(".")} or newer. Nothing was rewritten.` : `test-checker ${report.version} did not report a cleanup pass; nothing was rewritten.`);
-      appendSkipped(lines, report.skipped);
-      return lines.join(`
-`);
-    }
     lines.push("No test-checker binary available; nothing was checked or rewritten.");
     appendSkipped(lines, report.skipped);
     return lines.join(`
@@ -2250,26 +2228,10 @@ function renderCleanup(report) {
   }
   const errors = report.files.filter((file) => file.error);
   const noSummary = report.files.filter((file) => !file.summary && !file.error);
-  for (const section of [
-    { heading: "Notes", bullets: report.files.filter((file) => file.note).map((file) => `- \`${file.display}\`: ${file.note}`) },
-    { heading: "Files that could not be cleaned", bullets: errors.map((file) => `- \`${file.display}\`: ${file.error}`) },
-    {
-      heading: "No cleanup summary",
-      intro: "These files got no cleanup summary from the binary, which happens when it predates `--strip`. Nothing was rewritten.",
-      bullets: noSummary.map((file) => `- \`${file.display}\``)
-    },
-    {
-      heading: "Warnings",
-      bullets: report.files.filter((file) => file.warning).map((file) => `- \`${file.display}\`: warning: ${file.warning}`)
-    }
-  ]) {
-    if (section.bullets.length === 0)
-      continue;
-    lines.push(`## ${section.heading}`, "");
-    if (section.intro)
-      lines.push(section.intro);
-    lines.push(...section.bullets, "");
-  }
+  appendSection(lines, "Notes", report.files.filter((file) => file.note).map((file) => `- \`${file.display}\`: ${file.note}`));
+  appendSection(lines, "Files that could not be cleaned", errors.map((file) => `- \`${file.display}\`: ${file.error}`));
+  appendSection(lines, "No cleanup summary", noSummary.map((file) => `- \`${file.display}\``), "These files got no cleanup summary from the binary, which happens when it predates `--strip`. Nothing was rewritten.");
+  appendSection(lines, "Warnings", report.files.filter((file) => file.warning).map((file) => `- \`${file.display}\`: warning: ${file.warning}`));
   if (removed === 0 && kept === 0 && errors.length === 0 && noSummary.length === 0) {
     lines.push("No cleanup candidates. Nothing to clean up.");
   }

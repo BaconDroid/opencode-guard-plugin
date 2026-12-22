@@ -4,11 +4,11 @@
 import { existsSync, readFileSync } from "node:fs"
 import { isAbsolute, join, relative } from "node:path"
 import {
+  changeTestCheckerHookInput,
   commentHookInput,
   getCommentCheckerPath,
   runCommentChecker,
   runTestChecker,
-  testCheckerHookInput,
 } from "../cli"
 import type { TestCheckerRunner } from "./analyzer"
 import { extractChange, isSupportedLanguage, stripComments, type ExtractedChange, type Language } from "./diff"
@@ -21,7 +21,7 @@ import {
   isTestFileForAnalysis,
 } from "../rules/tests/patterns"
 import { buildRuleChecks } from "../rules/tests/rule-ids"
-import type { CheckResult, HookInput, TestCheckerResult } from "../types"
+import type { CheckResult, TestCheckerResult } from "../types"
 
 function run(args: string[], cwd: string): { stdout: string; exitCode: number } {
   const result = Bun.spawnSync(args, { cwd, stdout: "pipe", stderr: "ignore" })
@@ -138,26 +138,6 @@ export interface DiffCheckDeps {
   runTest?: TestCheckerRunner
 }
 
-function testCheckerPayload(change: ExtractedChange, directory: string, isTestFile: boolean): HookInput {
-  const toolInput: HookInput["tool_input"] = { file_path: change.filePath }
-  let toolName: string
-  if (change.isNew) {
-    toolName = "Write"
-    toolInput.content = change.newText
-  } else {
-    toolName = "Edit"
-    toolInput.old_string = change.oldText
-    toolInput.new_string = change.newText
-  }
-  return testCheckerHookInput({
-    sessionID: "guard-check",
-    toolName,
-    cwd: directory,
-    isTestFile,
-    toolInput,
-  })
-}
-
 function renderCheckReport(header: string, didNotRun: Set<string>, body: string | undefined): string {
   const notes: string[] = []
   if (didNotRun.size > 0) {
@@ -190,7 +170,11 @@ export async function runDiffCheck(options: DiffCheckOptions, deps: DiffCheckDep
     let outcome: TestCheckerResult
     try {
       outcome = await runTest(
-        testCheckerPayload(change, directory, isTestFileForAnalysis(change.filePath, testPatterns)),
+        changeTestCheckerHookInput(change, {
+          sessionID: "guard-check",
+          cwd: directory,
+          isTestFile: isTestFileForAnalysis(change.filePath, testPatterns),
+        }),
         { minConfidence },
       )
     } catch (error) {

@@ -10,21 +10,30 @@ Goal unchanged: remove duplication/dead code, reduce line count, preserve behavi
 public contracts (plugin options/env precedence, hook XML contract, parity-locked shared
 files, AGENTS test gate). No feature or algorithmic changes in Phase 1.
 
-## Status: implemented and merged in pass 1 (2026-12-22)
+## Status: pass 1 landed; remaining slices implemented in follow-up (2026-12-22)
 
-All slices except GP11 (single-analyzer registry, deliberately left: med risk) and GD8
-(contract scripts, low value) were implemented on this base and landed as:
+Pass 1 landed:
 
-- plugin `refactor(phase1)` commit (GP1-GP10, GD1-GD7, GD9-GD12, dist cleanup)
+- plugin `refactor(phase1)` commit (GP1-GP4, GP6-GP10, GD2-GD7, GD9-GD11, dist cleanup;
+  GP5, GD1 and GD12 were listed in that commit but left unfinished)
 - comment-checker `refactor(phase1)` (GC1-GC4)
 - test-checker `refactor(phase1)` (GT1-GT5)
 - paired parity wave: GP13 removed `parse_cached`/`parse_with_budget`/`PARSE_TIME_BUDGET`/
   `is_line_suppressed`/`is_file_suppressed` from both `engine.rs` copies (same branch name)
 
-Net line delta: plugin ~-470 source lines (34 files changed, +960/-1426 incl. dist/tests
-and docs), comment-checker -155, test-checker -17. Validation on the merged head:
-plugin typecheck + 330 tests + build + rule-id/path-predicate contracts; both binaries
-fmt/clippy/tests; `parity/check.py` OK. GP11 and GD8 remain optional follow-ups.
+Implemented in this follow-up pass on the same base: GP5 (shared binary preamble and
+findings-result builder in `cli.ts`), GD1 (dead cleanup version-floor branch and its
+synthetic tests removed), GP11 (single-analyzer `AnalyzerRegistry` collapsed to
+`runAnalyzer`), GD12 (one CI clone for both contract checks), plus sharing
+`changeTestCheckerHookInput` between the analyzer and CI, per-file call-memo caching and
+a shared `appendSection` helper, and README corrections (the language claim was corrected
+separately). GD8 remains the only optional follow-up.
+
+Net line delta: pass 1 plugin ~-470 source lines (34 files changed, +960/-1426 incl.
+dist/tests and docs), comment-checker -155, test-checker -17; follow-up plugin 14
+source/test files, +184/-277 (net -93) before dist and docs. Validation on the pass 1 merged head: plugin typecheck + 330
+tests + build + rule-id/path-predicate contracts; both binaries fmt/clippy/tests;
+`parity/check.py` OK.
 
 ## Landed since the previous analysis (do not re-propose)
 

@@ -1,7 +1,3 @@
-// Analyzer registry: one place that knows which detectors exist, when they run
-// and how their results are produced. It only orchestrates; each detector keeps
-// its own policy (budget, severity, rendering).
-//
 // Fail-open: an analyzer error is swallowed and never propagates.
 
 import type { Bypass } from "./bypass"
@@ -12,8 +8,6 @@ import type { RunTestOptions } from "../cli"
 import type { HookInput, TestCheckerResult } from "../types"
 
 const debugLog = createDebugLog("analyzer", guardDebugEnabled())
-
-export type AnalyzerTrigger = "after"
 
 export interface AnalyzerContext {
   tool: string
@@ -41,37 +35,17 @@ export interface AnalyzerResult {
 }
 
 export interface Analyzer {
-  id: string
-  trigger: AnalyzerTrigger
   isEnabled(): boolean
   analyze(ctx: AnalyzerContext): Promise<AnalyzerResult> | AnalyzerResult
 }
 
-export class AnalyzerRegistry {
-  private readonly analyzers: Analyzer[] = []
-
-  register(analyzer: Analyzer): void {
-    this.analyzers.push(analyzer)
-  }
-
-  forTrigger(trigger: AnalyzerTrigger): Analyzer[] {
-    return this.analyzers.filter(analyzer => analyzer.trigger === trigger)
-  }
-
-  // Runs every enabled analyzer for the trigger, in registration order. A
-  // disabled analyzer is skipped; an analyzer error is swallowed (fail-open)
-  // and contributes no result.
-  async run(trigger: AnalyzerTrigger, ctx: AnalyzerContext): Promise<AnalyzerResult[]> {
-    const results: AnalyzerResult[] = []
-    for (const analyzer of this.forTrigger(trigger)) {
-      try {
-        if (!analyzer.isEnabled()) continue
-        results.push(await analyzer.analyze(ctx))
-      } catch (err) {
-        debugLog(`analyzer ${analyzer.id} failed (fail-open):`, err)
-      }
-    }
-    return results
+export async function runAnalyzer(analyzer: Analyzer, ctx: AnalyzerContext): Promise<AnalyzerResult | null> {
+  try {
+    if (!analyzer.isEnabled()) return null
+    return await analyzer.analyze(ctx)
+  } catch (err) {
+    debugLog("analyzer failed (fail-open):", err)
+    return null
   }
 }
 

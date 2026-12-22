@@ -3,7 +3,6 @@ import type { ExtractedChange } from "./diff";
 import type { Finding } from "./feedback";
 import type { RunTestOptions } from "../cli";
 import type { HookInput, TestCheckerResult } from "../types";
-export type AnalyzerTrigger = "after";
 export interface AnalyzerContext {
     tool: string;
     sessionID: string;
@@ -20,15 +19,8 @@ export interface AnalyzerResult {
     notice?: string;
 }
 export interface Analyzer {
-    id: string;
-    trigger: AnalyzerTrigger;
     isEnabled(): boolean;
     analyze(ctx: AnalyzerContext): Promise<AnalyzerResult> | AnalyzerResult;
 }
-export declare class AnalyzerRegistry {
-    private readonly analyzers;
-    register(analyzer: Analyzer): void;
-    forTrigger(trigger: AnalyzerTrigger): Analyzer[];
-    run(trigger: AnalyzerTrigger, ctx: AnalyzerContext): Promise<AnalyzerResult[]>;
-}
+export declare function runAnalyzer(analyzer: Analyzer, ctx: AnalyzerContext): Promise<AnalyzerResult | null>;
 export type TestCheckerRunner = (input: HookInput, options?: RunTestOptions) => Promise<TestCheckerResult>;

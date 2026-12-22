@@ -3,7 +3,7 @@ import { renderCleanup } from "./cleanup"
 
 const generatedAt = "2026-01-01T00:00:00.000Z"
 
-function unavailableReport(version?: string) {
+function unavailableReport() {
   return {
     directory: "/repo",
     files: [],
@@ -11,7 +11,6 @@ function unavailableReport(version?: string) {
     binaryAvailable: false,
     unsupported: true,
     stripPolicy: "balanced" as const,
-    ...(version === undefined ? {} : { version }),
     generatedAt,
   }
 }
@@ -59,21 +58,7 @@ test("a capable report that echoed the configured policy adds no note", () => {
   expect(rendered).not.toContain("--strip-policy")
 })
 
-test("unsupported report names the version floor for a too-old binary", () => {
-  const rendered = renderCleanup(unavailableReport("0.3.1"))
-  expect(rendered).toContain("test-checker 0.3.1 predates")
-  expect(rendered).toContain("0.4.0 or newer")
-  expect(rendered).toContain("Nothing was rewritten")
-})
-
-test("unsupported report says the capable binary reported nothing, without a floor", () => {
-  const rendered = renderCleanup(unavailableReport("0.4.0"))
-  expect(rendered).toContain("test-checker 0.4.0 did not report a cleanup pass")
-  expect(rendered).not.toContain("predates")
-  expect(rendered).toContain("nothing was rewritten")
-})
-
-test("a report without a version keeps the generic unavailable message", () => {
+test("an unavailable report keeps the generic unavailable message", () => {
   const rendered = renderCleanup(unavailableReport())
   expect(rendered).toContain("No test-checker binary available")
 })

@@ -1,5 +1,12 @@
 const TRUNCATED_CELL = 120
 
+export function appendSection(lines: string[], heading: string, bullets: string[], intro?: string): void {
+  if (bullets.length === 0) return
+  lines.push(`## ${heading}`, "")
+  if (intro) lines.push(intro)
+  lines.push(...bullets, "")
+}
+
 function safeCodePoint(codePoint: number): string {
   return Number.isFinite(codePoint) && codePoint >= 0 && codePoint <= 0x10ffff ? String.fromCodePoint(codePoint) : "\u{FFFD}"
 }
