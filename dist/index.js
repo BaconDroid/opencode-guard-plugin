@@ -235,7 +235,14 @@ async function extractTarGz(archivePath, destDir) {
 }
 async function extractZip(archivePath, destDir) {
   debugLog("Extracting zip:", archivePath, "to", destDir);
-  const args = process.platform === "win32" ? ["powershell", "-command", `Expand-Archive -Path '${archivePath}' -DestinationPath '${destDir}' -Force`] : ["unzip", "-o", archivePath, "-d", destDir];
+  const escape = (value) => value.replace(/'/g, "''");
+  const args = process.platform === "win32" ? [
+    "powershell",
+    "-NoProfile",
+    "-NonInteractive",
+    "-command",
+    `Expand-Archive -Path '${escape(archivePath)}' -DestinationPath '${escape(destDir)}' -Force`
+  ] : ["unzip", "-o", archivePath, "-d", destDir];
   await runExtraction("zip", args);
 }
 function resolveDownloadVersion(spec, versionOverride) {
@@ -534,6 +541,18 @@ function getTestCheckerPathSync() {
 function startTestCheckerBackgroundInit() {
   testCheckerResolver.startBackgroundInit();
 }
+async function resolveTestCheckerPath(cliPath, syncPath = getTestCheckerPathSync, resolvePath = getTestCheckerPath) {
+  if (cliPath !== undefined)
+    return cliPath;
+  const cached = syncPath();
+  if (cached)
+    return cached;
+  try {
+    return await resolvePath();
+  } catch {
+    return null;
+  }
+}
 function firstLine(text) {
   return text.trim().split(`
 `)[0]?.trim() ?? "";
@@ -619,7 +638,8 @@ async function runCommentChecker(input, options = {}) {
   const { stdout, stderr, exitCode } = outcome;
   debugLog2("exit code:", exitCode, "stdout length:", stdout.length, "stderr length:", stderr.length);
   if (exitCode === 0) {
-    return { hasComments: false, message: "" };
+    const notice = parseSkippedNotice(stderr);
+    return { hasComments: false, message: "", ...notice ? { notice } : {} };
   }
   if (exitCode === 2) {
     return { hasComments: true, message: stderr };
@@ -640,6 +660,21 @@ function parseCleanupSummary(stderr) {
     return;
   const summary = stderr.slice(index).trim();
   return summary.length > 0 ? summary : undefined;
+}
+var ROUTINE_SKIP = /^(?:Non-code|Non-test|No content|Unsupported tool|No file path)\b/;
+function parseSkippedNotice(stderr) {
+  for (const raw of stderr.split(`
+`)) {
+    const line = raw.trim();
+    const marker = line.indexOf("Skipping:");
+    if (marker < 0)
+      continue;
+    const reason = line.slice(marker + "Skipping:".length).trim();
+    if (reason.length === 0 || ROUTINE_SKIP.test(reason))
+      continue;
+    return line;
+  }
+  return;
 }
 function minConfidenceArgs(options) {
   return options.minConfidence ? ["--min-confidence", options.minConfidence] : [];
@@ -674,9 +709,10 @@ function parseTestCheckerFindings(stderr, fallbackFile) {
   return findings.length > 0 ? findings : null;
 }
 async function runTestChecker(input, options = {}) {
+  const resolvedPath = await resolveTestCheckerPath(options.cliPath);
   const preamble = await binaryPreamble({
     binaryName: "test-checker",
-    binaryPath: options.cliPath ?? getTestCheckerPathSync(),
+    binaryPath: resolvedPath,
     expectedVersion: options.expectedVersion,
     cacheVersion: getTestCheckerVersionFromCachePath,
     timeoutMs: options.timeoutMs
@@ -711,11 +747,13 @@ async function runTestChecker(input, options = {}) {
 function findingsResult(findings, stderr) {
   const summary = parseCleanupSummary(stderr);
   const withheld = parseWithheldNotice(stderr);
+  const skipped = parseSkippedNotice(stderr);
   return {
     kind: "findings",
     findings,
     ...summary ? { summary } : {},
-    ...withheld ? { withheld } : {}
+    ...withheld ? { withheld } : {},
+    ...skipped ? { skipped } : {}
   };
 }
 
@@ -1833,8 +1871,7 @@ function createTestEngineAnalyzer(getConfig, run = runTestChecker) {
       const isTestFile = config.isTestFile ?? isTestPath(change.filePath, config.testPatterns);
       const isHarnessFile = isHarnessPath(change.filePath);
       const isConfigFile = isTestConfigPath(change.filePath);
-      const shouldCheck = (isTestFile || isHarnessFile || isConfigFile) && !change.isDelete && change.newText.trim().length > 0;
-      if (!shouldCheck)
+      if (!isTestFile && !isHarnessFile && !isConfigFile)
         return {};
       let outcome = null;
       try {
@@ -1857,11 +1894,13 @@ function createTestEngineAnalyzer(getConfig, run = runTestChecker) {
       if (outcome?.kind === "findings") {
         const bypass = applyBypass(change.newText, BYPASS_MATCHERS);
         const findings = binaryToFindings(outcome.findings, change, config.checks).filter((finding) => !bypass.fileDisabled && !bypass.covers(finding.line));
+        const notices = [outcome.withheld, outcome.skipped].filter((notice) => Boolean(notice));
         return {
           findings,
           bypasses: bypass.notes,
           ...outcome.summary ? { summary: outcome.summary } : {},
-          ...outcome.withheld ? { notice: outcome.withheld } : {}
+          ...notices.length > 0 ? { notice: notices.join(`
+`) } : {}
         };
       }
       if (outcome?.kind === "did-not-run")
@@ -2054,8 +2093,9 @@ function commentBypassFooter(filePath, notes) {
   return renderBypassFooter("Comment guard bypass recorded", notes.map((note) => formatBypassNote(filePath, note)));
 }
 var COMMENT_RULE = "comment";
-var COMMENT_OPENERS = ["//", "/*", "#", "--", "<!--", "{-", "(*", "=begin", '"""', "'''"];
+var COMMENT_OPENERS = /\/\/|\/\*|#|--|<!--|\{-|\(\*|=begin|"""|'''/;
 var CHECKER_CONFIG_FILE = ".comment-checker.json";
+var COMMENT_STRIP_MARKER = "[comment-checker] strip:";
 function basename(filePath) {
   const index = Math.max(filePath.lastIndexOf("/"), filePath.lastIndexOf("\\"));
   return index >= 0 ? filePath.slice(index + 1) : filePath;
@@ -2065,7 +2105,14 @@ function mayContainComment(change, fullText) {
     return true;
   if (change.language === "unknown" || fullText === undefined)
     return true;
-  return COMMENT_OPENERS.some((token) => fullText.includes(token));
+  return COMMENT_OPENERS.test(fullText);
+}
+function commentStripSummary(message) {
+  const index = message.indexOf(COMMENT_STRIP_MARKER);
+  if (index < 0)
+    return;
+  const summary = message.slice(index).trim();
+  return summary.length > 0 ? summary : undefined;
 }
 var DEFAULT_COMMENT_CONFIG = {
   enabled: false,
@@ -2109,7 +2156,10 @@ function createCommentBinaryAnalyzer(getConfig, run = runCommentChecker, resolve
       });
       if (result.didNotRun)
         return { didNotRun: result.didNotRun.reason };
-      return result.hasComments && result.message ? { raw: result.message } : {};
+      return {
+        ...result.hasComments && result.message ? { raw: result.message } : {},
+        ...result.notice ? { notice: result.notice } : {}
+      };
     }
   };
 }
@@ -2118,6 +2168,7 @@ function createCommentGuard(getConfig, deps = {}) {
   const budget = new GuardBudget;
   const analyzer = createCommentBinaryAnalyzer(getConfig, deps.runCheck, deps.resolvePath);
   const didNotRunWarned = new SessionOnce;
+  const noticeWarned = new SessionOnce;
   const memo = deps.memo;
   function warnDidNotRun(sessionID, output, reason) {
     const mode = resolveGuardConfig(getConfig, DEFAULT_COMMENT_CONFIG).failureNotice ?? "once";
@@ -2125,9 +2176,15 @@ function createCommentGuard(getConfig, deps = {}) {
       return;
     appendGuardMessage(output, didNotRunMessage("comment-checker", reason));
   }
+  function warnNotice(sessionID, output, notice) {
+    const mode = resolveGuardConfig(getConfig, DEFAULT_COMMENT_CONFIG).failureNotice ?? "once";
+    if (!allowFailureNotice(mode, noticeWarned, sessionID))
+      return;
+    appendGuardMessage(output, notice);
+  }
   async function reportComments(sessionID, toolName, toolInput, output, change, diskText) {
     try {
-      const { appendPrompt, maxWarningsPerFile, dedupWindowMs } = resolveGuardConfig(getConfig, DEFAULT_COMMENT_CONFIG);
+      const { appendPrompt, maxWarningsPerFile, dedupWindowMs, autoFix } = resolveGuardConfig(getConfig, DEFAULT_COMMENT_CONFIG);
       const filePath = toolInput.file_path ?? "";
       const diskDisabled = toolName.toLowerCase() !== "write" && contentHasDisableMarker(diskText, MATCHERS);
       const bypass = bypassState(change.newText, change.oldText, detectLanguage(filePath), diskDisabled);
@@ -2139,7 +2196,8 @@ function createCommentGuard(getConfig, deps = {}) {
       }
       budget.setMaxWarningsPerFile(maxWarningsPerFile);
       budget.setDedupWindowMs(dedupWindowMs);
-      if (!budget.shouldEmit(sessionID, COMMENT_RULE, filePath)) {
+      const withinBudget = budget.shouldEmit(sessionID, COMMENT_RULE, filePath);
+      if (!withinBudget && autoFix === "off") {
         debugLog5("warning budget spent for", filePath);
         return;
       }
@@ -2151,12 +2209,20 @@ function createCommentGuard(getConfig, deps = {}) {
       });
       if (result?.didNotRun !== undefined)
         warnDidNotRun(sessionID, output, result.didNotRun);
+      if (result?.notice !== undefined)
+        warnNotice(sessionID, output, result.notice);
       const message = renderAnalyzerResults(result ? [result] : [], { appendPrompt });
       if (message.length > 0) {
-        budget.record(sessionID, COMMENT_RULE, filePath);
-        appendGuardMessage(output, message);
-        if (bypass.notes.length > 0)
-          appendGuardMessage(output, commentBypassFooter(filePath, bypass.notes));
+        if (withinBudget) {
+          budget.record(sessionID, COMMENT_RULE, filePath);
+          appendGuardMessage(output, message);
+          if (bypass.notes.length > 0)
+            appendGuardMessage(output, commentBypassFooter(filePath, bypass.notes));
+        } else {
+          const summary = commentStripSummary(message);
+          if (summary)
+            appendGuardMessage(output, summary);
+        }
       }
     } catch (err) {
       debugLog5("comment check failed:", err);
@@ -2188,7 +2254,7 @@ function createCommentGuard(getConfig, deps = {}) {
       }
       let preimage;
       const content = typeof output.args.content === "string" ? output.args.content : undefined;
-      if (content !== undefined && COMMENT_OPENERS.some((token) => content.includes(token))) {
+      if (content !== undefined && COMMENT_OPENERS.test(content)) {
         preimage = memo ? memo.preimage(callMemoKey(input.sessionID, input.callID, toolLower), filePath) : readFileIfExists(filePath);
       }
       pendingCalls.set(input.callID, { args: output.args, preimage });
@@ -2216,7 +2282,8 @@ function createCommentGuard(getConfig, deps = {}) {
             if (!isCheckedPath(change.filePath, resolved.paths))
               continue;
             const diskText = memo ? memo.read(key, change.filePath) : readFileIfExists(change.filePath);
-            if (!mayContainComment(change, diskText))
+            const gateText = (resolved.autoFix ?? "off") === "off" ? change.newText : diskText;
+            if (!mayContainComment(change, gateText))
               continue;
             await reportComments(input.sessionID, APPLY_PATCH_TOOL_NAME, {
               file_path: change.filePath,
@@ -2242,7 +2309,8 @@ function createCommentGuard(getConfig, deps = {}) {
         return;
       const filePath = firstString(pendingCall.args, "filePath", "file_path", "path") ?? "";
       const diskText = toolLower === "write" ? change.newText : memo ? memo.read(callMemoKey(input.sessionID, input.callID, toolLower), change.filePath) : readFileIfExists(change.filePath);
-      if (!mayContainComment(change, diskText)) {
+      const gateText = (resolved.autoFix ?? "off") === "off" ? change.newText : diskText;
+      if (!mayContainComment(change, gateText)) {
         debugLog5("no comment token in the file; skipping");
         return;
       }
@@ -2262,7 +2330,7 @@ function createCommentGuard(getConfig, deps = {}) {
 
 // src/audit.ts
 import { tool } from "@opencode-ai/plugin";
-import { readdirSync as readdirSync2, statSync } from "fs";
+import { lstatSync, readdirSync as readdirSync2, statSync } from "fs";
 import { isAbsolute as isAbsolute2, join as join3, relative as relative2, sep as sep2 } from "path";
 
 // src/core/test-command.ts
@@ -2322,10 +2390,12 @@ function walk(dir, out, limit) {
     const full = join3(dir, entry);
     let stat;
     try {
-      stat = statSync(full);
+      stat = lstatSync(full);
     } catch {
       continue;
     }
+    if (stat.isSymbolicLink())
+      continue;
     if (stat.isDirectory()) {
       if (EXCLUDED_DIRS.has(entry))
         continue;
@@ -2678,9 +2748,6 @@ function cleanupPayload(filePath, cwd, content) {
   });
 }
 async function defaultRun(input, binaryPath, timeoutMs, policy, propose) {
-  if (!existsSync4(binaryPath)) {
-    return { kind: "did-not-run", reason: `binary not found at ${binaryPath}` };
-  }
   const args = [binaryPath, "--strip", "--strip-policy", policy];
   if (propose)
     args.push("--propose");
@@ -2748,6 +2815,7 @@ async function collectCleanup(options, deps = {}) {
       stripPolicy: policy
     };
   }
+  const binaryMissing = run === defaultRun && !existsSync4(binaryPath);
   const files = [];
   for (const filePath of testFiles) {
     let content;
@@ -2769,7 +2837,7 @@ async function collectCleanup(options, deps = {}) {
       summary: false,
       contentChanged: false
     };
-    const outcome = await run(cleanupPayload(filePath, directory, content), binaryPath, options.timeoutMs ?? CLEANUP_TIMEOUT_MS, policy, propose);
+    const outcome = binaryMissing ? { kind: "did-not-run", reason: `binary not found at ${binaryPath}` } : await run(cleanupPayload(filePath, directory, content), binaryPath, options.timeoutMs ?? CLEANUP_TIMEOUT_MS, policy, propose);
     if (outcome.kind === "did-not-run") {
       file.error = outcome.reason;
       files.push(file);

@@ -261,8 +261,15 @@ async function extractTarGz(archivePath: string, destDir: string): Promise<void>
 
 async function extractZip(archivePath: string, destDir: string): Promise<void> {
   debugLog("Extracting zip:", archivePath, "to", destDir)
+  const escape = (value: string) => value.replace(/'/g, "''")
   const args = process.platform === "win32"
-    ? ["powershell", "-command", `Expand-Archive -Path '${archivePath}' -DestinationPath '${destDir}' -Force`]
+    ? [
+        "powershell",
+        "-NoProfile",
+        "-NonInteractive",
+        "-command",
+        `Expand-Archive -Path '${escape(archivePath)}' -DestinationPath '${escape(destDir)}' -Force`,
+      ]
     : ["unzip", "-o", archivePath, "-d", destDir]
   await runExtraction("zip", args)
 }

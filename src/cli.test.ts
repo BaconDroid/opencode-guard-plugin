@@ -2,7 +2,7 @@ import { test, expect, beforeEach, afterEach } from "bun:test"
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { runCommentChecker, runTestChecker, parseTestCheckerFindings } from "./cli"
+import { runCommentChecker, runTestChecker, parseTestCheckerFindings, parseSkippedNotice, resolveTestCheckerPath } from "./cli"
 import { COMMENT_CHECKER_FALLBACK_VERSION } from "./constants"
 import { ensureCommentCheckerBinary, getCachedBinaryPath } from "./downloader"
 import type { HookInput } from "./types"
@@ -27,7 +27,7 @@ afterEach(() => {
   else process.env.XDG_CACHE_HOME = previousXdg
 })
 
-type FakeKind = "clean" | "comment" | "hang" | "exit1" | "exit127"
+type FakeKind = "clean" | "comment" | "hang" | "exit1" | "exit127" | "skip-budget" | "skip-non-code"
 
 function writeFakeBinary(kind: FakeKind): string {
   const exitCode = kind === "comment" ? 2 : kind === "exit1" ? 1 : kind === "exit127" ? 127 : 0
@@ -38,6 +38,8 @@ function writeFakeBinary(kind: FakeKind): string {
         `printf '%s\\n' "$@" > '${argsPath}'`,
         `cat > '${stdinPath}'`,
         ...(kind === "comment" ? ['echo "comments detected" >&2'] : []),
+        ...(kind === "skip-budget" ? ["printf '%s\\n' '[check-comments] Skipping: Parse budget exceeded' >&2"] : []),
+        ...(kind === "skip-non-code" ? ["printf '%s\\n' '[check-comments] Skipping: Non-code file' >&2"] : []),
         `exit ${exitCode}`,
         "",
       ].join("\n")
@@ -57,6 +59,64 @@ function hookInput(overrides: Partial<HookInput> = {}): HookInput {
     ...overrides,
   }
 }
+
+test("runCommentChecker surfaces a parse-budget skip notice on exit 0", async () => {
+  const result = await runCommentChecker(hookInput(), { cliPath: writeFakeBinary("skip-budget") })
+  expect(result).toEqual({
+    hasComments: false,
+    message: "",
+    notice: "[check-comments] Skipping: Parse budget exceeded",
+  })
+})
+
+test("runCommentChecker ignores a routine non-code skip on exit 0", async () => {
+  const result = await runCommentChecker(hookInput(), { cliPath: writeFakeBinary("skip-non-code") })
+  expect(result).toEqual({ hasComments: false, message: "" })
+})
+
+test("parseSkippedNotice ignores routine skips and surfaces parse-budget, oversize and malformed skips", () => {
+  for (const routine of [
+    "Non-code file",
+    "Non-test file",
+    "No content to check",
+    "Unsupported tool",
+    "No file path provided",
+  ]) {
+    expect(parseSkippedNotice(`[test-checker] Skipping: ${routine}`)).toBeUndefined()
+  }
+  expect(parseSkippedNotice("[test-checker] Skipping: File too large")).toContain("File too large")
+  expect(parseSkippedNotice("[check-comments] Skipping: Invalid input format")).toContain("Invalid input format")
+})
+
+test("resolveTestCheckerPath falls back to the async resolver when the sync path is missing", async () => {
+  let syncCalls = 0
+  let asyncCalls = 0
+  const resolved = await resolveTestCheckerPath(
+    undefined,
+    () => {
+      syncCalls += 1
+      return null
+    },
+    async () => {
+      asyncCalls += 1
+      await new Promise(resolve => setTimeout(resolve, 5))
+      return "/delayed/test-checker"
+    },
+  )
+
+  expect(resolved).toBe("/delayed/test-checker")
+  expect(syncCalls).toBe(1)
+  expect(asyncCalls).toBe(1)
+  expect(await resolveTestCheckerPath(undefined, () => "/cached/test-checker", async () => {
+    asyncCalls += 1
+    return "/other"
+  })).toBe("/cached/test-checker")
+  expect(await resolveTestCheckerPath("/explicit/test-checker", () => null, async () => {
+    asyncCalls += 1
+    return "/other"
+  })).toBe("/explicit/test-checker")
+  expect(asyncCalls).toBe(1)
+})
 
 test("runs the CLI without --prompt when none is configured and reports nothing on exit 0", async () => {
   const result = await runCommentChecker(hookInput(), { cliPath: writeFakeBinary("clean") })
@@ -175,7 +235,7 @@ test("caches the binary per comment-checker version and drops the stale versions
 
 // --- test-checker (stderr `<findings>` XML contract) ---
 
-type FakeTestKind = "findings" | "no-xml" | "clean" | "exit1" | "exit127" | "hang"
+type FakeTestKind = "findings" | "no-xml" | "clean" | "exit1" | "exit127" | "hang" | "skip-budget" | "skip-non-code"
 
 function writeFakeTestChecker(kind: FakeTestKind): string {
   const scriptPath = join(dir, "fake-test-checker")
@@ -185,9 +245,13 @@ function writeFakeTestChecker(kind: FakeTestKind): string {
       ? "#!/bin/sh\ncat > /dev/null\nprintf '%s\\n' 'TEST QUALITY DETECTED: no weakened tests.' >&2\nexit 0\n"
       : kind === "no-xml"
         ? "#!/bin/sh\ncat > /dev/null\nprintf '%s\\n' 'TEST QUALITY DETECTED (but no xml)' >&2\nexit 2\n"
-        : kind === "exit1" || kind === "exit127"
-          ? `#!/bin/sh\ncat > /dev/null\nexit ${kind === "exit1" ? 1 : 127}\n`
-          : "#!/bin/sh\ncat > /dev/null\nprintf '%s\\n' 'TEST QUALITY DETECTED' '<findings file=\"/work/a.test.ts\"><finding line-number=\"2\" rule=\"skip-focus-added\" confidence=\"high\">Focused test added.</finding></findings>' '<findings file=\"/work/b.test.ts\"><finding line-number=\"5\" rule=\"empty-test\" confidence=\"medium\">Test body has no executable statement.</finding></findings>' >&2\nexit 2\n"
+        : kind === "skip-budget"
+          ? "#!/bin/sh\ncat > /dev/null\nprintf '%s\\n' '[test-checker] Skipping: Parse budget exceeded' >&2\nexit 0\n"
+          : kind === "skip-non-code"
+            ? "#!/bin/sh\ncat > /dev/null\nprintf '%s\\n' '[test-checker] Skipping: Non-code file' >&2\nexit 0\n"
+            : kind === "exit1" || kind === "exit127"
+              ? `#!/bin/sh\ncat > /dev/null\nexit ${kind === "exit1" ? 1 : 127}\n`
+              : "#!/bin/sh\ncat > /dev/null\nprintf '%s\\n' 'TEST QUALITY DETECTED' '<findings file=\"/work/a.test.ts\"><finding line-number=\"2\" rule=\"skip-focus-added\" confidence=\"high\">Focused test added.</finding></findings>' '<findings file=\"/work/b.test.ts\"><finding line-number=\"5\" rule=\"empty-test\" confidence=\"medium\">Test body has no executable statement.</finding></findings>' >&2\nexit 2\n"
   writeFileSync(scriptPath, body)
   chmodSync(scriptPath, 0o755)
   return scriptPath
@@ -225,6 +289,21 @@ test("runTestChecker reports did not run when exit 2 carries no parseable findin
 
 test("runTestChecker returns no findings on exit 0 regardless of the stderr message", async () => {
   expect(await runTestChecker(testHookInput(), { cliPath: writeFakeTestChecker("clean") })).toEqual({
+    kind: "findings",
+    findings: [],
+  })
+})
+
+test("runTestChecker surfaces a parse-budget skip notice on exit 0", async () => {
+  expect(await runTestChecker(testHookInput(), { cliPath: writeFakeTestChecker("skip-budget") })).toEqual({
+    kind: "findings",
+    findings: [],
+    skipped: "[test-checker] Skipping: Parse budget exceeded",
+  })
+})
+
+test("runTestChecker ignores a routine non-code skip on exit 0", async () => {
+  expect(await runTestChecker(testHookInput(), { cliPath: writeFakeTestChecker("skip-non-code") })).toEqual({
     kind: "findings",
     findings: [],
   })

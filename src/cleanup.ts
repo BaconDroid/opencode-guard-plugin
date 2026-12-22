@@ -160,10 +160,6 @@ async function defaultRun(
   policy: StripPolicy,
   propose: boolean,
 ): Promise<CleanupRun> {
-  if (!existsSync(binaryPath)) {
-    return { kind: "did-not-run", reason: `binary not found at ${binaryPath}` }
-  }
-
   const args = [binaryPath, "--strip", "--strip-policy", policy]
   if (propose) args.push("--propose")
   const outcome = await runProcess(args, {
@@ -231,6 +227,7 @@ export async function collectCleanup(options: CleanupOptions, deps: CleanupDeps 
     }
   }
 
+  const binaryMissing = run === defaultRun && !existsSync(binaryPath)
   const files: CleanupFileReport[] = []
   for (const filePath of testFiles) {
     let content: string
@@ -253,13 +250,15 @@ export async function collectCleanup(options: CleanupOptions, deps: CleanupDeps 
       summary: false,
       contentChanged: false,
     }
-    const outcome = await run(
-      cleanupPayload(filePath, directory, content),
-      binaryPath,
-      options.timeoutMs ?? CLEANUP_TIMEOUT_MS,
-      policy,
-      propose,
-    )
+    const outcome: CleanupRun = binaryMissing
+      ? { kind: "did-not-run", reason: `binary not found at ${binaryPath}` }
+      : await run(
+          cleanupPayload(filePath, directory, content),
+          binaryPath,
+          options.timeoutMs ?? CLEANUP_TIMEOUT_MS,
+          policy,
+          propose,
+        )
     if (outcome.kind === "did-not-run") {
       file.error = outcome.reason
       files.push(file)

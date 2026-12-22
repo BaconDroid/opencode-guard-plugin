@@ -67,11 +67,22 @@ test("returns an empty result when there is no change", async () => {
   expect(await analyzer().analyze({ tool: "write", sessionID: "s" })).toEqual({})
 })
 
-test("does not invoke the binary for a non-test change, delete or empty newText", async () => {
+test("does not invoke the binary for a non-test change", async () => {
   let called = false
   const engine = analyzer({}, async () => {
     called = true
     return { kind: "findings", findings: [FINDING] }
+  })
+
+  expect(await engine.analyze(ctx(change("const a = 1\n", "/work/plain.ts")))).toEqual({})
+  expect(called).toBe(false)
+})
+
+test("sends delete and empty-content changes to the binary", async () => {
+  const payloads: HookInput[] = []
+  const engine = analyzer({}, async input => {
+    payloads.push(input)
+    return { kind: "findings", findings: [] }
   })
   const deleted = extractChange({
     filePath: "/work/a.test.ts",
@@ -80,10 +91,19 @@ test("does not invoke the binary for a non-test change, delete or empty newText"
     isNew: false,
     isDelete: true,
   })
+  await engine.analyze(ctx(deleted))
+  await engine.analyze(ctx(extractChange({
+    filePath: "/work/a.test.ts",
+    oldText: FOCUSED,
+    newText: "",
+    isNew: false,
+    isDelete: false,
+  })))
 
-  expect(await engine.analyze(ctx(change("const a = 1\n", "/work/plain.ts")))).toEqual({})
-  expect(await engine.analyze(ctx(deleted))).toEqual({})
-  expect(called).toBe(false)
+  expect(payloads).toHaveLength(2)
+  expect(payloads[0]?.tool_name).toBe("Edit")
+  expect(payloads[0]?.tool_input.old_string).toBe(FOCUSED)
+  expect(payloads[0]?.tool_input.new_string).toBe("")
 })
 
 test("honors the isTestFile override", async () => {
@@ -201,6 +221,16 @@ test("surfaces the cleanup summary and withheld notice from the binary outcome",
   const result = await engine.analyze(ctx(change(FOCUSED)))
   expect(result.summary).toContain("cleanup pass")
   expect(result.notice).toContain("Withheld")
+})
+
+test("maps a non-routine skip into the notice field", async () => {
+  const engine = analyzer({}, async () => ({
+    kind: "findings",
+    findings: [],
+    skipped: "[test-checker] Skipping: Parse budget exceeded",
+  }))
+  const result = await engine.analyze(ctx(change(FOCUSED)))
+  expect(result.notice).toContain("Parse budget exceeded")
 })
 
 test("passes the resolved project directory as the test-checker payload cwd", async () => {

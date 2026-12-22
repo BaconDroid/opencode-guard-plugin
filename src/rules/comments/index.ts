@@ -70,8 +70,9 @@ const COMMENT_RULE = "comment"
 // Every comment opener any shipped grammar (including injected script/style
 // regions) recognizes. A file whose whole text contains none of these cannot
 // yield a comment node, so the spawn is skipped; anything else spawns.
-const COMMENT_OPENERS = ["//", "/*", "#", "--", "<!--", "{-", "(*", "=begin", "\"\"\"", "'''"]
+const COMMENT_OPENERS = /\/\/|\/\*|#|--|<!--|\{-|\(\*|=begin|"""|'''/
 const CHECKER_CONFIG_FILE = ".comment-checker.json"
+const COMMENT_STRIP_MARKER = "[comment-checker] strip:"
 
 function basename(filePath: string): string {
   const index = Math.max(filePath.lastIndexOf("/"), filePath.lastIndexOf("\\"))
@@ -83,7 +84,14 @@ function basename(filePath: string): string {
 function mayContainComment(change: ExtractedChange, fullText: string | undefined): boolean {
   if (basename(change.filePath) === CHECKER_CONFIG_FILE) return true
   if (change.language === "unknown" || fullText === undefined) return true
-  return COMMENT_OPENERS.some(token => fullText.includes(token))
+  return COMMENT_OPENERS.test(fullText)
+}
+
+function commentStripSummary(message: string): string | undefined {
+  const index = message.indexOf(COMMENT_STRIP_MARKER)
+  if (index < 0) return undefined
+  const summary = message.slice(index).trim()
+  return summary.length > 0 ? summary : undefined
 }
 
 export const DEFAULT_COMMENT_CONFIG: ResolvedCommentConfig = {
@@ -141,7 +149,10 @@ export function createCommentBinaryAnalyzer(
         stripPolicy: strip ? config.stripPolicy : undefined,
       })
       if (result.didNotRun) return { didNotRun: result.didNotRun.reason }
-      return result.hasComments && result.message ? { raw: result.message } : {}
+      return {
+        ...(result.hasComments && result.message ? { raw: result.message } : {}),
+        ...(result.notice ? { notice: result.notice } : {}),
+      }
     },
   }
 }
@@ -163,12 +174,19 @@ export function createCommentGuard(
   const analyzer = createCommentBinaryAnalyzer(getConfig, deps.runCheck, deps.resolvePath)
   // One "did not run" warning per session, independent of the finding budget.
   const didNotRunWarned = new SessionOnce()
+  const noticeWarned = new SessionOnce()
   const memo = deps.memo
 
   function warnDidNotRun(sessionID: string, output: { output: string }, reason: string): void {
     const mode = resolveGuardConfig(getConfig, DEFAULT_COMMENT_CONFIG).failureNotice ?? "once"
     if (!allowFailureNotice(mode, didNotRunWarned, sessionID)) return
     appendGuardMessage(output, didNotRunMessage("comment-checker", reason))
+  }
+
+  function warnNotice(sessionID: string, output: { output: string }, notice: string): void {
+    const mode = resolveGuardConfig(getConfig, DEFAULT_COMMENT_CONFIG).failureNotice ?? "once"
+    if (!allowFailureNotice(mode, noticeWarned, sessionID)) return
+    appendGuardMessage(output, notice)
   }
 
 
@@ -181,7 +199,7 @@ export function createCommentGuard(
     diskText: string | undefined,
   ): Promise<void> {
     try {
-      const { appendPrompt, maxWarningsPerFile, dedupWindowMs } = resolveGuardConfig(getConfig, DEFAULT_COMMENT_CONFIG)
+      const { appendPrompt, maxWarningsPerFile, dedupWindowMs, autoFix } = resolveGuardConfig(getConfig, DEFAULT_COMMENT_CONFIG)
       const filePath = toolInput.file_path ?? ""
 
       const diskDisabled = toolName.toLowerCase() !== "write" && contentHasDisableMarker(diskText, MATCHERS)
@@ -194,7 +212,8 @@ export function createCommentGuard(
 
       budget.setMaxWarningsPerFile(maxWarningsPerFile)
       budget.setDedupWindowMs(dedupWindowMs)
-      if (!budget.shouldEmit(sessionID, COMMENT_RULE, filePath)) {
+      const withinBudget = budget.shouldEmit(sessionID, COMMENT_RULE, filePath)
+      if (!withinBudget && autoFix === "off") {
         debugLog("warning budget spent for", filePath)
         return
       }
@@ -206,12 +225,18 @@ export function createCommentGuard(
         strip: bypass.notes.length === 0 && !contentHasBypass(diskText, REMOVAL_BLOCKING_MARKERS),
       })
       if (result?.didNotRun !== undefined) warnDidNotRun(sessionID, output, result.didNotRun)
+      if (result?.notice !== undefined) warnNotice(sessionID, output, result.notice)
 
       const message = renderAnalyzerResults(result ? [result] : [], { appendPrompt })
       if (message.length > 0) {
-        budget.record(sessionID, COMMENT_RULE, filePath)
-        appendGuardMessage(output, message)
-        if (bypass.notes.length > 0) appendGuardMessage(output, commentBypassFooter(filePath, bypass.notes))
+        if (withinBudget) {
+          budget.record(sessionID, COMMENT_RULE, filePath)
+          appendGuardMessage(output, message)
+          if (bypass.notes.length > 0) appendGuardMessage(output, commentBypassFooter(filePath, bypass.notes))
+        } else {
+          const summary = commentStripSummary(message)
+          if (summary) appendGuardMessage(output, summary)
+        }
       }
     } catch (err) {
       debugLog("comment check failed:", err)
@@ -248,7 +273,7 @@ export function createCommentGuard(
 
       let preimage: string | undefined
       const content = typeof output.args.content === "string" ? output.args.content : undefined
-      if (content !== undefined && COMMENT_OPENERS.some(token => content.includes(token))) {
+      if (content !== undefined && COMMENT_OPENERS.test(content)) {
         preimage = memo ? memo.preimage(callMemoKey(input.sessionID, input.callID, toolLower), filePath) : readFileIfExists(filePath)
       }
 
@@ -274,7 +299,8 @@ export function createCommentGuard(
             if (change.isDelete || change.newText.length === 0) continue
             if (!isCheckedPath(change.filePath, resolved.paths)) continue
             const diskText = memo ? memo.read(key, change.filePath) : readFileIfExists(change.filePath)
-            if (!mayContainComment(change, diskText)) continue
+            const gateText = (resolved.autoFix ?? "off") === "off" ? change.newText : diskText
+            if (!mayContainComment(change, gateText)) continue
             await reportComments(input.sessionID, APPLY_PATCH_TOOL_NAME, {
               file_path: change.filePath,
               old_string: change.oldText,
@@ -307,7 +333,8 @@ export function createCommentGuard(
           : memo
             ? memo.read(callMemoKey(input.sessionID, input.callID, toolLower), change.filePath)
             : readFileIfExists(change.filePath)
-      if (!mayContainComment(change, diskText)) {
+      const gateText = (resolved.autoFix ?? "off") === "off" ? change.newText : diskText
+      if (!mayContainComment(change, gateText)) {
         debugLog("no comment token in the file; skipping")
         return
       }

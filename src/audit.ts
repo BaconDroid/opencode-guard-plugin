@@ -5,7 +5,7 @@
 // file content.
 
 import { tool } from "@opencode-ai/plugin"
-import { readFileSync, readdirSync, statSync } from "node:fs"
+import { lstatSync, readFileSync, readdirSync, statSync } from "node:fs"
 import { isAbsolute, join, relative, sep } from "node:path"
 import { commentHookInput, getCommentCheckerPath, runCommentChecker, runTestChecker, testCheckerHookInput } from "./cli"
 import type { TestCheckerRunner } from "./core/analyzer"
@@ -77,10 +77,11 @@ function walk(dir: string, out: string[], limit: number): void {
     const full = join(dir, entry)
     let stat
     try {
-      stat = statSync(full)
+      stat = lstatSync(full)
     } catch {
       continue
     }
+    if (stat.isSymbolicLink()) continue
     if (stat.isDirectory()) {
       if (EXCLUDED_DIRS.has(entry)) continue
       walk(full, out, limit)

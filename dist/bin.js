@@ -233,7 +233,14 @@ async function extractTarGz(archivePath, destDir) {
 }
 async function extractZip(archivePath, destDir) {
   debugLog("Extracting zip:", archivePath, "to", destDir);
-  const args = process.platform === "win32" ? ["powershell", "-command", `Expand-Archive -Path '${archivePath}' -DestinationPath '${destDir}' -Force`] : ["unzip", "-o", archivePath, "-d", destDir];
+  const escape = (value) => value.replace(/'/g, "''");
+  const args = process.platform === "win32" ? [
+    "powershell",
+    "-NoProfile",
+    "-NonInteractive",
+    "-command",
+    `Expand-Archive -Path '${escape(archivePath)}' -DestinationPath '${escape(destDir)}' -Force`
+  ] : ["unzip", "-o", archivePath, "-d", destDir];
   await runExtraction("zip", args);
 }
 function resolveDownloadVersion(spec, versionOverride) {
@@ -526,6 +533,18 @@ function getTestCheckerPath() {
 function getTestCheckerPathSync() {
   return testCheckerResolver.getPathSync();
 }
+async function resolveTestCheckerPath(cliPath, syncPath = getTestCheckerPathSync, resolvePath = getTestCheckerPath) {
+  if (cliPath !== undefined)
+    return cliPath;
+  const cached = syncPath();
+  if (cached)
+    return cached;
+  try {
+    return await resolvePath();
+  } catch {
+    return null;
+  }
+}
 function firstLine(text) {
   return text.trim().split(`
 `)[0]?.trim() ?? "";
@@ -611,7 +630,8 @@ async function runCommentChecker(input, options = {}) {
   const { stdout, stderr, exitCode } = outcome;
   debugLog2("exit code:", exitCode, "stdout length:", stdout.length, "stderr length:", stderr.length);
   if (exitCode === 0) {
-    return { hasComments: false, message: "" };
+    const notice = parseSkippedNotice(stderr);
+    return { hasComments: false, message: "", ...notice ? { notice } : {} };
   }
   if (exitCode === 2) {
     return { hasComments: true, message: stderr };
@@ -632,6 +652,21 @@ function parseCleanupSummary(stderr) {
     return;
   const summary = stderr.slice(index).trim();
   return summary.length > 0 ? summary : undefined;
+}
+var ROUTINE_SKIP = /^(?:Non-code|Non-test|No content|Unsupported tool|No file path)\b/;
+function parseSkippedNotice(stderr) {
+  for (const raw of stderr.split(`
+`)) {
+    const line = raw.trim();
+    const marker = line.indexOf("Skipping:");
+    if (marker < 0)
+      continue;
+    const reason = line.slice(marker + "Skipping:".length).trim();
+    if (reason.length === 0 || ROUTINE_SKIP.test(reason))
+      continue;
+    return line;
+  }
+  return;
 }
 function minConfidenceArgs(options) {
   return options.minConfidence ? ["--min-confidence", options.minConfidence] : [];
@@ -666,9 +701,10 @@ function parseTestCheckerFindings(stderr, fallbackFile) {
   return findings.length > 0 ? findings : null;
 }
 async function runTestChecker(input, options = {}) {
+  const resolvedPath = await resolveTestCheckerPath(options.cliPath);
   const preamble = await binaryPreamble({
     binaryName: "test-checker",
-    binaryPath: options.cliPath ?? getTestCheckerPathSync(),
+    binaryPath: resolvedPath,
     expectedVersion: options.expectedVersion,
     cacheVersion: getTestCheckerVersionFromCachePath,
     timeoutMs: options.timeoutMs
@@ -703,11 +739,13 @@ async function runTestChecker(input, options = {}) {
 function findingsResult(findings, stderr) {
   const summary = parseCleanupSummary(stderr);
   const withheld = parseWithheldNotice(stderr);
+  const skipped = parseSkippedNotice(stderr);
   return {
     kind: "findings",
     findings,
     ...summary ? { summary } : {},
-    ...withheld ? { withheld } : {}
+    ...withheld ? { withheld } : {},
+    ...skipped ? { skipped } : {}
   };
 }
 
@@ -1620,7 +1658,7 @@ function isRecord(value) {
 
 // src/audit.ts
 import { tool } from "@opencode-ai/plugin";
-import { readdirSync as readdirSync2, statSync } from "fs";
+import { lstatSync, readdirSync as readdirSync2, statSync } from "fs";
 import { isAbsolute as isAbsolute3, join as join4, relative as relative3, sep as sep2 } from "path";
 
 // src/core/bypass.ts
@@ -1709,10 +1747,12 @@ function walk(dir, out, limit) {
     const full = join4(dir, entry);
     let stat;
     try {
-      stat = statSync(full);
+      stat = lstatSync(full);
     } catch {
       continue;
     }
+    if (stat.isSymbolicLink())
+      continue;
     if (stat.isDirectory()) {
       if (EXCLUDED_DIRS.has(entry))
         continue;
@@ -2042,9 +2082,6 @@ function cleanupPayload(filePath, cwd, content) {
   });
 }
 async function defaultRun(input, binaryPath, timeoutMs, policy, propose) {
-  if (!existsSync5(binaryPath)) {
-    return { kind: "did-not-run", reason: `binary not found at ${binaryPath}` };
-  }
   const args = [binaryPath, "--strip", "--strip-policy", policy];
   if (propose)
     args.push("--propose");
@@ -2112,6 +2149,7 @@ async function collectCleanup(options, deps = {}) {
       stripPolicy: policy
     };
   }
+  const binaryMissing = run === defaultRun && !existsSync5(binaryPath);
   const files = [];
   for (const filePath of testFiles) {
     let content;
@@ -2133,7 +2171,7 @@ async function collectCleanup(options, deps = {}) {
       summary: false,
       contentChanged: false
     };
-    const outcome = await run(cleanupPayload(filePath, directory, content), binaryPath, options.timeoutMs ?? CLEANUP_TIMEOUT_MS, policy, propose);
+    const outcome = binaryMissing ? { kind: "did-not-run", reason: `binary not found at ${binaryPath}` } : await run(cleanupPayload(filePath, directory, content), binaryPath, options.timeoutMs ?? CLEANUP_TIMEOUT_MS, policy, propose);
     if (outcome.kind === "did-not-run") {
       file.error = outcome.reason;
       files.push(file);
