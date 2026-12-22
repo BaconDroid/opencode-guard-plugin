@@ -8,7 +8,6 @@ import pathPredicateData from "./path-predicates.json"
 import {
   HARNESS_PATH_TABLE,
   PATH_PREDICATE_CONTRACT,
-  SENSITIVE_HARNESS_PATH_TABLE,
   TEST_PATH_TABLE,
 } from "./patterns"
 
@@ -30,13 +29,6 @@ test("the exported tables are read from the generated contract", () => {
   expect(HARNESS_PATH_TABLE.pathSubstrings).toEqual(pathPredicateData.harness_path_substrings)
   expect(HARNESS_PATH_TABLE.filenames).toEqual(pathPredicateData.harness_basenames)
   expect(HARNESS_PATH_TABLE.filenamePrefixes).toEqual(pathPredicateData.harness_filename_prefixes)
-  expect(SENSITIVE_HARNESS_PATH_TABLE.pathSubstrings).toEqual(
-    pathPredicateData.sensitive_harness_path_substrings,
-  )
-  expect(SENSITIVE_HARNESS_PATH_TABLE.filenames).toEqual(pathPredicateData.sensitive_harness_basenames)
-  expect(SENSITIVE_HARNESS_PATH_TABLE.filenamePrefixes).toEqual(
-    pathPredicateData.sensitive_harness_filename_prefixes,
-  )
 })
 
 test("detectLanguage reproduces the hand-checked matrix the contract replaced", () => {

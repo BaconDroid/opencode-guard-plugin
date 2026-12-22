@@ -81,7 +81,7 @@ test("cleanup skips a test file that carries a guard marker", async () => {
     {
       run: async input => {
         ran.push(input.tool_input.file_path ?? "")
-        return { kind: "output", exitCode: 0, stderr: "[test-checker] cleanup pass: 0 removed, 0 kept awaiting approval." }
+        return { kind: "output", stderr: "[test-checker] cleanup pass: 0 removed, 0 kept awaiting approval." }
       },
     },
   )
@@ -100,7 +100,6 @@ test("propose warns when the binary rewrote the file anyway", async () => {
         writeFileSync(testFile, "")
         return {
           kind: "output",
-          exitCode: 2,
           stderr: "[test-checker] cleanup pass (balanced): 1 removed, 0 kept awaiting approval.\n  removed: a [no-assertion]",
         }
       },
@@ -379,7 +378,6 @@ test("cleanup forwards test files and drops non-test files", async () => {
         calls.push(input.tool_input.file_path!)
         return {
           kind: "output",
-          exitCode: 2,
           stderr: "[test-checker] cleanup pass: 0 removed, 1 kept awaiting approval.\n  kept awaiting approval: x [gutted-test]",
         }
       },
@@ -409,7 +407,6 @@ test("cleanup selects Ruby and Java tests and skips harness files", async () => 
         calls.push(input.tool_input.file_path!)
         return {
           kind: "output",
-          exitCode: 2,
           stderr: "[test-checker] cleanup pass: 0 removed, 0 kept awaiting approval.",
         }
       },
@@ -428,7 +425,7 @@ test("cleanup forwards the configured strip policy and defaults to balanced", as
   const deps = {
     run: async (_input: unknown, _binary: string, _timeout: number, policy: string) => {
       policies.push(policy)
-      return { kind: "output" as const, exitCode: 2, stderr: "[test-checker] cleanup pass: 0 removed, 0 kept awaiting approval." }
+      return { kind: "output" as const, stderr: "[test-checker] cleanup pass: 0 removed, 0 kept awaiting approval." }
     },
   }
 
@@ -456,7 +453,7 @@ test("the cleanup tool passes the resolved strip policy to the binary run", asyn
       deps: {
         run: async (_input, _binary, _timeout, policy) => {
           policies.push(policy)
-          return { kind: "output", exitCode: 2, stderr: "[test-checker] cleanup pass: 0 removed, 0 kept awaiting approval." }
+          return { kind: "output", stderr: "[test-checker] cleanup pass: 0 removed, 0 kept awaiting approval." }
         },
       },
     })
@@ -473,7 +470,6 @@ test("cleanup renders removed and kept items with the approval pointer", async (
     {
       run: async () => ({
         kind: "output",
-        exitCode: 2,
         stderr: [
           "[test-checker] cleanup pass: 1 removed, 1 kept awaiting approval.",
           "  removed: same block [duplicate-test]",
@@ -499,7 +495,6 @@ test("cleanup leaves unapproved files untouched when the binary only reports the
     {
       run: async () => ({
         kind: "output",
-        exitCode: 2,
         stderr: "[test-checker] cleanup pass: 0 removed, 1 kept awaiting approval.\n  kept awaiting approval: x [tautological-assertion]",
       }),
     },
@@ -512,7 +507,7 @@ test("cleanup leaves unapproved files untouched when the binary only reports the
 test("cleanup reports a pre-strip binary without failing", async () => {
   const report = await collectCleanup(
     { directory: dir, paths: [dir], testPatterns: ["**/*.test.ts"], cliPath: "/fake/test-checker" },
-    { run: async () => ({ kind: "output", exitCode: 0, stderr: "TEST QUALITY DETECTED: no weakened tests.\n" }) },
+    { run: async () => ({ kind: "output", stderr: "TEST QUALITY DETECTED: no weakened tests.\n" }) },
   )
 
   expect(report.unsupported).toBe(true)
@@ -532,7 +527,6 @@ test("cleanup propose parses proposed items, records unchanged content, and writ
         receivedPropose = propose
         return {
           kind: "output",
-          exitCode: 2,
           stderr: [
             "[test-checker] cleanup pass: 1 removed, 0 kept awaiting approval.",
             "  proposed: same [duplicate-test]",
@@ -564,7 +558,6 @@ test("cleanup warns when the binary reports removals but the file is unchanged",
     {
       run: async () => ({
         kind: "output",
-        exitCode: 2,
         stderr: [
           "[test-checker] cleanup pass: 1 removed, 0 kept awaiting approval.",
           "  removed: same [duplicate-test]",
@@ -592,7 +585,6 @@ test("cleanup clears the warning when the reported removal changed the file", as
         writeFileSync(testFile, "// cleaned\n")
         return {
           kind: "output",
-          exitCode: 2,
           stderr: [
             "[test-checker] cleanup pass: 1 removed, 0 kept awaiting approval.",
             "  removed: same [duplicate-test]",
@@ -620,7 +612,7 @@ test("the cleanup tool forwards paths and propose arguments", async () => {
       deps: {
         run: async (input, _binary, _timeout, _policy, propose) => {
           calls.push({ file: input.tool_input.file_path!, propose })
-          return { kind: "output", exitCode: 2, stderr: "[test-checker] cleanup pass: 0 removed, 0 kept awaiting approval." }
+          return { kind: "output", stderr: "[test-checker] cleanup pass: 0 removed, 0 kept awaiting approval." }
         },
       },
     })

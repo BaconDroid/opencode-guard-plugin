@@ -12,10 +12,9 @@ export interface Finding {
 export interface FeedbackOptions {
     customPrompt?: string;
     appendPrompt?: string;
-    maxExcerpt?: number;
 }
 export declare const DEFAULT_CUSTOM_PROMPT = "TEST QUALITY DETECTED:\n{{findings}}\n\nFix the cause, do not weaken the test.";
-export declare function formatFindings(findings: Finding[], maxExcerpt?: number): string;
+export declare function formatFindings(findings: Finding[]): string;
 export declare function renderFeedback(findings: Finding[], options?: FeedbackOptions): string;
 export declare function appendGuardMessage(output: {
     output: string;

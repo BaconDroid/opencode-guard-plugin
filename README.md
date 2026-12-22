@@ -84,7 +84,7 @@ Available options (all under `comment_guard`):
 | `auto_fix` | `"off"`, `"propose"` or `"apply"` | `"off"` | Off only reports. `propose` runs the checker's removal pass with `--propose` and writes nothing. `apply` lets the checker delete what the repo config approves. See [Auto-fix](#auto-fix). |
 | `strip_policy` | `"conservative"`, `"balanced"` or `"aggressive"` | `"balanced"` | Removal tier passed to the checker as `--strip-policy`; no effect while `auto_fix` is `off`. |
 | `min_confidence` | `"low"`, `"medium"` or `"high"` | `"low"` | Confidence floor passed to `comment-checker` as `--min-confidence`: `medium` drops `unnecessary-comment` and other low-tier reasons, `high` keeps only the proven smells. |
-| `failure_notice` | `"once"`, `"always"` or `"off"` | `"once"` | How often a checker failure or skip notice (did-not-run, stale binary, withheld (test guard only), unparsed/oversize file skip) is shown per session. |
+| `failure_notice` | `"once"`, `"always"` or `"off"` | `"once"` | How often a checker failure or skip notice (did-not-run, stale binary, withheld (test guard only), parse-budget skip, unparsed/oversize file skip) is shown per session. |
 | `timeout_ms` | number | `5000` | How long to wait for the CLI before ignoring it. |
 | `append_prompt` | string | unset | Opt-in text appended after the warning, keeping the default (or `custom_prompt`) message intact. |
 
@@ -134,7 +134,9 @@ keep every flagged item awaiting approval. Second, a bypass: a change that
 carries a `comment-guard:` / `comment-checker:` / `test-guard:` /
 `test-checker:` marker, or whose on-disk file carries one outside the edited
 snippet, never reaches the removal pass. Both guards render the checker's
-cleanup summary (`removed:` / `proposed:` lines) when one is produced.
+cleanup summary when one is produced: comment-checker prints its
+`[comment-checker] strip:` summary, and test-checker prints
+`[test-checker] cleanup pass` (`removed:` / `proposed:` lines).
 
 ## Detection
 

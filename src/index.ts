@@ -20,8 +20,8 @@ import {
   type ResolveInputs,
 } from "./core/config"
 import { CallMemo } from "./core/call-memo"
-import { createTestGuard, type ResolvedTestGuard } from "./core/dispatch"
-import { createCommentGuard, type ResolvedCommentConfig } from "./rules/comments"
+import { createTestGuard, DEFAULT_TEST_GUARD, type ResolvedTestGuard } from "./core/dispatch"
+import { createCommentGuard, DEFAULT_COMMENT_CONFIG, type ResolvedCommentConfig } from "./rules/comments"
 import { DEFAULT_TEST_PATTERNS } from "./rules/tests/patterns"
 import { buildRuleChecks, LEGACY_RULE_ALIASES } from "./rules/tests/rule-ids"
 import { createGuardAuditTool, GUARD_AUDIT_COMMAND } from "./audit"
@@ -164,15 +164,10 @@ let pluginOptions: unknown
 let projectDirectory = process.cwd()
 
 const resolvedCommentConfig: ResolvedCommentConfig = {
+  ...DEFAULT_COMMENT_CONFIG,
   enabled: true,
-  maxWarningsPerFile: 0,
   dedupWindowMs: 0,
   triggerTools: new Set(DEFAULT_TRIGGER_TOOLS),
-  paths: [],
-  timeoutMs: DEFAULT_CLI_TIMEOUT_MS,
-  autoFix: "off",
-  stripPolicy: "balanced",
-  minConfidence: "low",
 }
 
 // Fields shared by both guards, resolved with the env > options > config
@@ -261,15 +256,12 @@ function resolveConfiguration(config?: unknown): void {
 }
 
 const resolvedTestGuard: ResolvedTestGuard = {
+  ...DEFAULT_TEST_GUARD,
   enabled: true,
   testPatterns: [...DEFAULT_TEST_PATTERNS],
   testCommand: null,
   checks: { ...DEFAULT_TEST_CHECKS },
-  maxWarningsPerFile: 0,
   triggerTools: new Set(DEFAULT_TRIGGER_TOOLS),
-  autoFix: "off",
-  stripPolicy: "balanced",
-  minConfidence: "medium",
 }
 
 function resolveTestGuardConfiguration(config?: unknown): void {

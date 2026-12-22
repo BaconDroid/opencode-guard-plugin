@@ -29,9 +29,6 @@ export interface PathPredicateContract {
   readonly harness_path_substrings: readonly string[]
   readonly harness_basenames: readonly string[]
   readonly harness_filename_prefixes: readonly string[]
-  readonly sensitive_harness_path_substrings: readonly string[]
-  readonly sensitive_harness_basenames: readonly string[]
-  readonly sensitive_harness_filename_prefixes: readonly string[]
 }
 
 export const PATH_PREDICATE_CONTRACT = pathPredicateContract as PathPredicateContract
@@ -88,15 +85,6 @@ export const HARNESS_PATH_TABLE: HarnessPathTable = {
 // forwards it as a non-test path for the same reason. The contract omits this
 // basename; test-checker defines it in `src/filters.rs:10`.
 export const TEST_CONFIG_BASENAMES: readonly string[] = [".test-checker.json"]
-
-// The harness paths whose edit directly decides what CI runs. The binary
-// resolves a finding on these above the Medium gate; every other harness file
-// stays Low telemetry.
-export const SENSITIVE_HARNESS_PATH_TABLE: HarnessPathTable = {
-  pathSubstrings: PATH_PREDICATE_CONTRACT.sensitive_harness_path_substrings,
-  filenames: PATH_PREDICATE_CONTRACT.sensitive_harness_basenames,
-  filenamePrefixes: PATH_PREDICATE_CONTRACT.sensitive_harness_filename_prefixes,
-}
 
 function normalizePath(filePath: string): string {
   return filePath.replace(/\\/g, "/").toLowerCase()

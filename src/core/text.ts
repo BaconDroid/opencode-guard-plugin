@@ -7,6 +7,26 @@ export function appendSection(lines: string[], heading: string, bullets: string[
   lines.push(...bullets, "")
 }
 
+export function appendTable(
+  lines: string[],
+  heading: string,
+  headers: readonly string[],
+  rows: readonly (readonly string[])[],
+): void {
+  lines.push(`## ${heading} (${rows.length})`, "")
+  lines.push(`| ${headers.join(" | ")} |`)
+  lines.push(`|${headers.map(() => "---").join("|")}|`)
+  for (const row of rows) lines.push(`| ${row.map(escapeCell).join(" | ")} |`)
+  lines.push("")
+}
+
+export function summaryFrom(text: string, marker: string): string | undefined {
+  const index = text.indexOf(marker)
+  if (index < 0) return undefined
+  const summary = text.slice(index).trim()
+  return summary.length > 0 ? summary : undefined
+}
+
 function safeCodePoint(codePoint: number): string {
   return Number.isFinite(codePoint) && codePoint >= 0 && codePoint <= 0x10ffff ? String.fromCodePoint(codePoint) : "\u{FFFD}"
 }

@@ -15,7 +15,7 @@ import {
 } from "./downloader"
 import { runProcess } from "./core/runner"
 import { createDebugLog, commentDebugEnabled } from "./core/debug"
-import { decodeXml, parseXmlAttributes } from "./core/text"
+import { decodeXml, parseXmlAttributes, summaryFrom } from "./core/text"
 import type { MinConfidence, StripPolicy } from "./core/config"
 import type { ExtractedChange } from "./core/diff"
 import { COMMENT_CHECKER_EVENT } from "./constants"
@@ -399,10 +399,7 @@ export function parseWithheldNotice(stderr: string): string | undefined {
 }
 
 export function parseCleanupSummary(stderr: string): string | undefined {
-  const index = stderr.indexOf(CLEANUP_SUMMARY_MARKER)
-  if (index < 0) return undefined
-  const summary = stderr.slice(index).trim()
-  return summary.length > 0 ? summary : undefined
+  return summaryFrom(stderr, CLEANUP_SUMMARY_MARKER)
 }
 
 const ROUTINE_SKIP = /^(?:Non-code|Non-test|No content|Unsupported tool|No file path)\b/

@@ -376,6 +376,21 @@ function appendSection(lines, heading, bullets, intro) {
     lines.push(intro);
   lines.push(...bullets, "");
 }
+function appendTable(lines, heading, headers, rows) {
+  lines.push(`## ${heading} (${rows.length})`, "");
+  lines.push(`| ${headers.join(" | ")} |`);
+  lines.push(`|${headers.map(() => "---").join("|")}|`);
+  for (const row of rows)
+    lines.push(`| ${row.map(escapeCell).join(" | ")} |`);
+  lines.push("");
+}
+function summaryFrom(text, marker) {
+  const index = text.indexOf(marker);
+  if (index < 0)
+    return;
+  const summary = text.slice(index).trim();
+  return summary.length > 0 ? summary : undefined;
+}
 function safeCodePoint(codePoint) {
   return Number.isFinite(codePoint) && codePoint >= 0 && codePoint <= 1114111 ? String.fromCodePoint(codePoint) : "\uFFFD";
 }
@@ -655,11 +670,7 @@ function parseWithheldNotice(stderr) {
   return line?.trim();
 }
 function parseCleanupSummary(stderr) {
-  const index = stderr.indexOf(CLEANUP_SUMMARY_MARKER);
-  if (index < 0)
-    return;
-  const summary = stderr.slice(index).trim();
-  return summary.length > 0 ? summary : undefined;
+  return summaryFrom(stderr, CLEANUP_SUMMARY_MARKER);
 }
 var ROUTINE_SKIP = /^(?:Non-code|Non-test|No content|Unsupported tool|No file path)\b/;
 function parseSkippedNotice(stderr) {
@@ -1500,19 +1511,19 @@ function truncateExcerpt(excerpt, max) {
   const oneLine = excerpt.replace(/\s+/g, " ").trim();
   return oneLine.length > max ? `${oneLine.slice(0, Math.max(0, max - 1))}\u2026` : oneLine;
 }
-function formatFindings(findings, maxExcerpt = 80) {
+function formatFindings(findings) {
   return findings.map((finding) => {
     const location = `${finding.filePath}:${finding.line}`;
     const confidence = finding.confidence ? ` (confidence: ${finding.confidence})` : "";
     return `- [${finding.severity}] ${finding.rule} (${location}): ${finding.message}${confidence}
-  > ${truncateExcerpt(finding.excerpt, maxExcerpt)}`;
+  > ${truncateExcerpt(finding.excerpt, 80)}`;
   }).join(`
 `);
 }
 function renderFeedback(findings, options = {}) {
   if (findings.length === 0)
     return "";
-  const body = formatFindings(findings, options.maxExcerpt);
+  const body = formatFindings(findings);
   const template = options.customPrompt?.includes("{{findings}}") ? options.customPrompt : DEFAULT_CUSTOM_PROMPT;
   const rendered = template.replace(/\{\{findings\}\}/g, body);
   return options.appendPrompt ? `${rendered}
@@ -1719,11 +1730,6 @@ var HARNESS_PATH_TABLE = {
   filenamePrefixes: PATH_PREDICATE_CONTRACT.harness_filename_prefixes
 };
 var TEST_CONFIG_BASENAMES = [".test-checker.json"];
-var SENSITIVE_HARNESS_PATH_TABLE = {
-  pathSubstrings: PATH_PREDICATE_CONTRACT.sensitive_harness_path_substrings,
-  filenames: PATH_PREDICATE_CONTRACT.sensitive_harness_basenames,
-  filenamePrefixes: PATH_PREDICATE_CONTRACT.sensitive_harness_filename_prefixes
-};
 function normalizePath(filePath) {
   return filePath.replace(/\\/g, "/").toLowerCase();
 }
@@ -1836,9 +1842,6 @@ function resolveRuleSeverity(checks, ruleId) {
 
 // src/rules/tests/analyzer.ts
 var BYPASS_MATCHERS = bypassMatchers("test-guard");
-function severityFor(checks, ruleId) {
-  return resolveRuleSeverity(checks, ruleId).severity;
-}
 function excerptFromSource(change, line, fallback) {
   if (line <= 0)
     return fallback;
@@ -1855,7 +1858,7 @@ function binaryToFindings(findings, change, checks) {
     filePath: change.filePath,
     line: finding.line,
     message: finding.message,
-    severity: severityFor(checks, finding.rule),
+    severity: resolveRuleSeverity(checks, finding.rule).severity,
     excerpt: excerptFromSource(change, finding.line, finding.message),
     ...finding.confidence ? { confidence: finding.confidence } : {}
   }));
@@ -2096,23 +2099,15 @@ var COMMENT_RULE = "comment";
 var COMMENT_OPENERS = /\/\/|\/\*|#|--|<!--|\{-|\(\*|=begin|"""|'''/;
 var CHECKER_CONFIG_FILE = ".comment-checker.json";
 var COMMENT_STRIP_MARKER = "[comment-checker] strip:";
-function basename(filePath) {
-  const index = Math.max(filePath.lastIndexOf("/"), filePath.lastIndexOf("\\"));
-  return index >= 0 ? filePath.slice(index + 1) : filePath;
-}
 function mayContainComment(change, fullText) {
-  if (basename(change.filePath) === CHECKER_CONFIG_FILE)
+  if (change.filePath.split(/[\\/]/).pop() === CHECKER_CONFIG_FILE)
     return true;
   if (change.language === "unknown" || fullText === undefined)
     return true;
   return COMMENT_OPENERS.test(fullText);
 }
 function commentStripSummary(message) {
-  const index = message.indexOf(COMMENT_STRIP_MARKER);
-  if (index < 0)
-    return;
-  const summary = message.slice(index).trim();
-  return summary.length > 0 ? summary : undefined;
+  return summaryFrom(message, COMMENT_STRIP_MARKER);
 }
 var DEFAULT_COMMENT_CONFIG = {
   enabled: false,
@@ -2126,9 +2121,6 @@ var DEFAULT_COMMENT_CONFIG = {
   minConfidence: "low",
   failureNotice: "once"
 };
-function isCheckedPath(filePath, paths) {
-  return matchPathFilter(paths, filePath);
-}
 function createCommentBinaryAnalyzer(getConfig, run = runCommentChecker, resolvePath = getCommentCheckerPath) {
   return {
     isEnabled: () => getConfig().enabled,
@@ -2170,21 +2162,9 @@ function createCommentGuard(getConfig, deps = {}) {
   const didNotRunWarned = new SessionOnce;
   const noticeWarned = new SessionOnce;
   const memo = deps.memo;
-  function warnDidNotRun(sessionID, output, reason) {
-    const mode = resolveGuardConfig(getConfig, DEFAULT_COMMENT_CONFIG).failureNotice ?? "once";
-    if (!allowFailureNotice(mode, didNotRunWarned, sessionID))
-      return;
-    appendGuardMessage(output, didNotRunMessage("comment-checker", reason));
-  }
-  function warnNotice(sessionID, output, notice) {
-    const mode = resolveGuardConfig(getConfig, DEFAULT_COMMENT_CONFIG).failureNotice ?? "once";
-    if (!allowFailureNotice(mode, noticeWarned, sessionID))
-      return;
-    appendGuardMessage(output, notice);
-  }
   async function reportComments(sessionID, toolName, toolInput, output, change, diskText) {
     try {
-      const { appendPrompt, maxWarningsPerFile, dedupWindowMs, autoFix } = resolveGuardConfig(getConfig, DEFAULT_COMMENT_CONFIG);
+      const { appendPrompt, maxWarningsPerFile, dedupWindowMs, autoFix, failureNotice } = resolveGuardConfig(getConfig, DEFAULT_COMMENT_CONFIG);
       const filePath = toolInput.file_path ?? "";
       const diskDisabled = toolName.toLowerCase() !== "write" && contentHasDisableMarker(diskText, MATCHERS);
       const bypass = bypassState(change.newText, change.oldText, detectLanguage(filePath), diskDisabled);
@@ -2207,10 +2187,13 @@ function createCommentGuard(getConfig, deps = {}) {
         args: toolInput,
         strip: bypass.notes.length === 0 && !contentHasBypass(diskText, REMOVAL_BLOCKING_MARKERS)
       });
-      if (result?.didNotRun !== undefined)
-        warnDidNotRun(sessionID, output, result.didNotRun);
-      if (result?.notice !== undefined)
-        warnNotice(sessionID, output, result.notice);
+      const mode = failureNotice ?? "once";
+      if (result?.didNotRun !== undefined && allowFailureNotice(mode, didNotRunWarned, sessionID)) {
+        appendGuardMessage(output, didNotRunMessage("comment-checker", result.didNotRun));
+      }
+      if (result?.notice !== undefined && allowFailureNotice(mode, noticeWarned, sessionID)) {
+        appendGuardMessage(output, result.notice);
+      }
       const message = renderAnalyzerResults(result ? [result] : [], { appendPrompt });
       if (message.length > 0) {
         if (withinBudget) {
@@ -2248,7 +2231,7 @@ function createCommentGuard(getConfig, deps = {}) {
         debugLog5("no filePath found for tool:", toolLower);
         return;
       }
-      if (!isCheckedPath(filePath, resolved.paths)) {
+      if (!matchPathFilter(resolved.paths, filePath)) {
         debugLog5("path not in comment_checker.paths; skipping:", filePath);
         return;
       }
@@ -2279,7 +2262,7 @@ function createCommentGuard(getConfig, deps = {}) {
           for (const change of changes) {
             if (change.isDelete || change.newText.length === 0)
               continue;
-            if (!isCheckedPath(change.filePath, resolved.paths))
+            if (!matchPathFilter(resolved.paths, change.filePath))
               continue;
             const diskText = memo ? memo.read(key, change.filePath) : readFileIfExists(change.filePath);
             const gateText = (resolved.autoFix ?? "off") === "off" ? change.newText : diskText;
@@ -2576,24 +2559,21 @@ function renderAudit(report, format = "markdown") {
     lines.push(`Test command: \`${report.testCommand}\``);
   lines.push("");
   if (report.comments.length > 0) {
-    lines.push(`## Comments (${report.comments.length})`);
-    lines.push("");
-    lines.push("| file:line | action | confidence | excerpt |");
-    lines.push("|---|---|---|---|");
-    for (const finding of report.comments) {
-      lines.push(`| ${display(finding.filePath)}:${finding.line} | ${finding.action} | ${finding.confidence} | ${escapeCell(finding.text)} |`);
-    }
-    lines.push("");
+    appendTable(lines, "Comments", ["file:line", "action", "confidence", "excerpt"], report.comments.map((finding) => [
+      `${display(finding.filePath)}:${finding.line}`,
+      finding.action,
+      finding.confidence,
+      finding.text
+    ]));
   }
   if (report.tests.length > 0) {
-    lines.push(`## Tests (${report.tests.length})`);
-    lines.push("");
-    lines.push("| file:line | rule | action | confidence | excerpt |");
-    lines.push("|---|---|---|---|---|");
-    for (const finding of report.tests) {
-      lines.push(`| ${display(finding.filePath)}:${finding.line} | ${finding.rule} | ${finding.action} | ${finding.confidence} | ${escapeCell(finding.text)} |`);
-    }
-    lines.push("");
+    appendTable(lines, "Tests", ["file:line", "rule", "action", "confidence", "excerpt"], report.tests.map((finding) => [
+      `${display(finding.filePath)}:${finding.line}`,
+      finding.rule,
+      finding.action,
+      finding.confidence,
+      finding.text
+    ]));
   }
   appendSection(lines, "Skipped", report.skipped.map((skipped) => `- ${skipped}`));
   appendSection(lines, "Did not run", report.didNotRun.map((reason) => `- ${reason}`));
@@ -2763,7 +2743,7 @@ async function defaultRun(input, binaryPath, timeoutMs, policy, propose) {
 `)[0]?.trim() ?? "";
     return { kind: "did-not-run", reason: `exited with code ${outcome.exitCode}${detail ? `: ${detail}` : ""}` };
   }
-  return { kind: "output", stderr: outcome.stderr, exitCode: outcome.exitCode };
+  return { kind: "output", stderr: outcome.stderr };
 }
 async function resolveBinary(cliPath) {
   if (cliPath)
@@ -2923,10 +2903,10 @@ function renderCleanup(report) {
     lines.push("");
   }
   if (removed > 0) {
-    appendItemTable(lines, report, report.propose ? "Proposed removals" : "Removed", removed, "removed");
+    appendItemTable(lines, report, report.propose ? "Proposed removals" : "Removed", "removed");
   }
   if (kept > 0) {
-    appendItemTable(lines, report, "Kept awaiting approval", kept, "kept");
+    appendItemTable(lines, report, "Kept awaiting approval", "kept");
     lines.push('Approve a removal with a "remove" entry (`{"glob","reasons","reason"}`, reason at least 12 characters) in the git root\'s `.test-checker.json`, then run the cleanup again. The `rules` key is still accepted as the legacy alias. The binary enforces the approval; the plugin never rewrites an unapproved candidate.');
     lines.push("");
   }
@@ -2943,14 +2923,9 @@ function renderCleanup(report) {
   return lines.join(`
 `);
 }
-function appendItemTable(lines, report, heading, count, field) {
-  lines.push(`## ${heading} (${count})`, "", "| file | test | rule |", "|---|---|---|");
-  for (const file of report.files) {
-    for (const item of file[field]) {
-      lines.push(`| ${escapeCell(file.display)} | ${escapeCell(item.name)} | ${item.rule} |`);
-    }
-  }
-  lines.push("");
+function appendItemTable(lines, report, heading, field) {
+  const rows = report.files.flatMap((file) => file[field].map((item) => [file.display, item.name, item.rule]));
+  appendTable(lines, heading, ["file", "test", "rule"], rows);
 }
 function appendSkipped(lines, skipped) {
   if (skipped.length === 0)
@@ -3094,15 +3069,10 @@ function rewriteContent(content, before, after) {
 var pluginOptions;
 var projectDirectory = process.cwd();
 var resolvedCommentConfig = {
+  ...DEFAULT_COMMENT_CONFIG,
   enabled: true,
-  maxWarningsPerFile: 0,
   dedupWindowMs: 0,
-  triggerTools: new Set(DEFAULT_TRIGGER_TOOLS),
-  paths: [],
-  timeoutMs: DEFAULT_CLI_TIMEOUT_MS,
-  autoFix: "off",
-  stripPolicy: "balanced",
-  minConfidence: "low"
+  triggerTools: new Set(DEFAULT_TRIGGER_TOOLS)
 };
 function resolveGuardBase(target, envPrefix, inputs, legacyEnvPrefix, defaultMinConfidence) {
   const legacy = (suffix) => legacyEnvPrefix ? [`${legacyEnvPrefix}_${suffix}`] : [];
@@ -3138,15 +3108,12 @@ function resolveConfiguration(config) {
   resolvedCommentConfig.timeoutMs ??= DEFAULT_CLI_TIMEOUT_MS;
 }
 var resolvedTestGuard = {
+  ...DEFAULT_TEST_GUARD,
   enabled: true,
   testPatterns: [...DEFAULT_TEST_PATTERNS],
   testCommand: null,
   checks: { ...DEFAULT_TEST_CHECKS },
-  maxWarningsPerFile: 0,
-  triggerTools: new Set(DEFAULT_TRIGGER_TOOLS),
-  autoFix: "off",
-  stripPolicy: "balanced",
-  minConfidence: "medium"
+  triggerTools: new Set(DEFAULT_TRIGGER_TOOLS)
 };
 function resolveTestGuardConfiguration(config) {
   const options = asRecord(asRecord(pluginOptions)?.test_guard);

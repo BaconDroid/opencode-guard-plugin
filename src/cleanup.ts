@@ -16,7 +16,7 @@ import type { StripPolicy } from "./core/config"
 import { detectLanguage, isSupportedLanguage } from "./core/diff"
 import type { ResolvedTestGuard } from "./core/dispatch"
 import { REMOVAL_BLOCKING_MARKERS, textHasBypass, tryResolveConfig } from "./core/guard-lifecycle"
-import { appendSection, escapeCell } from "./core/text"
+import { appendSection, appendTable } from "./core/text"
 import { runProcess } from "./core/runner"
 import { isHarnessPath, isSelectedTestPath, isTestConfigPath } from "./rules/tests/patterns"
 import type { HookInput } from "./types"
@@ -82,7 +82,7 @@ export interface CleanupReport {
 }
 
 export type CleanupRun =
-  | { kind: "output"; stderr: string; exitCode: number }
+  | { kind: "output"; stderr: string }
   | { kind: "did-not-run"; reason: string }
 
 export interface CleanupDeps {
@@ -173,7 +173,7 @@ async function defaultRun(
     const detail = outcome.stderr.trim().split("\n")[0]?.trim() ?? ""
     return { kind: "did-not-run", reason: `exited with code ${outcome.exitCode}${detail ? `: ${detail}` : ""}` }
   }
-  return { kind: "output", stderr: outcome.stderr, exitCode: outcome.exitCode }
+  return { kind: "output", stderr: outcome.stderr }
 }
 
 async function resolveBinary(cliPath: string | undefined): Promise<string | null> {
@@ -365,11 +365,11 @@ export function renderCleanup(report: CleanupReport): string {
   }
 
   if (removed > 0) {
-    appendItemTable(lines, report, report.propose ? "Proposed removals" : "Removed", removed, "removed")
+    appendItemTable(lines, report, report.propose ? "Proposed removals" : "Removed", "removed")
   }
 
   if (kept > 0) {
-    appendItemTable(lines, report, "Kept awaiting approval", kept, "kept")
+    appendItemTable(lines, report, "Kept awaiting approval", "kept")
     lines.push(
       'Approve a removal with a "remove" entry (`{"glob","reasons","reason"}`, reason at least 12 characters) in the git root\'s `.test-checker.json`, then run the cleanup again. The `rules` key is still accepted as the legacy alias. The binary enforces the approval; the plugin never rewrites an unapproved candidate.',
     )
@@ -412,16 +412,10 @@ function appendItemTable(
   lines: string[],
   report: CleanupReport,
   heading: string,
-  count: number,
   field: "removed" | "kept",
 ): void {
-  lines.push(`## ${heading} (${count})`, "", "| file | test | rule |", "|---|---|---|")
-  for (const file of report.files) {
-    for (const item of file[field]) {
-      lines.push(`| ${escapeCell(file.display)} | ${escapeCell(item.name)} | ${item.rule} |`)
-    }
-  }
-  lines.push("")
+  const rows = report.files.flatMap(file => file[field].map(item => [file.display, item.name, item.rule]))
+  appendTable(lines, heading, ["file", "test", "rule"], rows)
 }
 
 function appendSkipped(lines: string[], skipped: string[]): void {

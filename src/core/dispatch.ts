@@ -30,7 +30,7 @@ export interface ResolvedTestGuard extends GuardBaseConfig {
   directory?: string
 }
 
-const DEFAULT_TEST_GUARD: ResolvedTestGuard = {
+export const DEFAULT_TEST_GUARD: ResolvedTestGuard = {
   enabled: false,
   testPatterns: [],
   checks: {},

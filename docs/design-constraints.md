@@ -15,7 +15,8 @@ product, not just the implementation.
   / `.test-checker.json`) may be deleted; the plugin tuple selects the mode and
   the policy tier, never the approvals. `auto_fix: "propose"` passes
   `--propose` and writes nothing; both guards render the checker's cleanup
-  summary (the test guard surfaces test-checker's `cleanup pass` block).
+  summary (comment-checker's `[comment-checker] strip:` block, test-checker's
+  `[test-checker] cleanup pass` block with `removed:` / `proposed:` lines).
 - Fail-open everywhere: an internal guard error is swallowed and logged, so a
   guard defect cannot prevent the agent's action. This is a quality guard, not a
   security guard.
