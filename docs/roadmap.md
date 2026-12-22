@@ -36,7 +36,6 @@ cross-repo entries in Block F.
 
 | # | Item | Status |
 |:-:|:-----|:------|
-| E2 | Align the deletion scope: comment-checker `--strip` re-analyses the whole on-disk file while test-checker strips from the change's findings; with a broad `remove` entry a comment edit can delete unrelated approved comments elsewhere in the file. Decide one scope (binary change or a plugin gate) and document it in both READMEs; the plugin `propose` claim for tests follows E1. | next |
 | E4 | A `guard-strip` subcommand for the host `formatter` slot is parked: a formatter runs without the hook's change context, marker gate or tuple opt-in, and comment-checker's strip reads the whole file. Preconditions: fail-closed approvals (F4), F3 markers, an opt-in readable by the CLI, and defined ordering against other formatters. | later |
 | E5 | Pre-write arg rewriting (`--strip-content`) is parked: it reverses the advisory contract, needs per-tool transforms (`write`/`edit`/`apply_patch`, not just whole-file stdin), and depends on F1 with a capability probe. | later |
 

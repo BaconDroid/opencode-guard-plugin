@@ -43,7 +43,9 @@ product, not just the implementation.
   matched with unvalidated rules.
 - Content rules inspect added (`+`) lines only. Comments are stripped and blank
   lines ignored before counting, conditional skips do not count as skips, and the
-  audit/CI pass cancels a moved test instead of counting it as deleted.
+  audit/CI pass cancels a moved test instead of counting it as deleted. A strip
+  pass is whole-file: the binaries analyse the on-disk file, so approved
+  pre-existing items in that file can be removed as well.
 - Cross-file duplicate detection stays in the audit and CI paths; the live hook
   is per file.
 
