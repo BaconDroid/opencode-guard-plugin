@@ -25,7 +25,6 @@ if [ "$1" = "--version" ]; then echo "comment-checker ${version}"; exit 0; fi
 {
   printf 'ARGS:'
   printf '%s\\037' "$@"
-  printf '\\nACQUIT:%s' "\${COMMENT_CHECKER_KEYWORD_ACQUIT:-}"
   printf '\\nSTDIN:'
   cat
   printf '\\036===END===\\036\\n'
@@ -47,11 +46,13 @@ const testCacheBase = join(cacheRoot, "opencode-guard-plugin", "test-checker")
 const testBinaryDir = join(testCacheBase, testVersion)
 const testBinaryPath = join(testBinaryDir, process.platform === "win32" ? "test-checker.exe" : "test-checker")
 const testModePath = join(cacheRoot, "test-mode")
+const testArgsPath = join(cacheRoot, "test-args")
 
 mkdirSync(testBinaryDir, { recursive: true })
 writeFileSync(join(testCacheBase, "latest.json"), JSON.stringify({ version: testVersion, checkedAt: Date.now() }))
 writeFileSync(testBinaryPath, `#!/bin/sh
 if [ "$1" = "--version" ]; then echo "test-checker ${testVersion}"; exit 0; fi
+printf '%s\n' "$*" >> '${testArgsPath}'
 cat > /dev/null
 case "$(cat '${testModePath}')" in
   clean) printf '%s\\n' 'TEST QUALITY DETECTED: no weakened tests.' >&2; exit 0 ;;
@@ -76,7 +77,6 @@ interface CommentCheckerHooks {
 
 interface Invocation {
   args: string[]
-  keywordAcquit: string
   input: HookInput
 }
 
@@ -191,14 +191,9 @@ async function cliInvocations(): Promise<Invocation[]> {
     .split(RECORD_END)
     .filter(block => block.length > 0)
     .map(block => {
-      const acquitLabel = "\nACQUIT:"
-      const acquitSeparator = block.indexOf(acquitLabel)
-      const argsPart = block.slice("ARGS:".length, acquitSeparator)
-      const acquitStart = acquitSeparator + acquitLabel.length
-      const separator = block.indexOf("\nSTDIN:", acquitStart)
+      const separator = block.indexOf("\nSTDIN:")
       return {
-        args: argsPart.split(UNIT_SEP).filter(arg => arg.length > 0),
-        keywordAcquit: block.slice(acquitStart, separator),
+        args: block.slice("ARGS:".length, separator).split(UNIT_SEP).filter(arg => arg.length > 0),
         input: JSON.parse(block.slice(separator + "\nSTDIN:".length)) as HookInput,
       }
     })
@@ -210,6 +205,18 @@ function writeOutput(output: string): AfterOutput {
 
 function writeArgs(content: string): { args: Record<string, unknown> } {
   return { args: { filePath: "/tmp/file.ts", content } }
+}
+
+const approvedRoot = mkdtempSync(join(tmpdir(), "comment-checker-approved-"))
+mkdirSync(join(approvedRoot, ".git"), { recursive: true })
+writeFileSync(
+  join(approvedRoot, ".comment-checker.json"),
+  JSON.stringify({ remove: [{ glob: "**/*.ts", reasons: ["unnecessary-comment"], reason: "prose carries no signal" }] }),
+)
+const approvedFile = join(approvedRoot, "file.ts")
+
+function writeArgsAt(filePath: string, content: string): { args: Record<string, unknown> } {
+  return { args: { filePath, content } }
 }
 
 function editArgs(
@@ -226,12 +233,14 @@ const ENV_KEYS = [
   "COMMENT_CHECKER_MAX_WARNINGS_PER_FILE",
   "COMMENT_CHECKER_TOOLS",
   "COMMENT_CHECKER_TIMEOUT_MS",
-  "COMMENT_CHECKER_KEYWORD_ACQUIT",
+  "COMMENT_CHECKER_AUTO_FIX",
+  "COMMENT_GUARD_AUTO_FIX",
   "TEST_GUARD_ENGINE",
 ] as const
 
 beforeEach(() => {
   writeFileSync(logPath, "")
+  writeFileSync(testArgsPath, "")
   writeFileSync(modePath, "comment")
   writeFileSync(testModePath, "findings")
   for (const key of ENV_KEYS) delete process.env[key]
@@ -534,35 +543,84 @@ test("lets an environment variable override the plugin options", async () => {
   expect(calls[0]!.args).not.toContain("FROM OPTIONS")
 })
 
-test("sends the default keyword_acquit mode to the CLI", async () => {
+test("does not pass a removal pass to the CLI by default", async () => {
   const hooks = await newSession()
   const output = writeOutput("Wrote file successfully.")
 
   await hooks["tool.execute.before"](TOOL_AFTER_INPUT, writeArgs("// explain\n"))
   await hooks["tool.execute.after"](TOOL_AFTER_INPUT, output)
 
-  expect((await cliInvocations())[0]!.keywordAcquit).toBe("proven-only")
+  expect((await cliInvocations())[0]!.args).not.toContain("--strip")
 })
 
-test("reads keyword_acquit from the plugin options", async () => {
-  const hooks = await newSession({ comment_checker: { keyword_acquit: "never" } })
+test("passes --strip --propose when auto_fix is propose and the repo approves a removal", async () => {
+  const hooks = await newSession({ comment_guard: { auto_fix: "propose" } })
+  const output = writeOutput("Wrote file successfully.")
+
+  await hooks["tool.execute.before"](TOOL_AFTER_INPUT, writeArgsAt(approvedFile, "// explain\n"))
+  await hooks["tool.execute.after"](TOOL_AFTER_INPUT, output)
+
+  const args = (await cliInvocations())[0]!.args
+  expect(args).toContain("--strip")
+  expect(args).toContain("--propose")
+  expect(args[args.indexOf("--strip-policy") + 1]).toBe("balanced")
+})
+
+test("passes --strip without --propose when auto_fix is apply and honours strip_policy", async () => {
+  const hooks = await newSession({ comment_guard: { auto_fix: "apply", strip_policy: "aggressive" } })
+  const output = writeOutput("Wrote file successfully.")
+
+  await hooks["tool.execute.before"](TOOL_AFTER_INPUT, writeArgsAt(approvedFile, "// explain\n"))
+  await hooks["tool.execute.after"](TOOL_AFTER_INPUT, output)
+
+  const args = (await cliInvocations())[0]!.args
+  expect(args).toContain("--strip")
+  expect(args).not.toContain("--propose")
+  expect(args[args.indexOf("--strip-policy") + 1]).toBe("aggressive")
+})
+
+test("does not pass --strip when the repo has no removal approval", async () => {
+  const hooks = await newSession({ comment_guard: { auto_fix: "apply" } })
   const output = writeOutput("Wrote file successfully.")
 
   await hooks["tool.execute.before"](TOOL_AFTER_INPUT, writeArgs("// explain\n"))
   await hooks["tool.execute.after"](TOOL_AFTER_INPUT, output)
 
-  expect((await cliInvocations())[0]!.keywordAcquit).toBe("never")
+  expect((await cliInvocations())[0]!.args).not.toContain("--strip")
 })
 
-test("lets an environment variable override the keyword_acquit option", async () => {
-  process.env.COMMENT_CHECKER_KEYWORD_ACQUIT = "never"
-  const hooks = await newSession({ comment_checker: { keyword_acquit: "proven-only" } })
+test("accepts the canonical comment_guard key and the legacy comment_checker key", async () => {
+  for (const key of ["comment_guard", "comment_checker"]) {
+    writeFileSync(logPath, "")
+    const hooks = await newSession({ [key]: { auto_fix: "propose" } })
+    const output = writeOutput("Wrote file successfully.")
+    await hooks["tool.execute.before"](TOOL_AFTER_INPUT, writeArgsAt(approvedFile, "// explain\n"))
+    await hooks["tool.execute.after"](TOOL_AFTER_INPUT, output)
+    expect((await cliInvocations())[0]!.args).toContain("--propose")
+  }
+})
+
+test("COMMENT_GUARD_* env wins over the legacy COMMENT_CHECKER_* env", async () => {
+  process.env.COMMENT_CHECKER_AUTO_FIX = "apply"
+  process.env.COMMENT_GUARD_AUTO_FIX = "propose"
+  const hooks = await newSession()
   const output = writeOutput("Wrote file successfully.")
 
-  await hooks["tool.execute.before"](TOOL_AFTER_INPUT, writeArgs("// explain\n"))
+  await hooks["tool.execute.before"](TOOL_AFTER_INPUT, writeArgsAt(approvedFile, "// explain\n"))
   await hooks["tool.execute.after"](TOOL_AFTER_INPUT, output)
 
-  expect((await cliInvocations())[0]!.keywordAcquit).toBe("never")
+  expect((await cliInvocations())[0]!.args).toContain("--propose")
+})
+
+test("flat options configure the comment guard only, never the test guard", async () => {
+  const hooks = await newSession({ auto_fix: "apply" })
+  const output = writeOutput("Wrote file successfully.")
+
+  await hooks["tool.execute.before"](TOOL_AFTER_INPUT, writeArgsAt(approvedFile, "// explain\n"))
+  await hooks["tool.execute.after"](TOOL_AFTER_INPUT, output)
+
+  expect((await cliInvocations())[0]!.args).toContain("--strip")
+  expect(await Bun.file(testArgsPath).text()).not.toContain("--strip")
 })
 
 test("reads max_warnings_per_file from the plugin options", async () => {
@@ -1041,7 +1099,7 @@ test("test-checker binary: the bypass footer still appears on the binary path", 
   })
   await hooks["tool.execute.after"]({ tool: "write", sessionID: "stub-bypass", callID: "stub-bypass" }, output)
 
-  expect(output.output).toContain("skip-focus-added")
+  expect(output.output).not.toContain("skip-focus-added")
   expect(output.output).toContain("Test guard bypass recorded")
 })
 

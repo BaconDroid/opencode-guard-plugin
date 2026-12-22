@@ -9,6 +9,7 @@ export interface AnalyzerContext {
     sessionID: string;
     change?: ExtractedChange;
     args?: Record<string, unknown>;
+    strip?: boolean;
 }
 export interface AnalyzerResult {
     findings?: Finding[];

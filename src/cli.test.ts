@@ -94,14 +94,14 @@ test("ignores an empty prompt instead of passing a bare --prompt flag", async ()
   expect((await Bun.file(argsPath).text()).trim()).toBe("")
 })
 
-test("passes the keyword-acquit mode to the CLI environment", async () => {
+test("does not hand the CLI a keyword-acquit environment", async () => {
   const envPath = join(dir, "env.txt")
-  writeFileSync(scriptPath, `#!/bin/sh\nprintf '%s' "$COMMENT_CHECKER_KEYWORD_ACQUIT" > '${envPath}'\nexit 0\n`)
+  writeFileSync(scriptPath, `#!/bin/sh\nprintf '%s' "\${COMMENT_CHECKER_KEYWORD_ACQUIT:-unset}" > '${envPath}'\nexit 0\n`)
   chmodSync(scriptPath, 0o755)
 
-  await runCommentChecker(hookInput(), { cliPath: scriptPath, keywordAcquit: "never" })
+  await runCommentChecker(hookInput(), { cliPath: scriptPath })
 
-  expect(await Bun.file(envPath).text()).toBe("never")
+  expect(await Bun.file(envPath).text()).toBe("unset")
 })
 
 test("ignores a CLI that never answers instead of hanging the tool call", async () => {
@@ -346,4 +346,51 @@ test("runCommentChecker warns when the cached comment-checker version is stale",
     message: "",
     didNotRun: { reason: "cached comment-checker binary is 8.8.2 but the plugin expects 8.8.3" },
   })
+})
+
+test("passes --strip to the comment-checker only when stripping is enabled", async () => {
+  await runCommentChecker(hookInput(), { cliPath: writeFakeBinary("clean"), strip: true })
+
+  expect(await Bun.file(argsPath).text()).toBe("--strip\n")
+})
+
+test("drops --strip-policy unless the strip pass is enabled", async () => {
+  await runCommentChecker(hookInput(), { cliPath: writeFakeBinary("clean"), stripPolicy: "aggressive" })
+
+  expect((await Bun.file(argsPath).text()).trim()).toBe("")
+
+  await runCommentChecker(hookInput(), { cliPath: writeFakeBinary("clean"), stripPolicy: "aggressive", strip: true })
+
+  expect(await Bun.file(argsPath).text()).toBe("--strip\n--strip-policy\naggressive\n")
+})
+
+test("passes --propose alongside the strip flags", async () => {
+  const result = await runCommentChecker(hookInput(), {
+    cliPath: writeFakeBinary("clean"),
+    strip: true,
+    propose: true,
+  })
+
+  expect(result.hasComments).toBe(false)
+  expect(await Bun.file(argsPath).text()).toBe("--strip\n--propose\n")
+})
+
+test("runTestChecker passes the removal-pass flags and none by default", async () => {
+  const binary = join(dir, "args-test-checker")
+  writeFileSync(
+    binary,
+    ["#!/bin/sh", `printf '%s\\n' "$@" > '${argsPath}'`, "cat > /dev/null", "exit 0", ""].join("\n"),
+  )
+  chmodSync(binary, 0o755)
+
+  expect(await runTestChecker(testHookInput(), { cliPath: binary })).toEqual({ kind: "findings", findings: [] })
+  expect((await Bun.file(argsPath).text()).trim()).toBe("")
+
+  await runTestChecker(testHookInput(), {
+    cliPath: binary,
+    strip: true,
+    propose: true,
+    stripPolicy: "conservative",
+  })
+  expect(await Bun.file(argsPath).text()).toBe("--strip\n--propose\n--strip-policy\nconservative\n")
 })

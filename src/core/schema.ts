@@ -1,7 +1,7 @@
 // Zero-dependency validator for the plugin tuple options, used by
 // `guard validate-config`.
 
-import { asCount, asEngine, asKeywordAcquit, asLevel, asPatterns, asString, asStripPolicy, asTools } from "./config"
+import { asAutoFix, asCount, asEngine, asLevel, asPatterns, asString, asStripPolicy, asTools } from "./config"
 
 const SEVERITY = ["off", "warn"]
 
@@ -17,10 +17,12 @@ export function validateTupleOptions(value: unknown): ValidationResult {
   }
 
   const options = value as Record<string, unknown>
-  const comment = options.comment_checker
-  if (comment !== undefined) {
-    if (!isRecord(comment)) errors.push("comment_checker must be an object")
-    else validateCommentChecker(comment, "comment_checker", errors)
+  for (const key of ["comment_guard", "comment_checker"]) {
+    const comment = options[key]
+    if (comment !== undefined) {
+      if (!isRecord(comment)) errors.push(`${key} must be an object`)
+      else validateCommentChecker(comment, key, errors)
+    }
   }
 
   const guard = options.test_guard
@@ -52,10 +54,13 @@ function validateCommentChecker(record: Record<string, unknown>, path: string, e
   if (record.paths !== undefined && asPatterns(record.paths) === undefined) {
     errors.push(`${path}.paths must be a string array or a comma separated string`)
   }
-  if (record.keyword_acquit !== undefined && asKeywordAcquit(record.keyword_acquit) === undefined) {
-    errors.push(`${path}.keyword_acquit must be one of proven-only, never`)
+  if (record.auto_fix !== undefined && asAutoFix(record.auto_fix) === undefined) {
+    errors.push(`${path}.auto_fix must be one of off, propose, apply`)
   }
-  rejectUnknown(record, ["enabled", "custom_prompt", "append_prompt", "max_warnings_per_file", "dedup_window_ms", "timeout_ms", "tools", "paths", "keyword_acquit"], path, errors)
+  if (record.strip_policy !== undefined && asStripPolicy(record.strip_policy) === undefined) {
+    errors.push(`${path}.strip_policy must be one of conservative, balanced, aggressive`)
+  }
+  rejectUnknown(record, ["enabled", "custom_prompt", "append_prompt", "max_warnings_per_file", "dedup_window_ms", "timeout_ms", "tools", "paths", "auto_fix", "strip_policy"], path, errors)
 }
 
 function validateTestGuard(record: Record<string, unknown>, path: string, errors: string[]): void {
@@ -77,6 +82,12 @@ function validateTestGuard(record: Record<string, unknown>, path: string, errors
   }
   if (record.engine !== undefined && asEngine(record.engine) === undefined) {
     errors.push(`${path}.engine must be one of binary, regex`)
+  }
+  if (record.timeout_ms !== undefined && asCount(record.timeout_ms, 1) === undefined) {
+    errors.push(`${path}.timeout_ms must be an integer >= 1`)
+  }
+  if (record.auto_fix !== undefined && asAutoFix(record.auto_fix) === undefined) {
+    errors.push(`${path}.auto_fix must be one of off, propose, apply`)
   }
   if (record.strip_policy !== undefined && asStripPolicy(record.strip_policy) === undefined) {
     errors.push(`${path}.strip_policy must be one of conservative, balanced, aggressive`)
@@ -118,6 +129,8 @@ function validateTestGuard(record: Record<string, unknown>, path: string, errors
       "engine",
       "mutation",
       "parser",
+      "timeout_ms",
+      "auto_fix",
       "strip_policy",
     ],
     path,

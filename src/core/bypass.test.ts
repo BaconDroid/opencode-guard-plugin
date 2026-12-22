@@ -31,3 +31,12 @@ test("finds an allow marker within the window only", () => {
   expect(withinAllowWindow(outside, 1, commentGuard)).toBe(false)
   expect(withinAllowWindow(outside, 0, commentGuard)).toBe(false)
 })
+
+test("accepts several prefixes on one matcher, so the checker's own marker counts", () => {
+  const matchers = bypassMatchers(["comment-guard", "comment-checker"])
+  const text = "// comment-checker: allow style -- reason long enough to pass\n"
+  expect(collectBypasses(text, matchers)).toEqual([
+    { kind: "allow", line: 1, reason: "style -- reason long enough to pass" },
+  ])
+  expect(withinAllowWindow(text, 1, matchers)).toBe(true)
+})

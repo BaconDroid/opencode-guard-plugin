@@ -7,8 +7,6 @@ import { COMMENT_CHECKER_BINARY_NAME, COMMENT_CHECKER_FALLBACK_VERSION } from ".
 
 const debugLog = createDebugLog("comment-checker:downloader", process.env.COMMENT_CHECKER_DEBUG === "1")
 
-const REPO = "BaconDroid/comment-checker"
-const LATEST_URL = `https://github.com/${REPO}/releases/latest`
 const LATEST_TTL_MS = 24 * 60 * 60 * 1000
 const LATEST_CACHE_FILE = "latest.json"
 
@@ -26,16 +24,75 @@ const PLATFORM_MAP: Record<string, PlatformInfo> = {
   "win32-x64": { os: "windows", arch: "amd64", ext: "zip" },
 }
 
-export function getCacheDir(): string {
+interface BinarySpec {
+  // Release asset prefix, cache-path segment and log subject.
+  label: string
+  repo: string
+  // The engines use separate subdirectories so one engine's stale-cache
+  // cleanup can never remove the other's binary.
+  cacheSubdir: string
+  binaryName: () => string
+  versionEnvVar?: string
+  // Absent means the download is refused when nothing resolves a version,
+  // rather than fetching a stale binary.
+  fallbackVersion?: string
+  disabledHint: string
+}
+
+const COMMENT_CHECKER_SPEC: BinarySpec = {
+  label: "comment-checker",
+  repo: "BaconDroid/comment-checker",
+  cacheSubdir: "bin",
+  binaryName: () => COMMENT_CHECKER_BINARY_NAME,
+  fallbackVersion: COMMENT_CHECKER_FALLBACK_VERSION,
+  disabledHint: "Comment checking disabled.",
+}
+
+// The test-checker has no npm package, so `TEST_CHECKER_VERSION` is its only
+// sync version source and there is no fallback version to download.
+const TEST_CHECKER_SPEC: BinarySpec = {
+  label: "test-checker",
+  repo: "BaconDroid/test-checker",
+  cacheSubdir: "test-checker",
+  binaryName: () => getTestCheckerBinaryName(),
+  versionEnvVar: "TEST_CHECKER_VERSION",
+  disabledHint: "Test checking disabled.",
+}
+
+function getPluginCacheRoot(): string {
   const xdgCache = process.env.XDG_CACHE_HOME
   const base = xdgCache || join(homedir(), ".cache")
-  return join(base, "opencode-guard-plugin", "bin")
+  return join(base, "opencode-guard-plugin")
+}
+
+function cacheDirFor(spec: BinarySpec): string {
+  return join(getPluginCacheRoot(), spec.cacheSubdir)
+}
+
+export function getCacheDir(): string {
+  return cacheDirFor(COMMENT_CHECKER_SPEC)
+}
+
+export function getTestCheckerCacheDir(): string {
+  return cacheDirFor(TEST_CHECKER_SPEC)
+}
+
+export function getTestCheckerBinaryName(): string {
+  return process.platform === "win32" ? "test-checker.exe" : "test-checker"
+}
+
+function getCachedBinaryPathFor(spec: BinarySpec, version?: string | null): string | null {
+  if (!version) return null
+  const binaryPath = join(cacheDirFor(spec), version, spec.binaryName())
+  return existsSync(binaryPath) ? binaryPath : null
 }
 
 export function getCachedBinaryPath(version?: string | null): string | null {
-  if (!version) return null
-  const binaryPath = join(getCacheDir(), version, COMMENT_CHECKER_BINARY_NAME)
-  return existsSync(binaryPath) ? binaryPath : null
+  return getCachedBinaryPathFor(COMMENT_CHECKER_SPEC, version)
+}
+
+export function getCachedTestCheckerPath(version?: string | null): string | null {
+  return getCachedBinaryPathFor(TEST_CHECKER_SPEC, version)
 }
 
 // The version segment of a cache path (`<cacheDir>/<version>/<binary>`), or
@@ -52,6 +109,18 @@ export function getCommentCheckerVersionFromCachePath(binaryPath: string): strin
   return getCachedVersionForPath(binaryPath, getCacheDir())
 }
 
+export function getTestCheckerVersionFromCachePath(binaryPath: string): string | null {
+  return getCachedVersionForPath(binaryPath, getTestCheckerCacheDir())
+}
+
+const VERSION_PATTERN = /^\d+\.\d+\.\d+$/
+
+// A version becomes a cache path segment and part of the asset URL, so only a
+// plain x.y.z passes; anything else could escape the cache directory.
+function isPlainVersion(value: unknown): value is string {
+  return typeof value === "string" && VERSION_PATTERN.test(value)
+}
+
 export function parseLatestTag(location: string | null): string | null {
   if (!location) return null
   const match = location.match(/\/tag\/v?(\d+\.\d+\.\d+)$/)
@@ -63,74 +132,113 @@ interface LatestCache {
   checkedAt: number
 }
 
-function getLatestCachePath(): string {
-  return join(getCacheDir(), LATEST_CACHE_FILE)
+function getLatestCachePath(spec: BinarySpec): string {
+  return join(cacheDirFor(spec), LATEST_CACHE_FILE)
 }
 
-function readLatestCache(): LatestCache | null {
+function readLatestCache(spec: BinarySpec): LatestCache | null {
   try {
-    const parsed = JSON.parse(readFileSync(getLatestCachePath(), "utf8")) as Partial<LatestCache>
-    if (typeof parsed.version === "string" && parsed.version.length > 0 && typeof parsed.checkedAt === "number") {
+    const parsed = JSON.parse(readFileSync(getLatestCachePath(spec), "utf8")) as Partial<LatestCache>
+    if (isPlainVersion(parsed.version) && typeof parsed.checkedAt === "number") {
       return { version: parsed.version, checkedAt: parsed.checkedAt }
     }
   } catch {
-    debugLog("no latest-version cache")
+    debugLog(`no ${spec.label} latest-version cache`)
   }
   return null
 }
 
-function writeLatestCache(version: string): void {
+function writeLatestCache(spec: BinarySpec, version: string): void {
   try {
-    const dir = getCacheDir()
+    const dir = cacheDirFor(spec)
     if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
-    writeFileSync(getLatestCachePath(), JSON.stringify({ version, checkedAt: Date.now() }))
+    writeFileSync(getLatestCachePath(spec), JSON.stringify({ version, checkedAt: Date.now() }))
   } catch (err) {
-    debugLog("failed to cache latest version:", err)
+    debugLog(`failed to cache ${spec.label} latest version:`, err)
   }
 }
 
-export function getPreferredCommentCheckerVersionSync(): string {
-  return readLatestCache()?.version ?? COMMENT_CHECKER_FALLBACK_VERSION
+function getPinnedVersion(spec: BinarySpec): string | null {
+  if (!spec.versionEnvVar) return null
+  const version = process.env[spec.versionEnvVar]?.trim()
+  return isPlainVersion(version) ? version : null
 }
 
-export async function getLatestCommentCheckerVersion(): Promise<string> {
-  const cached = readLatestCache()
+function getPreferredVersionSyncFor(spec: BinarySpec): string | null {
+  // An explicit env pin outranks a cached "latest" release.
+  return getPinnedVersion(spec) ?? readLatestCache(spec)?.version ?? spec.fallbackVersion ?? null
+}
+
+export function getPreferredCommentCheckerVersionSync(): string {
+  return getPreferredVersionSyncFor(COMMENT_CHECKER_SPEC) ?? COMMENT_CHECKER_FALLBACK_VERSION
+}
+
+export function getPreferredTestCheckerVersionSync(): string | null {
+  return getPreferredVersionSyncFor(TEST_CHECKER_SPEC)
+}
+
+export function getTestCheckerVersion(): string | null {
+  return getPinnedVersion(TEST_CHECKER_SPEC)
+}
+
+async function getLatestVersionFor(spec: BinarySpec): Promise<string | null> {
+  const pinned = getPinnedVersion(spec)
+  if (pinned) return pinned
+
+  const cached = readLatestCache(spec)
   if (cached && Date.now() - cached.checkedAt < LATEST_TTL_MS) {
     return cached.version
   }
 
   try {
-    const response = await fetch(LATEST_URL, { redirect: "manual" })
+    const response = await fetch(`https://github.com/${spec.repo}/releases/latest`, { redirect: "manual" })
     const version = parseLatestTag(response.headers.get("location"))
     if (version) {
-      debugLog("resolved latest comment-checker release:", version)
-      writeLatestCache(version)
+      debugLog(`resolved latest ${spec.label} release:`, version)
+      writeLatestCache(spec, version)
       return version
     }
-    debugLog("could not parse latest release location:", response.headers.get("location"))
+    debugLog(`could not parse latest ${spec.label} release location:`, response.headers.get("location"))
   } catch (err) {
-    debugLog("failed to resolve latest release:", err)
+    debugLog(`failed to resolve latest ${spec.label} release:`, err)
   }
 
   if (cached) return cached.version
-  return COMMENT_CHECKER_FALLBACK_VERSION
+  return spec.fallbackVersion ?? null
 }
 
-export function cleanupStaleCache(version: string): void {
+export async function getLatestCommentCheckerVersion(): Promise<string> {
+  return (await getLatestVersionFor(COMMENT_CHECKER_SPEC)) ?? COMMENT_CHECKER_FALLBACK_VERSION
+}
+
+export async function getLatestTestCheckerVersion(): Promise<string | null> {
+  return getLatestVersionFor(TEST_CHECKER_SPEC)
+}
+
+function cleanupStaleCacheFor(spec: BinarySpec, version: string): void {
+  const cacheDir = cacheDirFor(spec)
   let entries: string[]
   try {
-    entries = readdirSync(getCacheDir())
+    entries = readdirSync(cacheDir)
   } catch {
     return
   }
   for (const entry of entries) {
     if (entry === version || entry === LATEST_CACHE_FILE) continue
     try {
-      rmSync(join(getCacheDir(), entry), { recursive: true, force: true })
+      rmSync(join(cacheDir, entry), { recursive: true, force: true })
     } catch (err) {
-      debugLog("Failed to remove stale cache entry:", entry, err)
+      debugLog(`Failed to remove stale ${spec.label} cache entry:`, entry, err)
     }
   }
+}
+
+export function cleanupStaleCache(version: string): void {
+  cleanupStaleCacheFor(COMMENT_CHECKER_SPEC, version)
+}
+
+export function cleanupTestCheckerStaleCache(version: string): void {
+  cleanupStaleCacheFor(TEST_CHECKER_SPEC, version)
 }
 
 async function extractTarGz(archivePath: string, destDir: string): Promise<void> {
@@ -168,7 +276,11 @@ async function extractZip(archivePath: string, destDir: string): Promise<void> {
   }
 }
 
-export async function downloadCommentChecker(versionOverride?: string): Promise<string | null> {
+function resolveDownloadVersion(spec: BinarySpec, versionOverride?: string): string | null {
+  return versionOverride ?? getPinnedVersion(spec) ?? spec.fallbackVersion ?? null
+}
+
+async function downloadBinary(spec: BinarySpec, versionOverride?: string): Promise<string | null> {
   const platformKey = `${process.platform}-${process.arch}`
   const platformInfo = PLATFORM_MAP[platformKey]
 
@@ -177,207 +289,14 @@ export async function downloadCommentChecker(versionOverride?: string): Promise<
     return null
   }
 
-  const version = versionOverride ?? COMMENT_CHECKER_FALLBACK_VERSION
-  const cacheDir = join(getCacheDir(), version)
-  const binaryName = COMMENT_CHECKER_BINARY_NAME
-  const binaryPath = join(cacheDir, binaryName)
-
-  if (existsSync(binaryPath)) {
-    debugLog("Binary already cached at:", binaryPath)
-    return binaryPath
-  }
-
-  const { os, arch, ext } = platformInfo
-  const assetName = `comment-checker_v${version}_${os}_${arch}.${ext}`
-  const downloadUrl = `https://github.com/${REPO}/releases/download/v${version}/${assetName}`
-
-  debugLog("Downloading from:", downloadUrl)
-  console.log("[opencode-guard-plugin] Downloading comment-checker binary...")
-
-  try {
-    if (!existsSync(cacheDir)) {
-      mkdirSync(cacheDir, { recursive: true })
-    }
-
-    const response = await fetch(downloadUrl, { redirect: "follow" })
-    if (!response.ok) {
-      throw new Error(`HTTP ${response.status}: ${response.statusText}`)
-    }
-
-    const archivePath = join(cacheDir, assetName)
-    const arrayBuffer = await response.arrayBuffer()
-    await Bun.write(archivePath, arrayBuffer)
-
-    debugLog("Downloaded archive to:", archivePath)
-
-    if (ext === "tar.gz") {
-      await extractTarGz(archivePath, cacheDir)
-    } else {
-      await extractZip(archivePath, cacheDir)
-    }
-
-    if (existsSync(archivePath)) {
-      unlinkSync(archivePath)
-    }
-
-    if (process.platform !== "win32" && existsSync(binaryPath)) {
-      chmodSync(binaryPath, 0o755)
-    }
-
-    debugLog("Successfully downloaded binary to:", binaryPath)
-    console.log("[opencode-guard-plugin] comment-checker binary ready.")
-
-    cleanupStaleCache(version)
-
-    return binaryPath
-  } catch (err) {
-    debugLog("Failed to download:", err)
-    console.error(`[opencode-guard-plugin] Failed to download comment-checker: ${err instanceof Error ? err.message : err}`)
-    console.error("[opencode-guard-plugin] Comment checking disabled.")
-    return null
-  }
-}
-
-export async function ensureCommentCheckerBinary(versionOverride?: string): Promise<string | null> {
-  const version = versionOverride ?? (await getLatestCommentCheckerVersion())
-
-  const cachedPath = getCachedBinaryPath(version)
-  if (cachedPath) {
-    debugLog("Using cached binary:", cachedPath)
-    cleanupStaleCache(version)
-    return cachedPath
-  }
-
-  return downloadCommentChecker(version)
-}
-
-// --- test-checker ---
-//
-// The test guard's default engine is the downloaded `test-checker` binary. It
-// has no npm package (env `TEST_CHECKER_VERSION` is the only sync source) and
-// caches under a SEPARATE subdirectory so the comment guard's `cleanupStaleCache`
-// (which only walks `bin/`) can never remove it.
-
-const TEST_REPO = "BaconDroid/test-checker"
-const TEST_LATEST_URL = `https://github.com/${TEST_REPO}/releases/latest`
-
-export function getTestCheckerCacheDir(): string {
-  const xdgCache = process.env.XDG_CACHE_HOME
-  const base = xdgCache || join(homedir(), ".cache")
-  return join(base, "opencode-guard-plugin", "test-checker")
-}
-
-export function getTestCheckerBinaryName(): string {
-  return process.platform === "win32" ? "test-checker.exe" : "test-checker"
-}
-
-export function getCachedTestCheckerPath(version?: string | null): string | null {
-  if (!version) return null
-  const binaryPath = join(getTestCheckerCacheDir(), version, getTestCheckerBinaryName())
-  return existsSync(binaryPath) ? binaryPath : null
-}
-
-export function getTestCheckerVersionFromCachePath(binaryPath: string): string | null {
-  return getCachedVersionForPath(binaryPath, getTestCheckerCacheDir())
-}
-
-export function getTestCheckerVersion(): string | null {
-  const version = process.env.TEST_CHECKER_VERSION
-  return typeof version === "string" && version.trim().length > 0 ? version.trim() : null
-}
-
-function getTestLatestCachePath(): string {
-  return join(getTestCheckerCacheDir(), LATEST_CACHE_FILE)
-}
-
-function readTestLatestCache(): LatestCache | null {
-  try {
-    const parsed = JSON.parse(readFileSync(getTestLatestCachePath(), "utf8")) as Partial<LatestCache>
-    if (typeof parsed.version === "string" && parsed.version.length > 0 && typeof parsed.checkedAt === "number") {
-      return { version: parsed.version, checkedAt: parsed.checkedAt }
-    }
-  } catch {
-    debugLog("no test-checker latest-version cache")
-  }
-  return null
-}
-
-function writeTestLatestCache(version: string): void {
-  try {
-    const dir = getTestCheckerCacheDir()
-    if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
-    writeFileSync(getTestLatestCachePath(), JSON.stringify({ version, checkedAt: Date.now() }))
-  } catch (err) {
-    debugLog("failed to cache test-checker latest version:", err)
-  }
-}
-
-export function getPreferredTestCheckerVersionSync(): string | null {
-  // TEST_CHECKER_VERSION is an explicit pin, so it outranks a cached "latest".
-  return getTestCheckerVersion() ?? readTestLatestCache()?.version ?? null
-}
-
-export async function getLatestTestCheckerVersion(): Promise<string | null> {
-  const pinned = getTestCheckerVersion()
-  if (pinned) return pinned
-
-  const cached = readTestLatestCache()
-  if (cached && Date.now() - cached.checkedAt < LATEST_TTL_MS) {
-    return cached.version
-  }
-
-  try {
-    const response = await fetch(TEST_LATEST_URL, { redirect: "manual" })
-    const version = parseLatestTag(response.headers.get("location"))
-    if (version) {
-      debugLog("resolved latest test-checker release:", version)
-      writeTestLatestCache(version)
-      return version
-    }
-    debugLog("could not parse latest test-checker release location:", response.headers.get("location"))
-  } catch (err) {
-    debugLog("failed to resolve latest test-checker release:", err)
-  }
-
-  if (cached) return cached.version
-  return getTestCheckerVersion()
-}
-
-export function cleanupTestCheckerStaleCache(version: string): void {
-  let entries: string[]
-  try {
-    entries = readdirSync(getTestCheckerCacheDir())
-  } catch {
-    return
-  }
-  for (const entry of entries) {
-    if (entry === version || entry === LATEST_CACHE_FILE) continue
-    try {
-      rmSync(join(getTestCheckerCacheDir(), entry), { recursive: true, force: true })
-    } catch (err) {
-      debugLog("Failed to remove stale test-checker cache entry:", entry, err)
-    }
-  }
-}
-
-export async function downloadTestChecker(versionOverride?: string): Promise<string | null> {
-  const platformKey = `${process.platform}-${process.arch}`
-  const platformInfo = PLATFORM_MAP[platformKey]
-
-  if (!platformInfo) {
-    debugLog("Unsupported platform:", platformKey)
-    return null
-  }
-
-  const version = versionOverride ?? getTestCheckerVersion()
+  const version = resolveDownloadVersion(spec, versionOverride)
   if (!version) {
-    debugLog("Cannot resolve a test-checker version; refusing to download a stale binary")
+    debugLog(`Cannot resolve a ${spec.label} version; refusing to download a stale binary`)
     return null
   }
 
-  const cacheDir = join(getTestCheckerCacheDir(), version)
-  const binaryName = getTestCheckerBinaryName()
-  const binaryPath = join(cacheDir, binaryName)
+  const cacheDir = join(cacheDirFor(spec), version)
+  const binaryPath = join(cacheDir, spec.binaryName())
 
   if (existsSync(binaryPath)) {
     debugLog("Binary already cached at:", binaryPath)
@@ -385,11 +304,11 @@ export async function downloadTestChecker(versionOverride?: string): Promise<str
   }
 
   const { os, arch, ext } = platformInfo
-  const assetName = `test-checker_v${version}_${os}_${arch}.${ext}`
-  const downloadUrl = `https://github.com/${TEST_REPO}/releases/download/v${version}/${assetName}`
+  const assetName = `${spec.label}_v${version}_${os}_${arch}.${ext}`
+  const downloadUrl = `https://github.com/${spec.repo}/releases/download/v${version}/${assetName}`
 
   debugLog("Downloading from:", downloadUrl)
-  console.log("[opencode-guard-plugin] Downloading test-checker binary...")
+  console.log(`[opencode-guard-plugin] Downloading ${spec.label} binary...`)
 
   try {
     if (!existsSync(cacheDir)) {
@@ -422,29 +341,45 @@ export async function downloadTestChecker(versionOverride?: string): Promise<str
     }
 
     debugLog("Successfully downloaded binary to:", binaryPath)
-    console.log("[opencode-guard-plugin] test-checker binary ready.")
+    console.log(`[opencode-guard-plugin] ${spec.label} binary ready.`)
 
-    cleanupTestCheckerStaleCache(version)
+    cleanupStaleCacheFor(spec, version)
 
     return binaryPath
   } catch (err) {
-    debugLog("Failed to download test-checker:", err)
-    console.error(`[opencode-guard-plugin] Failed to download test-checker: ${err instanceof Error ? err.message : err}`)
-    console.error("[opencode-guard-plugin] Test checking disabled.")
+    debugLog(`Failed to download ${spec.label}:`, err)
+    console.error(`[opencode-guard-plugin] Failed to download ${spec.label}: ${err instanceof Error ? err.message : err}`)
+    console.error(`[opencode-guard-plugin] ${spec.disabledHint}`)
     return null
   }
 }
 
-export async function ensureTestCheckerBinary(versionOverride?: string): Promise<string | null> {
-  const version = versionOverride ?? (await getLatestTestCheckerVersion())
+export function downloadCommentChecker(versionOverride?: string): Promise<string | null> {
+  return downloadBinary(COMMENT_CHECKER_SPEC, versionOverride)
+}
+
+export function downloadTestChecker(versionOverride?: string): Promise<string | null> {
+  return downloadBinary(TEST_CHECKER_SPEC, versionOverride)
+}
+
+async function ensureBinary(spec: BinarySpec, versionOverride?: string): Promise<string | null> {
+  const version = versionOverride ?? (await getLatestVersionFor(spec))
   if (!version) return null
 
-  const cachedPath = getCachedTestCheckerPath(version)
+  const cachedPath = getCachedBinaryPathFor(spec, version)
   if (cachedPath) {
-    debugLog("Using cached test-checker binary:", cachedPath)
-    cleanupTestCheckerStaleCache(version)
+    debugLog(`Using cached ${spec.label} binary:`, cachedPath)
+    cleanupStaleCacheFor(spec, version)
     return cachedPath
   }
 
-  return downloadTestChecker(version)
+  return downloadBinary(spec, version)
+}
+
+export function ensureCommentCheckerBinary(versionOverride?: string): Promise<string | null> {
+  return ensureBinary(COMMENT_CHECKER_SPEC, versionOverride)
+}
+
+export function ensureTestCheckerBinary(versionOverride?: string): Promise<string | null> {
+  return ensureBinary(TEST_CHECKER_SPEC, versionOverride)
 }

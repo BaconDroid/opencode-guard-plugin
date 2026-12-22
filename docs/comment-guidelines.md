@@ -1,6 +1,6 @@
 # Ideal prompt for the plugin
 
-The plugin's default warning, plus the comment guidance from the "AGENTS.md Guidelines" gist (<https://gist.github.com/jerdaw/3917eab775d3e4bbcf37928101fbc3db>). Use it as `comment_checker.custom_prompt`; `{{comments}}` is replaced by the comments found.
+The plugin's default warning, plus the comment guidance from the "AGENTS.md Guidelines" gist (<https://gist.github.com/jerdaw/3917eab775d3e4bbcf37928101fbc3db>). Use it as `comment_guard.custom_prompt`; `{{comments}}` is replaced by the comments found.
 
 ```text
 COMMENT/DOCSTRING DETECTED - IMMEDIATE ACTION REQUIRED

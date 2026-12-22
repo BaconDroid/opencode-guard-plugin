@@ -1,0 +1,39 @@
+import { test, expect, beforeEach, afterEach } from "bun:test"
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { CallMemo } from "./call-memo"
+import type { ExtractedChange } from "./diff"
+
+let dir: string
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), "call-memo-"))
+})
+
+afterEach(() => {
+  rmSync(dir, { recursive: true, force: true })
+})
+
+test("reads the preimage once per call and re-reads for another call", () => {
+  const filePath = join(dir, "a.ts")
+  writeFileSync(filePath, "one\n")
+  const memo = new CallMemo()
+  expect(memo.preimage("call-1", filePath)).toBe("one\n")
+  writeFileSync(filePath, "two\n")
+  expect(memo.preimage("call-1", filePath)).toBe("one\n")
+  expect(memo.preimage("call-2", filePath)).toBe("two\n")
+})
+
+test("derives the changes once per call", () => {
+  const memo = new CallMemo()
+  let calls = 0
+  const derive = (): ExtractedChange[] => {
+    calls += 1
+    return []
+  }
+  memo.changes("call-1", derive)
+  memo.changes("call-1", derive)
+  memo.changes("call-2", derive)
+  expect(calls).toBe(2)
+})

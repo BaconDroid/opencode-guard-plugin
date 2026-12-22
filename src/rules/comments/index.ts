@@ -2,16 +2,19 @@
 // its warning to the tool output, with opt-in bypass markers. Extracted from
 // `index.ts` so the test guard can reuse the engine.
 
-import { APPLY_PATCH_TOOL_NAME } from "../../constants"
+import { APPLY_PATCH_TOOL_NAME, DEFAULT_CLI_TIMEOUT_MS, DEFAULT_DEDUP_WINDOW_MS } from "../../constants"
 import { commentHookInput, getCommentCheckerPath, runCommentChecker, type RunOptions } from "../../cli"
 import { AnalyzerRegistry, type Analyzer } from "../../core/analyzer"
 import { GuardBudget } from "../../core/budget"
 import { applyBypass, bypassMatchers, type Bypass } from "../../core/bypass"
-import type { GuardBaseConfig, KeywordAcquit } from "../../core/config"
+import { callMemoKey, type CallMemo } from "../../core/call-memo"
+import type { GuardBaseConfig } from "../../core/config"
 import { createDebugLog } from "../../core/debug"
-import { detectLanguage, diffLines, extractPatchChanges, extractToolChange, firstString, isCommentLine, readFileIfExists, readString } from "../../core/diff"
+import { detectLanguage, diffLines, firstString, isCommentLine, readFileIfExists, readString, type ExtractedChange } from "../../core/diff"
 import { appendGuardMessage, didNotRunMessage } from "../../core/feedback"
 import { matchPathFilter } from "../../core/glob"
+import { extractAfterChanges, fileHasBypass, fileHasDisableMarker, outputFailed, REMOVAL_BLOCKING_MARKERS, resolveGuardConfig, SessionOnce } from "../../core/guard-lifecycle"
+import { hasRemovalApproval } from "../../core/removal-approval"
 import { PendingCallStore, type PendingToolCall } from "../../core/pending"
 import { formatBypassNote, renderAnalyzerResults, renderBypassFooter } from "../../core/result-pipeline"
 import { isTriggeredTool } from "../../core/triggers"
@@ -29,6 +32,7 @@ function bypassState(
   newText: string,
   oldText: string,
   language: ReturnType<typeof detectLanguage>,
+  diskDisabled = false,
 ): { suppress: boolean; notes: Bypass[] } {
   const bypass = applyBypass(newText, MATCHERS)
 
@@ -44,7 +48,8 @@ function bypassState(
   }
 
   // Comment policy: a disable-file marker, or every added comment covered.
-  const suppress = bypass.fileDisabled || (lineNumbers.length > 0 && lineNumbers.every(line => bypass.covers(line)))
+  const suppress =
+    diskDisabled || bypass.fileDisabled || (lineNumbers.length > 0 && lineNumbers.every(line => bypass.covers(line)))
   return { suppress, notes: bypass.notes }
 }
 
@@ -57,10 +62,20 @@ export interface ResolvedCommentConfig extends GuardBaseConfig {
   triggerTools: Set<string>
   paths: string[]
   timeoutMs: number
-  keywordAcquit: KeywordAcquit
 }
 
 const COMMENT_RULE = "comment"
+
+export const DEFAULT_COMMENT_CONFIG: ResolvedCommentConfig = {
+  enabled: false,
+  maxWarningsPerFile: 0,
+  dedupWindowMs: DEFAULT_DEDUP_WINDOW_MS,
+  triggerTools: new Set(),
+  paths: [],
+  timeoutMs: DEFAULT_CLI_TIMEOUT_MS,
+  autoFix: "off",
+  stripPolicy: "balanced",
+}
 
 // An empty list means every file; otherwise the file must match one glob.
 function isCheckedPath(filePath: string, paths: string[]): boolean {
@@ -94,11 +109,21 @@ export function createCommentBinaryAnalyzer(
         toolInput: (ctx.args ?? {}) as HookInput["tool_input"],
       })
 
+      const autoFix = config.autoFix ?? "off"
+      const filePath = (ctx.args as { file_path?: unknown } | undefined)?.file_path
+      const strip =
+        autoFix !== "off" &&
+        ctx.strip !== false &&
+        typeof filePath === "string" &&
+        hasRemovalApproval(filePath) &&
+        !fileHasBypass(filePath, REMOVAL_BLOCKING_MARKERS)
       const result = await run(hookInput, {
         cliPath: cliPath ?? undefined,
         prompt: config.customPrompt,
         timeoutMs: config.timeoutMs,
-        keywordAcquit: config.keywordAcquit,
+        strip,
+        propose: strip && autoFix === "propose",
+        stripPolicy: strip ? config.stripPolicy : undefined,
       })
       if (result.didNotRun) return { didNotRun: result.didNotRun.reason }
       return result.hasComments && result.message ? { raw: result.message } : {}
@@ -111,6 +136,7 @@ export type CommentGuard = ToolGuard
 export interface CommentGuardDeps {
   runCheck?: CommentCheckRunner
   resolvePath?: CommentCheckerPathResolver
+  memo?: CallMemo
 }
 
 export function createCommentGuard(
@@ -122,11 +148,11 @@ export function createCommentGuard(
   const registry = new AnalyzerRegistry()
   registry.register(createCommentBinaryAnalyzer(getConfig, deps.runCheck, deps.resolvePath))
   // One "did not run" warning per session, independent of the finding budget.
-  const didNotRunWarned = new Set<string>()
+  const didNotRunWarned = new SessionOnce()
+  const memo = deps.memo
 
   function warnDidNotRun(sessionID: string, output: { output: string }, reason: string): void {
-    if (didNotRunWarned.has(sessionID)) return
-    didNotRunWarned.add(sessionID)
+    if (!didNotRunWarned.claim(sessionID)) return
     appendGuardMessage(output, didNotRunMessage("comment-checker", reason))
   }
 
@@ -146,10 +172,11 @@ export function createCommentGuard(
     change: { oldText: string; newText: string },
   ): Promise<void> {
     try {
-      const { appendPrompt, maxWarningsPerFile, dedupWindowMs } = getConfig()
+      const { appendPrompt, maxWarningsPerFile, dedupWindowMs } = resolveGuardConfig(getConfig, DEFAULT_COMMENT_CONFIG)
       const filePath = toolInput.file_path ?? ""
 
-      const bypass = bypassState(change.newText, change.oldText, detectLanguage(filePath))
+      const diskDisabled = toolName.toLowerCase() !== "write" && fileHasDisableMarker(filePath, MATCHERS)
+      const bypass = bypassState(change.newText, change.oldText, detectLanguage(filePath), diskDisabled)
       if (bypass.suppress) {
         debugLog("comment guard bypassed for", filePath)
         if (bypass.notes.length > 0) appendGuardMessage(output, commentBypassFooter(filePath, bypass.notes))
@@ -167,6 +194,9 @@ export function createCommentGuard(
         tool: toolName,
         sessionID,
         args: toolInput as Record<string, unknown>,
+        // A marker the binary does not know would let the removal pass delete
+        // the very comment the author acquitted.
+        strip: bypass.notes.length === 0,
       })
       const didNotRun = results.find(result => result.didNotRun !== undefined)?.didNotRun
       if (didNotRun !== undefined) warnDidNotRun(sessionID, output, didNotRun)
@@ -182,31 +212,16 @@ export function createCommentGuard(
     }
   }
 
-  async function checkApplyPatch(sessionID: string, output: ToolExecuteOutput): Promise<void> {
-    if (output.output.toLowerCase().startsWith("error")) {
-      debugLog("skipping due to tool failure in output")
-      return
-    }
-
-    for (const change of extractPatchChanges(output.metadata)) {
-      if (change.isDelete || change.newText.length === 0) {
-        debugLog("no file path or no added lines in patch entry for apply_patch")
-        continue
-      }
-      if (!isCheckedPath(change.filePath, getConfig().paths)) continue
-
-      await reportComments(sessionID, APPLY_PATCH_TOOL_NAME, {
-        file_path: change.filePath,
-        old_string: change.oldText,
-        new_string: change.newText,
-      }, output, { oldText: change.oldText, newText: change.newText })
-    }
+  function extractChanges(input: ToolExecuteInput, toolLower: string, output: ToolExecuteOutput, pendingCall: PendingToolCall | undefined): ExtractedChange[] {
+    const derive = () => extractAfterChanges(toolLower, output.metadata, pendingCall)
+    return memo ? memo.changes(callMemoKey(input.sessionID, input.callID, toolLower), derive) : derive()
   }
 
   async function before(input: ToolExecuteInput, output: { args: Record<string, unknown> }): Promise<void> {
     try {
-      const { triggerTools } = getConfig()
-      if (!getConfig().enabled) return
+      const resolved = resolveGuardConfig(getConfig, DEFAULT_COMMENT_CONFIG)
+      const { triggerTools } = resolved
+      if (!resolved.enabled) return
       const toolLower = input.tool.toLowerCase()
       if (toolLower === APPLY_PATCH_TOOL_NAME || !isTriggeredTool(triggerTools, toolLower)) {
         return
@@ -220,14 +235,14 @@ export function createCommentGuard(
         return
       }
 
-      if (!isCheckedPath(filePath, getConfig().paths)) {
+      if (!isCheckedPath(filePath, resolved.paths)) {
         debugLog("path not in comment_checker.paths; skipping:", filePath)
         return
       }
 
       let preimage: string | undefined
       if (typeof output.args.content === "string") {
-        preimage = readFileIfExists(filePath)
+        preimage = memo ? memo.preimage(callMemoKey(input.sessionID, input.callID, toolLower), filePath) : readFileIfExists(filePath)
       }
 
       pendingCalls.set(input.callID, { args: output.args, preimage })
@@ -238,13 +253,27 @@ export function createCommentGuard(
 
   async function after(input: ToolExecuteInput, output: ToolExecuteOutput): Promise<void> {
     try {
-      const { triggerTools } = getConfig()
-      if (!getConfig().enabled) return
+      const resolved = resolveGuardConfig(getConfig, DEFAULT_COMMENT_CONFIG)
+      const { triggerTools } = resolved
+      if (!resolved.enabled) return
       const toolLower = input.tool.toLowerCase()
       if (toolLower === APPLY_PATCH_TOOL_NAME) {
         if (!isTriggeredTool(triggerTools, APPLY_PATCH_TOOL_NAME)) return
         budget.touch(input.sessionID)
-        await checkApplyPatch(input.sessionID, output)
+        if (!outputFailed(output.output)) {
+          const changes = extractChanges(input, toolLower, output, undefined)
+          for (const change of changes) {
+            if (change.isDelete || change.newText.length === 0) continue
+            if (!isCheckedPath(change.filePath, resolved.paths)) continue
+            await reportComments(input.sessionID, APPLY_PATCH_TOOL_NAME, {
+              file_path: change.filePath,
+              old_string: change.oldText,
+              new_string: change.newText,
+            }, output, { oldText: change.oldText, newText: change.newText })
+          }
+        } else {
+          debugLog("skipping due to tool failure in output")
+        }
         return
       }
 
@@ -253,13 +282,12 @@ export function createCommentGuard(
 
       budget.touch(input.sessionID)
 
-      const isToolFailure = output.output.toLowerCase().startsWith("error")
-      if (isToolFailure) {
+      if (outputFailed(output.output)) {
         debugLog("skipping due to tool failure in output")
         return
       }
 
-      const change = extractToolChange(toolLower, pendingCall.args, pendingCall.preimage)
+      const change = extractChanges(input, toolLower, output, pendingCall)[0]
       if (!change) return
 
       const filePath = firstString(pendingCall.args, "filePath", "file_path", "path") ?? ""

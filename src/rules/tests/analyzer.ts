@@ -3,7 +3,7 @@
 // this single path instead of building a RuleContext and calling runTestRules
 // themselves.
 
-import type { Severity, TestEngine } from "../../core/config"
+import type { AutoFix, Severity, StripPolicy, TestEngine } from "../../core/config"
 import type { Finding } from "../../core/feedback"
 import type { Analyzer, AnalyzerContext, SyncAnalyzer, TestCheckerRunner } from "../../core/analyzer"
 import { COMMENT_CHECKER_EVENT } from "../../constants"
@@ -13,7 +13,7 @@ import type { HookInput, TestCheckerFinding, TestCheckerResult } from "../../typ
 import { runTestChecker } from "../../cli"
 import { isHarnessPath, isTestConfigPath, isTestFileForAnalysis, isTestPath } from "./patterns"
 import { runTestRules } from "./index"
-import { collectBypasses } from "./content"
+import { collectBypasses, testBypass } from "./content"
 import { resolveRuleSeverity } from "./rule-ids"
 
 const debugLog = createDebugLog(
@@ -94,6 +94,8 @@ function toFindings(
 export interface TestEngineConfig extends RuleAnalyzerConfig {
   // Detection engine: the downloaded binary (default) or the regex rules.
   engine?: TestEngine
+  autoFix?: AutoFix
+  stripPolicy?: StripPolicy
 }
 
 // Reconstructs the hook payload the test-checker binary expects from an
@@ -212,16 +214,23 @@ export function createTestEngineAnalyzer(
         }
         let outcome: TestCheckerResult | null = null
         try {
-          outcome = await run(buildTestCheckerInput(change, ctx, isTestFile && !isHarnessFile && !isConfigFile))
+          const autoFix = config.autoFix ?? "off"
+          const strip = autoFix !== "off" && ctx.strip !== false
+          outcome = await run(buildTestCheckerInput(change, ctx, isTestFile && !isHarnessFile && !isConfigFile), {
+            strip,
+            propose: strip && autoFix === "propose",
+            stripPolicy: strip ? config.stripPolicy : undefined,
+          })
         } catch {
           // Fail-open: an engine failure degrades to the regex fallback.
           outcome = null
         }
         if (outcome?.kind === "findings") {
-          return {
-            findings: binaryToFindings(outcome.findings, change, config.checks, ctx.sessionID),
-            bypasses: collectBypasses(change),
-          }
+          const bypass = testBypass(change.newText)
+          const findings = binaryToFindings(outcome.findings, change, config.checks, ctx.sessionID).filter(
+            finding => !bypass.fileDisabled && !bypass.covers(finding.line),
+          )
+          return { findings, bypasses: bypass.notes }
         }
         if (outcome?.kind === "did-not-run") return fallbackWithNotice(outcome.reason)
         if (outcome?.kind === "fallback") {

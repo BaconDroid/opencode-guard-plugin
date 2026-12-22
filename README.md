@@ -59,16 +59,16 @@ Options are passed as the second element of the plugin tuple; the plugin reads t
 ```json
 {
   "plugin": [
-    ["opencode-guard-plugin", { "comment_checker": { "custom_prompt": "DETECTED:\n{{comments}}\nFix it." } }]
+    ["opencode-guard-plugin", { "comment_guard": { "custom_prompt": "DETECTED:\n{{comments}}\nFix it." } }]
   ]
 }
 ```
 
-Why the tuple and not a top-level `comment_checker` key: opencode validates its config against a fixed schema, so unknown top-level keys are dropped before plugins see them. The tuple is the supported per-plugin channel and the only one this plugin reads.
+The two guards use the same shape: `comment_guard` and `test_guard`. `comment_checker` is the legacy name of the first key and is still accepted. Why the tuple and not a top-level key: opencode validates its config against a fixed schema, so unknown top-level keys are dropped before plugins see them. The tuple is the supported per-plugin channel and the only one this plugin reads.
 
 A full `custom_prompt` example (the plugin's warning rewritten in simple English) is in [`examples/custom-prompt.json`](examples/custom-prompt.json), with the prompt itself explained in [`docs/comment-guidelines.md`](docs/comment-guidelines.md).
 
-Available options (all under `comment_checker`):
+Available options (all under `comment_guard`):
 
 | Option | Type | Default | Meaning |
 |---|---|---|---|
@@ -78,7 +78,8 @@ Available options (all under `comment_checker`):
 | `dedup_window_ms` | number | `30000` | Suppress a repeat warning about the same file within this window. `0` = no dedup. |
 | `tools` | string[] or CSV string | `["write","edit","apply_patch"]` | Which tools trigger the check. |
 | `paths` | string[] or CSV string | unset | Only check files matching these globs. Unset = every file. |
-| `keyword_acquit` | `"proven-only"` or `"never"` | `"proven-only"` | How a prose keyword may acquit a comment: `proven-only` lets the CLI decide, `never` leaves only its structural classes. |
+| `auto_fix` | `"off"`, `"propose"` or `"apply"` | `"off"` | Off only reports. `propose` runs the checker's removal pass with `--propose` (lists what it would delete, writes nothing). `apply` lets the checker delete what the repo config approves. See [Auto-fix](#auto-fix). |
+| `strip_policy` | `"conservative"`, `"balanced"` or `"aggressive"` | `"balanced"` | Removal tier passed to the checker as `--strip-policy`; no effect while `auto_fix` is `off`. |
 | `timeout_ms` | number | `5000` | How long to wait for the CLI before ignoring it. |
 | `append_prompt` | string | unset | Opt-in text appended after the warning, keeping the default (or `custom_prompt`) message intact. |
 
@@ -87,36 +88,57 @@ Keep the default CLI warning and add your own line to it, for example:
 ```json
 {
   "plugin": [
-    ["opencode-guard-plugin", { "comment_checker": { "append_prompt": "Be concise, specific, and direct by default." } }]
+    ["opencode-guard-plugin", { "comment_guard": { "append_prompt": "Be concise, specific, and direct by default." } }]
   ]
 }
 ```
 
 `append_prompt` is not passed to the CLI; the plugin appends it to the warning it already injects.
 
-The options may also be given flat, without the `comment_checker` wrapper (`["opencode-guard-plugin", { "tools": ["write"] }]`); both forms are equivalent.
+The options may also be given flat, without the `comment_guard` wrapper (`["opencode-guard-plugin", { "tools": ["write"] }]`); both forms are equivalent.
 
 Every option can also be set (and overridden) through the environment, which always wins:
 
 | Env var | Option |
 |---|---|
-| `COMMENT_CHECKER_ENABLED` | `enabled` |
-| `COMMENT_CHECKER_CUSTOM_PROMPT` | `custom_prompt` |
-| `COMMENT_CHECKER_MAX_WARNINGS_PER_FILE` | `max_warnings_per_file` |
-| `COMMENT_CHECKER_DEDUP_WINDOW_MS` | `dedup_window_ms` |
-| `COMMENT_CHECKER_TOOLS` | `tools` (comma separated) |
-| `COMMENT_CHECKER_PATHS` | `paths` (comma separated) |
-| `COMMENT_CHECKER_KEYWORD_ACQUIT` | `keyword_acquit` |
-| `COMMENT_CHECKER_TIMEOUT_MS` | `timeout_ms` |
-| `COMMENT_CHECKER_APPEND_PROMPT` | `append_prompt` |
+| `COMMENT_GUARD_ENABLED` | `enabled` |
+| `COMMENT_GUARD_CUSTOM_PROMPT` | `custom_prompt` |
+| `COMMENT_GUARD_MAX_WARNINGS_PER_FILE` | `max_warnings_per_file` |
+| `COMMENT_GUARD_DEDUP_WINDOW_MS` | `dedup_window_ms` |
+| `COMMENT_GUARD_TOOLS` | `tools` (comma separated) |
+| `COMMENT_GUARD_PATHS` | `paths` (comma separated) |
+| `COMMENT_GUARD_AUTO_FIX` | `auto_fix` |
+| `COMMENT_GUARD_STRIP_POLICY` | `strip_policy` |
+| `COMMENT_GUARD_TIMEOUT_MS` | `timeout_ms` |
+| `COMMENT_GUARD_APPEND_PROMPT` | `append_prompt` |
+
+The legacy `COMMENT_CHECKER_*` prefix is still read when the `COMMENT_GUARD_*`
+variable is unset. `test_guard` mirrors the same options under `TEST_GUARD_*`.
 
 ## Behavior
 
 - Runs on the tools in `tools` (`write`, `edit`, and `apply_patch` by default).
-- If the CLI detects comments, it appends the warning message to the tool output, so the model that called the tool reads it on its next turn. Nothing is blocked and the file is never rewritten.
+- If the CLI detects comments, it appends the warning message to the tool output, so the model that called the tool reads it on its next turn. Nothing is blocked. The file is rewritten only when `auto_fix` is set, and then by the checker binary, not the plugin.
 - Only comments introduced by the change are candidates: for `edit` and `apply_patch` the plugin passes the old and the new snippet, so a comment that was already on the changed lines is not reported; for `write` the plugin reads the previous on-disk content first and, when that previous content exists, skips the check when no comment line was added - rewriting a file does not re-flag the comments it already contained. When new comment lines are added, the whole new content is checked.
 - The `comment-checker` version is resolved from the latest GitHub release (checked at most once a day); offline it falls back to a cached release tag or the built-in fallback version. The binary for that version is downloaded on demand into `~/.cache/opencode-guard-plugin/bin/<version>/` when the cache does not already have it - the exact order is listed under [Detection engine](#detection-engine). A cached binary that reports a different `--version` than the resolved cache version is rejected with a warning shown once per session, instead of running comment checks through the wrong engine.
-- Inline bypass: `// comment-guard: allow <reason>` within +/-2 lines of the added comments suppresses the file's warning; file-level `// comment-guard-disable-file` suppresses it outright. A suppressed or warned file with markers reports them under a "Comment guard bypass recorded" footer.
+- Inline bypass: `// comment-guard: allow <reason>` within +/-2 lines of the added comments suppresses the file's warning; file-level `// comment-guard-disable-file` suppresses it outright, including when the marker sits outside the edited snippet. The checker binary honours its own `// comment-checker: allow <class> -- <reason>` marker when it runs; the plugin does not interpret that marker. Either marker anywhere in the file or the change also blocks the removal pass (see [Auto-fix](#auto-fix)). A suppressed or warned file with markers reports them under a "Comment guard bypass recorded" footer.
+
+### Auto-fix
+
+`auto_fix` is `off` by default on both guards. It never makes the plugin write a
+file: it passes `--strip` (and `--propose` for `propose`) to the checker binary,
+which removes only what the repository's own checker config approves
+(`remove` entries in `.comment-checker.json` / `.test-checker.json`).
+
+Two gates must both pass before `--strip` is sent. First, an approval: the test
+guard relies on test-checker, which refuses to remove anything without a matching
+`remove` entry, and the comment guard additionally checks the git root's
+`.comment-checker.json` for a valid `remove` entry itself, because comment-checker
+treats a repo with no `remove` list as approving everything. Second, a bypass: a
+change that carries a `comment-guard:` / `comment-checker:` / `test-guard:` /
+`test-checker:` marker, or whose on-disk file carries one outside the edited
+snippet, never reaches the removal pass. When no approval exists every flagged
+item is kept and reported.
 
 ## Detection
 
@@ -145,11 +167,13 @@ tests. It reuses the same tuple, under a sibling `test_guard` key:
 {
   "plugin": [
     ["opencode-guard-plugin", {
-      "comment_checker": { "custom_prompt": "DETECTED:\n{{comments}}\nFix it." },
+      "comment_guard": { "custom_prompt": "DETECTED:\n{{comments}}\nFix it." },
       "test_guard": {
         "enabled": true,
         "engine": "binary",
+        "auto_fix": "off",
         "strip_policy": "balanced",
+        "timeout_ms": 5000,
         "checks": { "protected-paths": "warn", "skip-focus-added": "warn" },
         "mutation": { "enabled": false, "command": "npx stryker run --reporters json", "timeout_ms": 120000 },
         "parser": { "enabled": false, "command": "my-ast-check --json", "timeout_ms": 30000 }
@@ -161,10 +185,13 @@ tests. It reuses the same tuple, under a sibling `test_guard` key:
 
 Deterministic regex rules default to `warn`, advisory regex rules to `off`;
 every `test-checker` binary id defaults to `warn` because the binary already
-applies its own confidence gate. `off` disables a rule. The test guard is
-advisory only: it never blocks and never rewrites the file. All internal guard
-errors are swallowed (fail-open), so the guard can never prevent the agent's
-action.
+applies its own confidence gate. `off` disables a rule. The test guard never
+blocks; it rewrites a file only through `auto_fix` (default `off`) and then via
+the test-checker binary (see [Auto-fix](#auto-fix)). All internal guard errors
+are swallowed (fail-open), so the guard can never prevent the agent's action.
+It shares the comment guard's option names and defaults: `enabled`, `tools`,
+`timeout_ms`, `auto_fix`, `strip_policy`, `max_warnings_per_file`,
+`dedup_window_ms`, `custom_prompt`, `append_prompt`.
 
 ### Detection engine
 
@@ -179,9 +206,9 @@ If the binary is unavailable (offline, unsupported platform, timeout or a
 download failure), the guard falls back to the in-process regex rules below, so a
 missing binary only degrades precision - never the guard's safety. Set
 `test_guard.engine: "regex"` (or `TEST_GUARD_ENGINE=regex`) to force the
-deterministic regex engine. `TEST_CHECKER_VERSION` pins the binary version and
-outranks a cached release tag; the binary has no npm package, so an explicit
-version is the only offline source.
+deterministic regex engine. `TEST_CHECKER_VERSION` pins the binary version (plain `x.y.z` only) and
+outranks a cached release tag; offline the plugin falls back to a cached release
+tag, with no built-in fallback version for this binary.
 
 Before using a cached binary, the plugin probes its `--version` and compares it
 with the version it resolved for the cache directory. On a mismatch it warns once
@@ -250,7 +277,8 @@ The rule-id check is **advisory, not a required check**. CI runs it with
 test-checker repo cannot block an unrelated PR.
 
 The real-binary contract test is opt-in: set `TC_BINARY` to a local
-test-checker build, e.g.
+test-checker build. The same variable overrides the binary used by `guard cleanup`,
+so point it at an absolute path you trust, e.g.
 `TC_BINARY=/path/to/test-checker bun test src/rules/tests/real-binary.test.ts`.
 
 | Rule | Signal | Default |
@@ -319,11 +347,12 @@ counting. Inline bypass: `// test-guard: allow <reason>` (within +/-2 lines) or
 file-level `// test-guard-disable-file`.
 
 `tools` restricts which tools the guard reacts to (default
-`["write","edit","apply_patch"]`), mirroring `comment_checker.tools`. Queued
+`["write","edit","apply_patch"]`), mirroring `comment_guard.tools`. Queued
 advisory notes still surface on the next tool call regardless of this filter.
 
 Env vars mirror the comment guard: `TEST_GUARD_ENABLED`,
-`TEST_GUARD_ENGINE`, `TEST_GUARD_STRIP_POLICY`, `TEST_GUARD_TEST_PATTERNS`, `TEST_GUARD_TOOLS`,
+`TEST_GUARD_ENGINE`, `TEST_GUARD_STRIP_POLICY`, `TEST_GUARD_AUTO_FIX`, `TEST_GUARD_TIMEOUT_MS`,
+`TEST_GUARD_TEST_PATTERNS`, `TEST_GUARD_TEST_COMMAND`, `TEST_GUARD_TOOLS`,
 `TEST_GUARD_MAX_WARNINGS_PER_FILE`, `TEST_GUARD_DEDUP_WINDOW_MS`,
 `TEST_GUARD_CUSTOM_PROMPT`,
 `TEST_GUARD_APPEND_PROMPT`, `TEST_GUARD_MUTATION_ENABLED`,
@@ -364,7 +393,9 @@ applies afterwards:
 ### Cleanup
 
 `guard_cleanup` (plus `/guard-cleanup`) runs test-checker's `--strip` cleanup
-pass over the repository's test files. The tool takes no arguments.
+pass over the repository's test files. It accepts optional `paths` (an array of
+paths or globs to restrict the walk) and `propose` (boolean dry run); both
+default to the full walk and a real run.
 
 The binary analyzes each file on disk as a whole and removes only test blocks
 covered by a human-approved `remove` entry in the git root's
@@ -407,12 +438,12 @@ auto-detected from `package.json`, `pytest.ini`/`pyproject.toml`, `go.mod`,
 opencode-guard-plugin guard check --diff [--base <rev>] [--scope tests|comments|both] [--json] [--include-advisory]
 opencode-guard-plugin guard validate-config [config.json]
 opencode-guard-plugin guard audit [--scope comments|tests|both] [--paths a,b] [--json] [--include-advisory]
-opencode-guard-plugin guard cleanup
+opencode-guard-plugin guard cleanup [--propose | --dry-run] [--paths a,b] [--strip-policy <level>]
 ```
 
 `guard validate-config` reads the tuple options object - the same object passed
-as the plugin's second tuple element (`{ "comment_checker": {...},
-"test_guard": {...} }`), not a full opencode config (a config containing
+as the plugin's second tuple element (`{ "comment_guard": {...},
+"test_guard": {...} }`; the legacy `comment_checker` key is accepted), not a full opencode config (a config containing
 `plugin` and other top-level keys would validate vacuously).
 
 `--include-advisory` includes advisory-severity rules in `check` and `audit`
@@ -424,12 +455,16 @@ the added lines of the changed files, and `both` runs both.
 
 `guard cleanup` walks the repository's test files, runs the test-checker
 `--strip --strip-policy <level>` pass on each, and prints the removed and
-kept-awaiting-approval items. The level is `test_guard.strip_policy`, `balanced`
-unless the tuple or `TEST_GUARD_STRIP_POLICY` sets it: `conservative` takes only
-the proven tier, `balanced` adds the audited heuristics, and `aggressive` also
-takes the low-confidence telemetry such as `echo-test` and
-`mirror-implementation-test`. `guard cleanup --strip-policy <level>` overrides it
-for a single run.
+kept-awaiting-approval items. `--propose` (alias `--dry-run`) passes `--propose`
+and writes nothing; `--paths` restricts the walk to the comma-separated globs.
+The binary's own confidence gate applies: cleanup no longer widens it with
+`--min-confidence low`. Each file is re-read after the run, and a reported
+removal that left the content unchanged is surfaced as a warning. The `guard_cleanup`
+tool uses `test_guard.strip_policy`; the CLI flag uses `--strip-policy` and
+falls back to `TEST_GUARD_STRIP_POLICY`, otherwise `balanced`: `conservative`
+takes only the proven tier, `balanced` adds the audited heuristics, and
+`aggressive` also takes the low-confidence telemetry such as `echo-test` and
+`mirror-implementation-test`.
 
 The flag needs a `test-checker` build that implements `--strip-policy`; 0.5.0 is
 the first release that does. A build without it drops the unknown argument and

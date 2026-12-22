@@ -42,7 +42,7 @@ test("is fail-open when there is no change", () => {
 
 // --- binary engine (default) with regex fallback ---
 
-function engineConfig(overrides: Partial<RuleAnalyzerConfig & { engine: "binary" | "regex" }> = {}) {
+function engineConfig(overrides: Partial<Parameters<typeof createTestEngineAnalyzer>[0] extends () => infer T ? T : never> = {}) {
   return {
     enabled: true,
     testPatterns: ["**/*.test.ts"],
@@ -290,4 +290,17 @@ test("engine binary surfaces the file's bypass markers", async () => {
 
   const result = await engine.analyze(ctx(change("// test-guard: allow intentional\nit.only('a', () => {})\n")))
   expect(result.bypasses?.some(bypass => bypass.kind === "allow")).toBe(true)
+})
+
+test("passes strip options from auto_fix and strip_policy to the runner", async () => {
+  const seen: Array<{ strip?: boolean; propose?: boolean; stripPolicy?: string }> = []
+  const engine = createTestEngineAnalyzer(
+    () => ({ ...engineConfig(), autoFix: "apply" as const, stripPolicy: "aggressive" as const }),
+    async (_input, options) => {
+      seen.push({ strip: options?.strip, propose: options?.propose, stripPolicy: options?.stripPolicy })
+      return { kind: "findings", findings: [] }
+    },
+  )
+  await engine.analyze(ctx(change("it('a', () => {\n  expect(1).toBe(1)\n})\n")))
+  expect(seen).toEqual([{ strip: true, propose: false, stripPolicy: "aggressive" }])
 })

@@ -4,7 +4,7 @@
 //   opencode-guard-plugin guard check [--diff] [--base <rev>] [--json] [--include-advisory]
 //   opencode-guard-plugin guard validate-config [file]
 //   opencode-guard-plugin guard audit [--scope comments|tests|both] [--paths a,b] [--json]
-//   opencode-guard-plugin guard cleanup
+//   opencode-guard-plugin guard cleanup [--strip-policy <tier>] [--paths a,b] [--propose|--dry-run]
 
 import { readFileSync } from "node:fs"
 import { runCommentDiffCheck, runDiffCheck } from "./core/ci"
@@ -92,13 +92,25 @@ async function auditCommand(parsed: ParsedArgs): Promise<number> {
 }
 
 async function cleanupCommand(parsed: ParsedArgs): Promise<number> {
-  const policy = parsed.flags["strip-policy"]
+  const flag = typeof parsed.flags["strip-policy"] === "string" ? parsed.flags["strip-policy"] : undefined
+  const policy = flag ?? process.env.TEST_GUARD_STRIP_POLICY
   const stripPolicy = policy === undefined ? "balanced" : asStripPolicy(policy)
   if (stripPolicy === undefined) {
     process.stderr.write("--strip-policy must be conservative, balanced or aggressive\n")
     return 2
   }
-  const output = await runCleanup({ directory: process.cwd(), testPatterns: [], stripPolicy })
+  const paths =
+    typeof parsed.flags.paths === "string"
+      ? parsed.flags.paths.split(",").map(p => p.trim()).filter(Boolean)
+      : undefined
+  const propose = Boolean(parsed.flags.propose) || Boolean(parsed.flags["dry-run"])
+  const output = await runCleanup({
+    directory: process.cwd(),
+    testPatterns: [],
+    stripPolicy,
+    ...(paths && paths.length > 0 ? { paths } : {}),
+    ...(propose ? { propose: true } : {}),
+  })
   process.stdout.write(`${output}\n`)
   return 0
 }
@@ -140,7 +152,7 @@ function usage(): void {
       "  check [--diff] [--base <rev>] [--scope tests|comments|both] [--json] [--include-advisory]",
       "  validate-config [file]",
       "  audit [--scope comments|tests|both] [--paths a,b] [--json] [--include-advisory]",
-      "  cleanup [--strip-policy conservative|balanced|aggressive]",
+      "  cleanup [--strip-policy conservative|balanced|aggressive] [--paths a,b] [--propose|--dry-run]",
       "",
     ].join("\n"),
   )

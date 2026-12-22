@@ -122,8 +122,9 @@ test("guard cleanup forwards only test files to --strip and renders removed and 
     expect(result.stdout).toContain("tautological-assertion")
     expect(result.stdout).toContain(".test-checker.json")
     expect(await Bun.file(argsPath).text()).toBe(
-      "--strip\n--strip-policy\nbalanced\n--min-confidence\nlow\n",
+      "--strip\n--strip-policy\nbalanced\n",
     )
+    expect(await Bun.file(argsPath).text()).not.toContain("--min-confidence")
     expect((await Bun.file(callsPath).text()).trim().split("\n")).toHaveLength(1)
 
     const payload = JSON.parse(await Bun.file(stdinPath).text())
@@ -164,6 +165,94 @@ test("guard cleanup forwards --strip-policy to the binary", async () => {
     const bad = runCli(["guard", "cleanup", "--strip-policy", "total"], dir, { TC_BINARY: binary })
     expect(bad.exitCode).toBe(2)
     expect(bad.stderr).toContain("--strip-policy must be")
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("guard cleanup --propose forwards --propose and leaves the file unchanged", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "guard-bin-cleanup-propose-"))
+  try {
+    const testFile = join(dir, "a.test.ts")
+    const before = "test('same', () => {\n  expect(1).toBe(1)\n})\n"
+    writeFileSync(testFile, before)
+    const argsPath = join(dir, "args.txt")
+    const binary = writeCleanupStub(
+      dir,
+      [
+        "#!/bin/sh",
+        `printf '%s\\n' "$@" > '${argsPath}'`,
+        "cat > /dev/null",
+        "printf '%s\\n' '[test-checker] cleanup pass: 1 removed, 0 kept awaiting approval.' '  proposed: same [duplicate-test]' >&2",
+        "exit 2",
+        "",
+      ].join("\n"),
+    )
+
+    const result = runCli(["guard", "cleanup", "--propose"], dir, { TC_BINARY: binary })
+
+    expect(result.exitCode).toBe(0)
+    expect(result.stdout).toContain("Proposed removing 1 test block(s)")
+    expect(result.stdout).toContain("same")
+    expect(await Bun.file(argsPath).text()).toBe("--strip\n--strip-policy\nbalanced\n--propose\n")
+    expect(await Bun.file(testFile).text()).toBe(before)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("guard cleanup --dry-run is an alias for --propose", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "guard-bin-cleanup-dryrun-"))
+  try {
+    writeFileSync(join(dir, "a.test.ts"), "test('a', () => {\n  expect(1).toBe(1)\n})\n")
+    const argsPath = join(dir, "args.txt")
+    const binary = writeCleanupStub(
+      dir,
+      [
+        "#!/bin/sh",
+        `printf '%s\\n' "$@" > '${argsPath}'`,
+        "cat > /dev/null",
+        "printf '%s\\n' '[test-checker] cleanup pass: 0 removed, 0 kept awaiting approval.' >&2",
+        "exit 2",
+        "",
+      ].join("\n"),
+    )
+
+    const result = runCli(["guard", "cleanup", "--dry-run"], dir, { TC_BINARY: binary })
+
+    expect(result.exitCode).toBe(0)
+    expect(await Bun.file(argsPath).text()).toContain("--propose")
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("guard cleanup forwards --paths to the selected files", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "guard-bin-cleanup-paths-"))
+  try {
+    writeFileSync(join(dir, "a.test.ts"), "test('a', () => {\n  expect(1).toBe(1)\n})\n")
+    writeFileSync(join(dir, "b.test.ts"), "test('b', () => {\n  expect(2).toBe(2)\n})\n")
+    const callsPath = join(dir, "calls.txt")
+    const binary = writeCleanupStub(
+      dir,
+      [
+        "#!/bin/sh",
+        `cat >> '${callsPath}'`,
+        `printf '\\n' >> '${callsPath}'`,
+        "printf '%s\\n' '[test-checker] cleanup pass: 0 removed, 0 kept awaiting approval.' >&2",
+        "exit 2",
+        "",
+      ].join("\n"),
+    )
+
+    const result = runCli(["guard", "cleanup", "--paths", "a.test.ts"], dir, { TC_BINARY: binary })
+
+    expect(result.exitCode).toBe(0)
+    const payloads = (await Bun.file(callsPath).text())
+      .trim()
+      .split("\n")
+      .map(line => JSON.parse(line) as { tool_input: { file_path: string } })
+    expect(payloads.map(payload => payload.tool_input.file_path)).toEqual([join(dir, "a.test.ts")])
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

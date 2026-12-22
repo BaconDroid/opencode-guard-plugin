@@ -6,11 +6,12 @@
 
 import { tool } from "@opencode-ai/plugin"
 import { readFileSync, readdirSync, statSync } from "node:fs"
-import { isAbsolute, join, relative } from "node:path"
+import { isAbsolute, join, relative, sep } from "node:path"
 import { commentHookInput, getCommentCheckerPath, runCommentChecker } from "./cli"
 import { runAnalyzer } from "./core/analyzer"
 import { detectLanguage, extractChange, isSupportedLanguage, type Language } from "./core/diff"
 import type { ResolvedTestGuard } from "./core/dispatch"
+import { matchesGlob } from "./core/glob"
 import { createReadonlyTool } from "./core/idle-advisory"
 import { createRuleAnalyzer } from "./rules/tests/analyzer"
 import { buildRuleChecks } from "./rules/tests"
@@ -89,11 +90,48 @@ function walk(dir: string, out: string[], limit: number): void {
   }
 }
 
+function gitTrackedFiles(directory: string): string[] | undefined {
+  try {
+    const result = Bun.spawnSync(["git", "ls-files"], { cwd: directory, stdout: "pipe", stderr: "ignore" })
+    if (result.exitCode === 0) {
+      return result.stdout
+        .toString()
+        .split("\n")
+        .filter(line => line.trim().length > 0)
+        .map(line => join(directory, line))
+    }
+  } catch {
+    // fall through to directory walk
+  }
+  return undefined
+}
+
+function expandGlobEntry(directory: string, pattern: string): string[] {
+  const candidates = gitTrackedFiles(directory) ?? (() => {
+    const files: string[] = []
+    walk(directory, files, MAX_FILES)
+    return files
+  })()
+  const prefix = directory.endsWith(sep) ? directory : directory + sep
+  const normalizedPattern = pattern.replace(/\\/g, "/")
+  return candidates.filter(file => {
+    const relative = file.startsWith(prefix) ? file.slice(prefix.length) : file
+    return matchesGlob(normalizedPattern, relative.replace(/\\/g, "/"))
+  })
+}
+
 export function listRepositoryFiles(directory: string, paths: string[] | undefined): string[] {
   const collected: string[] = []
   if (paths && paths.length > 0) {
     for (const entry of paths) {
+      if (/[*?]/.test(entry)) {
+        collected.push(...expandGlobEntry(directory, entry))
+        if (collected.length >= MAX_FILES) break
+        continue
+      }
       const abs = isAbsolute(entry) ? entry : join(directory, entry)
+      const rel = relative(directory, abs)
+      if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) continue
       try {
         const stat = statSync(abs)
         if (stat.isDirectory()) walk(abs, collected, MAX_FILES)
@@ -105,19 +143,8 @@ export function listRepositoryFiles(directory: string, paths: string[] | undefin
     return collected.slice(0, MAX_FILES)
   }
 
-  try {
-    const result = Bun.spawnSync(["git", "ls-files"], { cwd: directory, stdout: "pipe", stderr: "ignore" })
-    if (result.exitCode === 0) {
-      return result.stdout
-        .toString()
-        .split("\n")
-        .filter(line => line.trim().length > 0)
-        .map(line => join(directory, line))
-        .slice(0, MAX_FILES)
-    }
-  } catch {
-    // fall through to directory walk
-  }
+  const tracked = gitTrackedFiles(directory)
+  if (tracked) return tracked.slice(0, MAX_FILES)
 
   walk(directory, collected, MAX_FILES)
   return collected

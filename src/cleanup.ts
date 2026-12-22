@@ -17,6 +17,7 @@ import { COMMENT_CHECKER_EVENT } from "./constants"
 import type { StripPolicy } from "./core/config"
 import { detectLanguage, isSupportedLanguage } from "./core/diff"
 import type { ResolvedTestGuard } from "./core/dispatch"
+import { REMOVAL_BLOCKING_MARKERS, textHasBypass } from "./core/guard-lifecycle"
 import { runProcess } from "./core/runner"
 import { isHarnessPath, isSelectedTestPath, isTestConfigPath } from "./rules/tests/patterns"
 import type { HookInput } from "./types"
@@ -32,7 +33,7 @@ const SUMMARY_LINE = /\[test-checker\] cleanup pass(?: \(([a-z]+)\))?:/
 
 // `--strip` first shipped in test-checker 0.4.0 (v0.3.x has no cleanup summary).
 const STRIP_CAPABLE_VERSION = [0, 4, 0]
-const REMOVED_LINE = /^\s+removed: (.+) \[([^\]]+)\]\s*$/
+const REMOVED_LINE = /^\s+(?:removed|proposed): (.+) \[([^\]]+)\]\s*$/
 const KEPT_LINE = /^\s+kept awaiting approval: (.+) \[([^\]]+)\]\s*$/
 const NOTE_LINE = /^\s+note: (.+)\s*$/
 
@@ -62,6 +63,10 @@ export interface CleanupFileReport {
   note?: string
   error?: string
   policy?: string
+  // Whether the file on disk differed after the binary ran.
+  contentChanged?: boolean
+  // Set when the run's reported effect does not match the file on disk.
+  warning?: string
 }
 
 export interface CleanupReport {
@@ -76,6 +81,8 @@ export interface CleanupReport {
   // The policy the binary echoed back, when it echoes one at all: a build that
   // predates `--strip-policy` ignores the flag and reports no level.
   reportedPolicy?: string
+  // True when the binary was asked to propose removals instead of writing.
+  propose?: boolean
 }
 
 export type CleanupRun =
@@ -83,7 +90,13 @@ export type CleanupRun =
   | { kind: "did-not-run"; reason: string }
 
 export interface CleanupDeps {
-  run?: (input: HookInput, binaryPath: string, timeoutMs: number, policy: StripPolicy) => Promise<CleanupRun>
+  run?: (
+    input: HookInput,
+    binaryPath: string,
+    timeoutMs: number,
+    policy: StripPolicy,
+    propose: boolean,
+  ) => Promise<CleanupRun>
 }
 
 export interface CleanupOptions {
@@ -96,6 +109,8 @@ export interface CleanupOptions {
   timeoutMs?: number
   // `balanced` unless a configured test guard asks for another tier.
   stripPolicy?: StripPolicy
+  // Dry run: pass `--propose` so the binary reports what it would remove and writes nothing.
+  propose?: boolean
 }
 
 export function parseCleanupSummary(stderr: string): CleanupStderrSummary {
@@ -149,18 +164,18 @@ async function defaultRun(
   binaryPath: string,
   timeoutMs: number,
   policy: StripPolicy,
+  propose: boolean,
 ): Promise<CleanupRun> {
   if (!existsSync(binaryPath)) {
     return { kind: "did-not-run", reason: `binary not found at ${binaryPath}` }
   }
 
-  const outcome = await runProcess(
-    [binaryPath, "--strip", "--strip-policy", policy, "--min-confidence", "low"],
-    {
-      stdin: JSON.stringify(input),
-      timeoutMs,
-    },
-  )
+  const args = [binaryPath, "--strip", "--strip-policy", policy]
+  if (propose) args.push("--propose")
+  const outcome = await runProcess(args, {
+    stdin: JSON.stringify(input),
+    timeoutMs,
+  })
   if (outcome === "timeout") {
     return { kind: "did-not-run", reason: "timed out or could not be spawned" }
   }
@@ -210,6 +225,7 @@ export async function collectCleanup(options: CleanupOptions, deps: CleanupDeps 
   const testPatterns = options.testPatterns ?? []
   const run = deps.run ?? defaultRun
   const policy = options.stripPolicy ?? "balanced"
+  const propose = options.propose === true
 
   const skipped: string[] = []
   const testFiles: string[] = []
@@ -249,6 +265,10 @@ export async function collectCleanup(options: CleanupOptions, deps: CleanupDeps 
       skipped.push(`${display(filePath, directory)} (unreadable)`)
       continue
     }
+    if (textHasBypass(content, REMOVAL_BLOCKING_MARKERS)) {
+      skipped.push(`${display(filePath, directory)} (bypass marker; left untouched)`)
+      continue
+    }
 
     const file: CleanupFileReport = {
       filePath,
@@ -256,12 +276,14 @@ export async function collectCleanup(options: CleanupOptions, deps: CleanupDeps 
       removed: [],
       kept: [],
       summary: false,
+      contentChanged: false,
     }
     const outcome = await run(
       cleanupPayload(filePath, directory, content),
       binaryPath,
       options.timeoutMs ?? CLEANUP_TIMEOUT_MS,
       policy,
+      propose,
     )
     if (outcome.kind === "did-not-run") {
       file.error = outcome.reason
@@ -275,6 +297,24 @@ export async function collectCleanup(options: CleanupOptions, deps: CleanupDeps 
     file.summary = parsed.summary
     if (parsed.note) file.note = parsed.note
     if (parsed.policy) file.policy = parsed.policy
+
+    let after: string | undefined
+    try {
+      after = readFileSync(filePath, "utf8")
+    } catch {
+      after = undefined
+    }
+    const contentChanged = after !== content
+    file.contentChanged = contentChanged
+    if (after === undefined) {
+      file.warning = "the file could not be read after the cleanup pass"
+    } else if (propose && contentChanged) {
+      file.warning = "the binary rewrote the file during a propose run; it may predate --propose"
+    } else if (content !== "" && after === "") {
+      file.warning = "the file became empty after the cleanup pass although it was not empty before"
+    } else if (!propose && parsed.removed.length > 0 && !contentChanged) {
+      file.warning = `the binary reported ${parsed.removed.length} removed item(s) but the file content is unchanged`
+    }
     files.push(file)
   }
 
@@ -294,6 +334,7 @@ export async function collectCleanup(options: CleanupOptions, deps: CleanupDeps 
     generatedAt: new Date().toISOString(),
     stripPolicy: policy,
     ...(reportedPolicy ? { reportedPolicy } : {}),
+    ...(propose ? { propose: true } : {}),
   }
 }
 
@@ -339,7 +380,11 @@ export function renderCleanup(report: CleanupReport): string {
   }
 
   lines.push(
-    `Removed ${removed} test block(s); ${kept} kept awaiting approval across ${report.files.length} test file(s).`,
+    report.propose
+      ? `Proposed removing ${removed} test block(s); ${kept} kept awaiting approval across ${report.files.length} test file(s).${
+          report.files.some(file => file.contentChanged) ? "" : " Nothing was rewritten."
+        }`
+      : `Removed ${removed} test block(s); ${kept} kept awaiting approval across ${report.files.length} test file(s).`,
   )
   lines.push("")
 
@@ -360,7 +405,7 @@ export function renderCleanup(report: CleanupReport): string {
   }
 
   if (removed > 0) {
-    lines.push(`## Removed (${removed})`)
+    lines.push(`## ${report.propose ? "Proposed removals" : "Removed"} (${removed})`)
     lines.push("")
     lines.push("| file | test | rule |")
     lines.push("|---|---|---|")
@@ -416,6 +461,14 @@ export function renderCleanup(report: CleanupReport): string {
     lines.push("")
   }
 
+  const warnings = report.files.filter(file => file.warning)
+  if (warnings.length > 0) {
+    lines.push("## Warnings")
+    lines.push("")
+    for (const file of warnings) lines.push(`- \`${file.display}\`: warning: ${file.warning}`)
+    lines.push("")
+  }
+
   if (removed === 0 && kept === 0 && errors.length === 0 && noSummary.length === 0) {
     lines.push("No cleanup candidates. Nothing to clean up.")
   }
@@ -448,8 +501,11 @@ export function createGuardCleanupTool(options: {
   return tool({
     description:
       "Run the test-checker cleanup pass over the repository's test files. Removes only candidates approved by a `remove` entry in `.test-checker.json` and reports the kept candidates awaiting approval. The binary owns the approval gate; the plugin never relaxes it.",
-    args: {},
-    execute: async () => {
+    args: {
+      paths: tool.schema.array(tool.schema.string()).optional(),
+      propose: tool.schema.boolean().optional(),
+    },
+    execute: async args => {
       try {
         const config = (() => {
           try {
@@ -463,6 +519,8 @@ export function createGuardCleanupTool(options: {
             directory: options.directory,
             testPatterns: config?.testPatterns ?? [],
             stripPolicy: config?.stripPolicy,
+            ...(args?.paths ? { paths: args.paths } : {}),
+            ...(args?.propose ? { propose: args.propose } : {}),
           },
           options.deps,
         )

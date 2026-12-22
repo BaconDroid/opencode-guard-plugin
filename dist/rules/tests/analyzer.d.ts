@@ -1,4 +1,4 @@
-import type { Severity, TestEngine } from "../../core/config";
+import type { AutoFix, Severity, StripPolicy, TestEngine } from "../../core/config";
 import type { Analyzer, SyncAnalyzer, TestCheckerRunner } from "../../core/analyzer";
 export interface RuleAnalyzerConfig {
     enabled: boolean;
@@ -9,5 +9,7 @@ export interface RuleAnalyzerConfig {
 export declare function createRuleAnalyzer(getConfig: () => RuleAnalyzerConfig): SyncAnalyzer;
 export interface TestEngineConfig extends RuleAnalyzerConfig {
     engine?: TestEngine;
+    autoFix?: AutoFix;
+    stripPolicy?: StripPolicy;
 }
 export declare function createTestEngineAnalyzer(getConfig: () => TestEngineConfig, run?: TestCheckerRunner): Analyzer;

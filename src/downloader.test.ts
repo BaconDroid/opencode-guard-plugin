@@ -204,3 +204,17 @@ test("the comment cache cleanup never removes the test-checker cache", () => {
   cleanupStaleCache("0.8.2")
   expect(existsSync(testBinary)).toBe(true)
 })
+
+test("ignores a test-checker version pin that is not a plain x.y.z", () => {
+  const previous = process.env.TEST_CHECKER_VERSION
+  try {
+    process.env.TEST_CHECKER_VERSION = "../../etc"
+    expect(getTestCheckerVersion()).toBeNull()
+    expect(getPreferredTestCheckerVersionSync()).not.toBe("../../etc")
+    process.env.TEST_CHECKER_VERSION = "0.7.0"
+    expect(getTestCheckerVersion()).toBe("0.7.0")
+  } finally {
+    if (previous === undefined) delete process.env.TEST_CHECKER_VERSION
+    else process.env.TEST_CHECKER_VERSION = previous
+  }
+})

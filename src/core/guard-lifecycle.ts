@@ -1,0 +1,66 @@
+// Scaffolding both guards share: fail-open config resolution, the
+// failed-tool check, once-per-session notices and per-call change extraction.
+
+import { APPLY_PATCH_TOOL_NAME } from "../constants"
+import { bypassMatchers, type BypassMatchers } from "./bypass"
+import { extractPatchChanges, extractToolChange, readFileIfExists, type ExtractedChange } from "./diff"
+import type { PendingToolCall } from "./pending"
+
+export function outputFailed(text: string): boolean {
+  return text.slice(0, 5).toLowerCase() === "error"
+}
+
+export function resolveGuardConfig<T>(getResolved: () => T, fallback: T): T {
+  try {
+    return getResolved()
+  } catch {
+    return fallback
+  }
+}
+
+// A notice keyed by session (or session + rule) is emitted once per process.
+export class SessionOnce {
+  private readonly seen = new Set<string>()
+
+  claim(key: string): boolean {
+    if (this.seen.has(key)) return false
+    this.seen.add(key)
+    return true
+  }
+}
+
+export function extractAfterChanges(
+  toolLower: string,
+  metadata: unknown,
+  pendingCall: PendingToolCall | undefined,
+): ExtractedChange[] {
+  if (toolLower === APPLY_PATCH_TOOL_NAME) return extractPatchChanges(metadata)
+  if (!pendingCall) return []
+  const change = extractToolChange(toolLower, pendingCall.args, pendingCall.preimage)
+  return change ? [change] : []
+}
+
+// Every prefix either guard or checker can recognize. Neither binary knows the
+// other side's prefix, so a marker of any kind must keep the file out of `--strip`.
+export const REMOVAL_BLOCKING_MARKERS = bypassMatchers([
+  "comment-guard",
+  "comment-checker",
+  "test-guard",
+  "test-checker",
+])
+
+export function textHasBypass(text: string, matchers: BypassMatchers): boolean {
+  return text.split("\n").some(line => matchers.allow.test(line) || matchers.disableFile.test(line))
+}
+
+export function fileHasBypass(filePath: string | undefined, matchers: BypassMatchers): boolean {
+  if (!filePath) return false
+  const content = readFileIfExists(filePath)
+  return content !== undefined && textHasBypass(content, matchers)
+}
+
+export function fileHasDisableMarker(filePath: string | undefined, matchers: BypassMatchers): boolean {
+  if (!filePath) return false
+  const content = readFileIfExists(filePath)
+  return content !== undefined && content.split("\n").some(line => matchers.disableFile.test(line))
+}

@@ -17,6 +17,8 @@ export interface AnalyzerContext {
   sessionID: string
   change?: ExtractedChange
   args?: Record<string, unknown>
+  // False when the call carries a plugin-only bypass marker the binary cannot see.
+  strip?: boolean
 }
 
 export interface AnalyzerResult {
