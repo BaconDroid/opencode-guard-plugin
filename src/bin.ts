@@ -37,6 +37,29 @@ function parseArgs(argv: string[]): ParsedArgs {
   return { positionals, flags }
 }
 
+function validateConfigFile(parsed: unknown): ReturnType<typeof validateTupleOptions> {
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return validateTupleOptions(parsed)
+  const record = parsed as Record<string, unknown>
+  if (Array.isArray(record.plugins)) {
+    const errors: string[] = []
+    for (const key of Object.keys(record)) {
+      if (key !== "$schema" && key !== "plugins") errors.push(`${key} is not a recognized option`)
+    }
+    const entries = record.plugins.filter(
+      (entry): entry is { package?: unknown; options?: unknown } =>
+        Boolean(entry) && typeof entry === "object" && !Array.isArray(entry) &&
+        String((entry as { package?: unknown }).package ?? "").includes("opencode-guard-plugin"),
+    )
+    if (entries.length === 0) errors.push("no plugins entry for opencode-guard-plugin")
+    for (const entry of entries) {
+      const result = validateTupleOptions({ package: entry.package, options: entry.options ?? {} })
+      errors.push(...result.errors)
+    }
+    return { valid: errors.length === 0, errors }
+  }
+  return validateTupleOptions(parsed)
+}
+
 function parseScope(parsed: ParsedArgs, fallback: "tests" | "both"): "comments" | "tests" | "both" | undefined {
   const scope = (parsed.flags.scope as string | undefined) ?? fallback
   if (scope === "tests" || scope === "comments" || scope === "both") return scope
@@ -63,7 +86,7 @@ function validateConfigCommand(path: string | undefined): number {
     return 2
   }
 
-  const result = validateTupleOptions(parsed)
+  const result = validateConfigFile(parsed)
   if (result.valid) {
     process.stdout.write("config is valid\n")
     return 0

@@ -80,6 +80,33 @@ test("validate-config accepts a valid file", () => {
   expect(result.stdout).toContain("config is valid")
 })
 
+test("validate-config accepts a full opencode config with a plugins entry", () => {
+  const dir = tempDir("guard-bin-plugins-")
+  const file = join(dir, "opencode.json")
+  writeFileSync(
+    file,
+    JSON.stringify({
+      $schema: "https://opencode.ai/config.json",
+      plugins: [{ package: "opencode-guard-plugin", options: { comment_guard: { custom_prompt: "DETECTED" } } }],
+    }),
+  )
+  const result = runCli(["guard", "validate-config", file], dir)
+  expect(result.exitCode).toBe(0)
+  expect(result.stdout).toContain("config is valid")
+})
+
+test("validate-config rejects a plugins config with an invalid guard option", () => {
+  const dir = tempDir("guard-bin-plugins-bad-")
+  const file = join(dir, "opencode-bad.json")
+  writeFileSync(
+    file,
+    JSON.stringify({ plugins: [{ package: "opencode-guard-plugin", options: { test_guard: { auto_fix: "bogus" } } }] }),
+  )
+  const result = runCli(["guard", "validate-config", file], dir)
+  expect(result.exitCode).toBe(1)
+  expect(result.stderr).toContain("auto_fix")
+})
+
 test("validate-config rejects an invalid severity", () => {
   const dir = tempDir("guard-bin-")
   const file = join(dir, "config.json")
