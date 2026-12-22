@@ -11,12 +11,6 @@ export type RunOutcome =
 export interface RunnerOptions {
   timeoutMs?: number
   stdin?: string
-  env?: Record<string, string>
-}
-
-// Runs a shell command string through the platform shell.
-export function runShellCommand(command: string, options: RunnerOptions = {}): Promise<RunOutcome> {
-  return runProcess(["/bin/sh", "-c", command], options)
 }
 
 export async function runProcess(args: string[], options: RunnerOptions = {}): Promise<RunOutcome> {
@@ -27,7 +21,6 @@ export async function runProcess(args: string[], options: RunnerOptions = {}): P
       stdin: options.stdin === undefined ? "ignore" : "pipe",
       stdout: "pipe",
       stderr: "pipe",
-      ...(options.env ? { env: { ...process.env, ...options.env } } : {}),
     })
 
     if (options.stdin !== undefined && proc.stdin) {

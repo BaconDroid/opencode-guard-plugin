@@ -18,3 +18,13 @@ export function decodeXml(value: string): string {
 export function escapeCell(value: string): string {
   return value.replace(/\|/g, "\\|").replace(/\n/g, " ").slice(0, TRUNCATED_CELL)
 }
+
+export function parseXmlAttributes(attrText: string): Record<string, string> {
+  const attributes: Record<string, string> = {}
+  const regex = /([A-Za-z_][\w:.-]*)\s*=\s*"([^"]*)"/g
+  let match: RegExpExecArray | null
+  while ((match = regex.exec(attrText)) !== null) {
+    attributes[match[1]!] = decodeXml(match[2]!)
+  }
+  return attributes
+}

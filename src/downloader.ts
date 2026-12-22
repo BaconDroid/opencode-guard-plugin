@@ -241,10 +241,8 @@ export function cleanupTestCheckerStaleCache(version: string): void {
   cleanupStaleCacheFor(TEST_CHECKER_SPEC, version)
 }
 
-async function extractTarGz(archivePath: string, destDir: string): Promise<void> {
-  debugLog("Extracting tar.gz:", archivePath, "to", destDir)
-
-  const proc = spawn(["tar", "-xzf", archivePath, "-C", destDir], {
+async function runExtraction(label: "tar" | "zip", args: string[]): Promise<void> {
+  const proc = spawn(args, {
     stdout: "pipe",
     stderr: "pipe",
   })
@@ -252,28 +250,21 @@ async function extractTarGz(archivePath: string, destDir: string): Promise<void>
   const exitCode = await proc.exited
   if (exitCode !== 0) {
     const stderr = await new Response(proc.stderr).text()
-    throw new Error(`tar extraction failed (exit ${exitCode}): ${stderr}`)
+    throw new Error(`${label} extraction failed (exit ${exitCode}): ${stderr}`)
   }
+}
+
+async function extractTarGz(archivePath: string, destDir: string): Promise<void> {
+  debugLog("Extracting tar.gz:", archivePath, "to", destDir)
+  await runExtraction("tar", ["tar", "-xzf", archivePath, "-C", destDir])
 }
 
 async function extractZip(archivePath: string, destDir: string): Promise<void> {
   debugLog("Extracting zip:", archivePath, "to", destDir)
-
-  const proc = process.platform === "win32"
-    ? spawn(["powershell", "-command", `Expand-Archive -Path '${archivePath}' -DestinationPath '${destDir}' -Force`], {
-        stdout: "pipe",
-        stderr: "pipe",
-      })
-    : spawn(["unzip", "-o", archivePath, "-d", destDir], {
-        stdout: "pipe",
-        stderr: "pipe",
-      })
-
-  const exitCode = await proc.exited
-  if (exitCode !== 0) {
-    const stderr = await new Response(proc.stderr).text()
-    throw new Error(`zip extraction failed (exit ${exitCode}): ${stderr}`)
-  }
+  const args = process.platform === "win32"
+    ? ["powershell", "-command", `Expand-Archive -Path '${archivePath}' -DestinationPath '${destDir}' -Force`]
+    : ["unzip", "-o", archivePath, "-d", destDir]
+  await runExtraction("zip", args)
 }
 
 function resolveDownloadVersion(spec: BinarySpec, versionOverride?: string): string | null {

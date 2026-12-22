@@ -15,7 +15,7 @@ import {
 } from "./downloader"
 import { runProcess } from "./core/runner"
 import { createDebugLog, commentDebugEnabled } from "./core/debug"
-import { decodeXml } from "./core/text"
+import { decodeXml, parseXmlAttributes } from "./core/text"
 import type { MinConfidence, StripPolicy } from "./core/config"
 import { COMMENT_CHECKER_EVENT } from "./constants"
 import type { CheckResult, HookInput, TestCheckerFinding, TestCheckerResult } from "./types"
@@ -36,6 +36,24 @@ export function commentHookInput(options: {
     transcript_path: "",
     cwd: options.cwd,
     hook_event_name: COMMENT_CHECKER_EVENT,
+    tool_input: options.toolInput,
+  }
+}
+
+export function testCheckerHookInput(options: {
+  sessionID: string
+  toolName: string
+  cwd: string
+  isTestFile: boolean
+  toolInput: HookInput["tool_input"]
+}): HookInput {
+  return {
+    session_id: options.sessionID,
+    tool_name: options.toolName,
+    transcript_path: "",
+    cwd: options.cwd,
+    hook_event_name: COMMENT_CHECKER_EVENT,
+    is_test_file: options.isTestFile,
     tool_input: options.toolInput,
   }
 }
@@ -340,16 +358,6 @@ export interface RunTestOptions extends RemovalOptions {
 
 function minConfidenceArgs(options: { minConfidence?: MinConfidence }): string[] {
   return options.minConfidence ? ["--min-confidence", options.minConfidence] : []
-}
-
-function parseXmlAttributes(attrText: string): Record<string, string> {
-  const attributes: Record<string, string> = {}
-  const regex = /([A-Za-z_][\w:.-]*)\s*=\s*"([^"]*)"/g
-  let match: RegExpExecArray | null
-  while ((match = regex.exec(attrText)) !== null) {
-    attributes[match[1]!] = decodeXml(match[2]!)
-  }
-  return attributes
 }
 
 // Parses the `test-checker` findings XML from stderr:

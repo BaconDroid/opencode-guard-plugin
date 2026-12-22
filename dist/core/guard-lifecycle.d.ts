@@ -3,6 +3,7 @@ import type { FailureNotice } from "./config";
 import { type ExtractedChange } from "./diff";
 import type { PendingToolCall } from "./pending";
 export declare function outputFailed(text: string): boolean;
+export declare function tryResolveConfig<T>(getter: () => T): T | undefined;
 export declare function resolveGuardConfig<T>(getResolved: () => T, fallback: T): T;
 export declare class SessionOnce {
     private readonly seen;

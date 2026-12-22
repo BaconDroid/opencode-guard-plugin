@@ -31,13 +31,13 @@ product, not just the implementation.
 - The comment guard delegates detection to the `comment-checker` binary; the
   test guard delegates detection to the `test-checker` binary, which is
   mandatory: a missing, stale or failing binary reports did-not-run and checks
-  nothing. The shared layer orchestrates analyzers; the binaries stay distinct.
+  nothing. Each guard runs its own checker binary; the binaries stay distinct.
 - Comment output is the binary's message appended raw, with no `Finding` model
   and no idempotent marker. Test findings are structured and carry the marker.
   This asymmetry is each guard's output contract.
 - No bundled AST parser. AST precision comes from the downloaded binaries.
-- Java is unsupported. Other unsupported languages are ignored rather than
-  matched with unvalidated rules.
+- Languages the binaries do not parse are ignored rather than matched with
+  unvalidated rules.
 - Content rules inspect added (`+`) lines only. Comments are stripped and blank
   lines ignored before counting, conditional skips do not count as skips, and the
   audit/CI pass cancels a moved test instead of counting it as deleted. A strip
@@ -57,18 +57,19 @@ product, not just the implementation.
   the V1 tuple) because OpenCode drops unknown top-level keys. The plugin never
   writes another plugin's config; a future config-hook contribution merges keys
   instead of overwriting the host's.
-- Both guards are configured the same way: one option name and one default per
-  shared concept (`enabled`, `tools`, `timeout_ms`, `auto_fix`, `strip_policy`,
+- Both guards are configured the same way: one option name per shared concept
+  (`enabled`, `tools`, `timeout_ms`, `auto_fix`, `strip_policy`,
   `min_confidence`, `failure_notice`, `max_warnings_per_file`,
-  `dedup_window_ms`, `custom_prompt`, `append_prompt`),
-  resolved by one table instead of one hand-written resolver per guard. Where a
-  concept only exists on one guard (the test guard's `checks`,
-  `test_command`), it stays under that guard's own key and
-  is documented as an exception. Flat top-level options configure the comment
-  guard only; the test guard reads its nested `test_guard` object.
+  `dedup_window_ms`, `custom_prompt`, `append_prompt`), resolved by one shared
+  resolver instead of one per guard. `min_confidence` is the one differing
+  default: `low` for comments and `medium` for tests. Where a concept only
+  exists on one guard (the comment guard's `paths`, the test guard's
+  `test_patterns`, `checks`, `test_command`), it stays under that guard's own key
+  and is documented as an exception. Flat top-level options configure the
+  comment guard only; the test guard reads its nested `test_guard` object.
 - `auto_fix` is `off` by default on both guards and takes
-  `off` | `propose` | `apply`; `strip_policy` selects the checker tier and has no
-  effect while `auto_fix` is `off`.
+  `off` | `propose` | `apply`; `strip_policy` selects the checker tier for the
+  hook's removal pass when `auto_fix` is not `off` and for `guard cleanup`.
 - Each guard owns its `enabled`, trigger tools and bypass markers; the test guard
   also owns per-rule severity. Neither reads another plugin's `disabled_hooks` or
   shares its per-session state.
@@ -95,12 +96,12 @@ product, not just the implementation.
   runner, glob, schema and
   `validate-config`, the `Finding` model, and the output append.
 - Never shared: comment feedback through the `Finding` model or marker, a model
-  call of any kind, Java support.
+  call of any kind.
 
 ## Engineering
 
 - Zero new runtime dependencies. Use the standard library and existing
-  dependencies; detectors are downloaded binaries or user-provided commands.
+  dependencies; detectors are the downloaded checker binaries.
 - Ported rule motifs cite their origin and license in code: tamperguard (MIT),
   tampercheck (Apache-2.0), pr-test-guard (MIT), veredicto up to v0.3.3.
 - The plugin never runs a destructive command. Test-command detection reports,

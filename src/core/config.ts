@@ -13,40 +13,34 @@ export type Severity = "off" | "warn"
 
 // Removal tier the checker takes on its own; mirrors `--strip-policy`, whose
 // default is `balanced`.
+function asEnum<T extends string>(value: unknown, allowed: readonly T[]): T | undefined {
+  if (typeof value !== "string") return undefined
+  const normalized = value.trim().toLowerCase()
+  return allowed.find(entry => entry === normalized)
+}
+
 export type StripPolicy = "conservative" | "balanced" | "aggressive"
 
 export function asStripPolicy(value: unknown): StripPolicy | undefined {
-  if (typeof value !== "string") return undefined
-  const normalized = value.trim().toLowerCase()
-  if (normalized === "conservative" || normalized === "balanced" || normalized === "aggressive") return normalized
-  return undefined
+  return asEnum<StripPolicy>(value, ["conservative", "balanced", "aggressive"])
 }
 
 export type MinConfidence = "low" | "medium" | "high"
 
 export function asMinConfidence(value: unknown): MinConfidence | undefined {
-  if (typeof value !== "string") return undefined
-  const normalized = value.trim().toLowerCase()
-  if (normalized === "low" || normalized === "medium" || normalized === "high") return normalized
-  return undefined
+  return asEnum<MinConfidence>(value, ["low", "medium", "high"])
 }
 
 export type FailureNotice = "once" | "always" | "off"
 
 export function asFailureNotice(value: unknown): FailureNotice | undefined {
-  if (typeof value !== "string") return undefined
-  const normalized = value.trim().toLowerCase()
-  if (normalized === "once" || normalized === "always" || normalized === "off") return normalized
-  return undefined
+  return asEnum<FailureNotice>(value, ["once", "always", "off"])
 }
 
 export type AutoFix = "off" | "propose" | "apply"
 
 export function asAutoFix(value: unknown): AutoFix | undefined {
-  if (typeof value !== "string") return undefined
-  const normalized = value.trim().toLowerCase()
-  if (normalized === "off" || normalized === "propose" || normalized === "apply") return normalized
-  return undefined
+  return asEnum<AutoFix>(value, ["off", "propose", "apply"])
 }
 
 // Options shared by both guards, resolved with the env > options > config
@@ -74,24 +68,22 @@ export function asCount(value: unknown, minimum: number): number | undefined {
   return Number.isFinite(parsed) && parsed >= minimum ? Math.floor(parsed) : undefined
 }
 
-export function asTools(value: unknown): string[] | undefined {
+function asList(value: unknown, normalize: (entry: string) => string): string[] | undefined {
   const entries = Array.isArray(value) ? value : typeof value === "string" ? value.split(",") : undefined
   if (!entries) return undefined
-  const tools = entries
+  const list = entries
     .filter((entry): entry is string => typeof entry === "string")
-    .map(entry => entry.trim().toLowerCase())
+    .map(normalize)
     .filter(entry => entry.length > 0)
-  return tools.length > 0 ? tools : undefined
+  return list.length > 0 ? list : undefined
+}
+
+export function asTools(value: unknown): string[] | undefined {
+  return asList(value, entry => entry.trim().toLowerCase())
 }
 
 export function asPatterns(value: unknown): string[] | undefined {
-  const entries = Array.isArray(value) ? value : typeof value === "string" ? value.split(",") : undefined
-  if (!entries) return undefined
-  const patterns = entries
-    .filter((entry): entry is string => typeof entry === "string")
-    .map(entry => entry.trim())
-    .filter(entry => entry.length > 0)
-  return patterns.length > 0 ? patterns : undefined
+  return asList(value, entry => entry.trim())
 }
 
 export function asBoolean(value: unknown, fallback: boolean): boolean {
@@ -106,10 +98,7 @@ export function asBoolean(value: unknown, fallback: boolean): boolean {
 }
 
 export function asLevel(value: unknown): Severity | undefined {
-  if (typeof value !== "string") return undefined
-  const normalized = value.trim().toLowerCase()
-  if (normalized === "off" || normalized === "warn") return normalized
-  return undefined
+  return asEnum<Severity>(value, ["off", "warn"])
 }
 
 export interface ResolveInputs {
