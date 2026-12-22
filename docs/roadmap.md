@@ -12,7 +12,6 @@ cross-repo entries in Block F.
 
 | # | Item | Status |
 |:-:|:-----|:------|
-| A3 | Optional `failure_notice: "once" \| "always" \| "off"` for did-not-run and analyzer-failure notices (the silent analyzer catch now logs, the unknown-rule notice is deduped). | later |
 | A5 | A shared before/after factory is not worth it: lifecycle, memo, budget, bypass, diff, feedback and result-pipeline are already shared, and the remaining difference is each guard's deliberate policy (raw comment output vs structured finding + marker). Revisit only if a third guard appears or D5 forces it. | later |
 
 ## Block B - Analyzers
@@ -25,7 +24,7 @@ cross-repo entries in Block F.
 
 | # | Item | Status |
 |:-:|:-----|:------|
-| C3 | Remaining test-only export surface: `isSensitiveHarnessPath` and `downloadTestChecker`/`getTestCheckerVersion` are only called by tests (the dead `downloadCommentChecker` is gone and `splitPatch`/`toPatchEntries` are unexported). | later |
+| C3 | `downloadTestChecker` is only called by tests (the dead `downloadCommentChecker`, test-only `isSensitiveHarnessPath`/`getTestCheckerVersion` are gone; `splitPatch`/`toPatchEntries` are unexported). Keep it as the public downloader entry. | later |
 
 ## Block D - Efficiency (live hook)
 

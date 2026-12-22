@@ -3,6 +3,7 @@
 
 import { APPLY_PATCH_TOOL_NAME } from "../constants"
 import { bypassMatchers, type BypassMatchers } from "./bypass"
+import type { FailureNotice } from "./config"
 import { extractPatchChanges, extractToolChange, type ExtractedChange } from "./diff"
 import type { PendingToolCall } from "./pending"
 
@@ -48,6 +49,12 @@ export const REMOVAL_BLOCKING_MARKERS = bypassMatchers([
   "test-guard",
   "test-checker",
 ])
+
+export function allowFailureNotice(mode: FailureNotice | undefined, claimed: SessionOnce, key: string): boolean {
+  if (mode === "off") return false
+  if (mode === "always") return true
+  return claimed.claim(key)
+}
 
 export function textHasBypass(text: string, matchers: BypassMatchers): boolean {
   return text.split("\n").some(line => matchers.allow.test(line) || matchers.disableFile.test(line))

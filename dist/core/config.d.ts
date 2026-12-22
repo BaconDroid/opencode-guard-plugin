@@ -5,6 +5,8 @@ export type StripPolicy = "conservative" | "balanced" | "aggressive";
 export declare function asStripPolicy(value: unknown): StripPolicy | undefined;
 export type MinConfidence = "low" | "medium" | "high";
 export declare function asMinConfidence(value: unknown): MinConfidence | undefined;
+export type FailureNotice = "once" | "always" | "off";
+export declare function asFailureNotice(value: unknown): FailureNotice | undefined;
 export type AutoFix = "off" | "propose" | "apply";
 export declare function asAutoFix(value: unknown): AutoFix | undefined;
 export interface GuardBaseConfig {
@@ -18,6 +20,7 @@ export interface GuardBaseConfig {
     autoFix?: AutoFix;
     stripPolicy?: StripPolicy;
     minConfidence?: MinConfidence;
+    failureNotice?: FailureNotice;
 }
 export interface CommandAdapterConfig {
     enabled: boolean;

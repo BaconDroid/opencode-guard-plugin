@@ -178,10 +178,6 @@ export function getPreferredTestCheckerVersionSync(): string | null {
   return getPreferredVersionSyncFor(TEST_CHECKER_SPEC)
 }
 
-export function getTestCheckerVersion(): string | null {
-  return getPinnedVersion(TEST_CHECKER_SPEC)
-}
-
 async function getLatestVersionFor(spec: BinarySpec): Promise<string | null> {
   const pinned = getPinnedVersion(spec)
   if (pinned) return pinned

@@ -7,6 +7,7 @@ import {
   asBoolean,
   asCount,
   asEngine,
+  asFailureNotice,
   asMinConfidence,
   asPatterns,
   asRecord,
@@ -268,6 +269,9 @@ function resolveGuardBase(
   target.minConfidence =
     resolveOption(asMinConfidence, `${envPrefix}_MIN_CONFIDENCE`, "min_confidence", inputs, legacy("MIN_CONFIDENCE")) ??
     defaultMinConfidence
+  target.failureNotice =
+    resolveOption(asFailureNotice, `${envPrefix}_FAILURE_NOTICE`, "failure_notice", inputs, legacy("FAILURE_NOTICE")) ??
+    "once"
 }
 
 function commentConfigContainer(value: unknown): Record<string, unknown> | undefined {

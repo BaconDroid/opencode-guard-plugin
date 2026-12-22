@@ -84,6 +84,7 @@ Available options (all under `comment_guard`):
 | `auto_fix` | `"off"`, `"propose"` or `"apply"` | `"off"` | Off only reports. `propose` runs the checker's removal pass with `--propose` and writes nothing (the comment guard prints what it would delete; the test guard's summary is not rendered yet). `apply` lets the checker delete what the repo config approves. See [Auto-fix](#auto-fix). |
 | `strip_policy` | `"conservative"`, `"balanced"` or `"aggressive"` | `"balanced"` | Removal tier passed to the checker as `--strip-policy`; no effect while `auto_fix` is `off`. |
 | `min_confidence` | `"low"`, `"medium"` or `"high"` | `"low"` | Confidence floor passed to `comment-checker` as `--min-confidence`: `medium` drops `unnecessary-comment` and other low-tier reasons, `high` keeps only the proven smells. |
+| `failure_notice` | `"once"`, `"always"` or `"off"` | `"once"` | How often an engine failure notice (did-not-run, stale binary, withheld notice) is shown per session. |
 | `timeout_ms` | number | `5000` | How long to wait for the CLI before ignoring it. |
 | `append_prompt` | string | unset | Opt-in text appended after the warning, keeping the default (or `custom_prompt`) message intact. |
 
@@ -114,6 +115,7 @@ Every option can also be set (and overridden) through the environment, which alw
 | `COMMENT_GUARD_AUTO_FIX` | `auto_fix` |
 | `COMMENT_GUARD_STRIP_POLICY` | `strip_policy` |
 | `COMMENT_GUARD_MIN_CONFIDENCE` | `min_confidence` |
+| `COMMENT_GUARD_FAILURE_NOTICE` | `failure_notice` |
 | `COMMENT_GUARD_TIMEOUT_MS` | `timeout_ms` |
 | `COMMENT_GUARD_APPEND_PROMPT` | `append_prompt` |
 
@@ -196,7 +198,7 @@ are swallowed (fail-open), so the guard can never prevent the agent's action.
 It shares the comment guard's option names and defaults: `enabled`, `tools`,
 `timeout_ms`, `auto_fix`, `strip_policy`, `min_confidence`,
 `max_warnings_per_file`, `dedup_window_ms`, `custom_prompt`,
-`append_prompt`. Its `min_confidence` default is `medium` (the binary's own
+`append_prompt`, `failure_notice`. Its `min_confidence` default is `medium` (the binary's own
 default gate), unlike the comment guard's `low`: `medium` hides low-tier
 findings such as `echo-test`, `source-grep-test`, `test-volume` and a demoted
 `test-removed`; set `min_confidence: "low"` to see them, `"high"` for only the
@@ -365,7 +367,7 @@ file-level `// test-guard-disable-file`.
 advisory notes still surface on the next tool call regardless of this filter.
 
 Env vars mirror the comment guard: `TEST_GUARD_ENABLED`,
-`TEST_GUARD_ENGINE`, `TEST_GUARD_STRIP_POLICY`, `TEST_GUARD_AUTO_FIX`, `TEST_GUARD_MIN_CONFIDENCE`, `TEST_GUARD_TIMEOUT_MS`,
+`TEST_GUARD_ENGINE`, `TEST_GUARD_STRIP_POLICY`, `TEST_GUARD_AUTO_FIX`, `TEST_GUARD_MIN_CONFIDENCE`, `TEST_GUARD_FAILURE_NOTICE`, `TEST_GUARD_TIMEOUT_MS`,
 `TEST_GUARD_TEST_PATTERNS`, `TEST_GUARD_TEST_COMMAND`, `TEST_GUARD_TOOLS`,
 `TEST_GUARD_MAX_WARNINGS_PER_FILE`, `TEST_GUARD_DEDUP_WINDOW_MS`,
 `TEST_GUARD_CUSTOM_PROMPT`,

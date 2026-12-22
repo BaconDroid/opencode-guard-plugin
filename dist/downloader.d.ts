@@ -8,7 +8,6 @@ export declare function getTestCheckerVersionFromCachePath(binaryPath: string): 
 export declare function parseLatestTag(location: string | null): string | null;
 export declare function getPreferredCommentCheckerVersionSync(): string;
 export declare function getPreferredTestCheckerVersionSync(): string | null;
-export declare function getTestCheckerVersion(): string | null;
 export declare function getLatestCommentCheckerVersion(): Promise<string>;
 export declare function getLatestTestCheckerVersion(): Promise<string | null>;
 export declare function cleanupStaleCache(version: string): void;

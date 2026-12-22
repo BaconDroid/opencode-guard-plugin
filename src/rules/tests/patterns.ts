@@ -142,9 +142,6 @@ export function isHarnessPath(filePath: string): boolean {
   return matchesHarnessPathTable(filePath, HARNESS_PATH_TABLE)
 }
 
-export function isSensitiveHarnessPath(filePath: string): boolean {
-  return isHarnessPath(filePath) && matchesHarnessPathTable(filePath, SENSITIVE_HARNESS_PATH_TABLE)
-}
 
 export function isTestConfigPath(filePath: string): boolean {
   const file = normalizePath(filePath).split("/").pop() ?? ""
