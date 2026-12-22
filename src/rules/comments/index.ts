@@ -63,6 +63,7 @@ export interface ResolvedCommentConfig extends GuardBaseConfig {
   paths: string[]
   timeoutMs: number
   minConfidence?: MinConfidence
+  directory?: string
 }
 
 const COMMENT_RULE = "comment"
@@ -126,7 +127,7 @@ export function createCommentBinaryAnalyzer(
       const hookInput = commentHookInput({
         sessionID: ctx.sessionID,
         toolName: ctx.tool,
-        cwd: process.cwd(),
+        cwd: config.directory ?? process.cwd(),
         toolInput: (ctx.args ?? {}) as HookInput["tool_input"],
       })
 
@@ -256,7 +257,8 @@ export function createCommentGuard(
       }
 
       let preimage: string | undefined
-      if (typeof output.args.content === "string") {
+      const content = typeof output.args.content === "string" ? output.args.content : undefined
+      if (content !== undefined && COMMENT_OPENERS.some(token => content.includes(token))) {
         preimage = memo ? memo.preimage(callMemoKey(input.sessionID, input.callID, toolLower), filePath) : readFileIfExists(filePath)
       }
 

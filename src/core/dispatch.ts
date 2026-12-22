@@ -14,6 +14,7 @@ import { extractAfterChanges, fileHasBypass, fileHasDisableMarker, outputFailed,
 import { PendingCallStore, type PendingToolCall } from "./pending"
 import { formatBypassNote, renderAnalyzerResults, renderBypassFooter } from "./result-pipeline"
 import { isTriggeredTool } from "./triggers"
+import { isHarnessPath, isTestConfigPath, isTestFileForAnalysis } from "../rules/tests/patterns"
 import { createTestEngineAnalyzer } from "../rules/tests/analyzer"
 import { resolveRuleSeverity } from "../rules/tests/rule-ids"
 import type { ToolExecuteInput, ToolExecuteOutput, ToolGuard } from "../types"
@@ -32,6 +33,7 @@ export interface ResolvedTestGuard extends GuardBaseConfig {
   // Detection engine: the downloaded `test-checker` binary (default) with the
   // in-process regex rules as the fail-open fallback.
   engine?: TestEngine
+  directory?: string
 }
 
 const DEFAULT_TEST_GUARD: ResolvedTestGuard = {
@@ -84,7 +86,10 @@ export function createTestGuard(
 
       let preimage: string | undefined
       const filePath = firstString(args, "filePath", "file_path", "path")
-      if (toolLower !== APPLY_PATCH_TOOL_NAME && filePath && typeof args.content === "string") {
+      const relevantPath =
+        filePath !== undefined &&
+        (isTestFileForAnalysis(filePath, resolved.testPatterns) || isHarnessPath(filePath) || isTestConfigPath(filePath))
+      if (toolLower !== APPLY_PATCH_TOOL_NAME && filePath && relevantPath && typeof args.content === "string") {
         preimage = memo ? memo.preimage(callMemoKey(input.sessionID, input.callID, toolLower), filePath) : readFileIfExists(filePath)
       }
       pending.set(input.callID, { args, preimage })

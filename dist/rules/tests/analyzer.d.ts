@@ -12,5 +12,6 @@ export interface TestEngineConfig extends RuleAnalyzerConfig {
     engine?: TestEngine;
     autoFix?: AutoFix;
     stripPolicy?: StripPolicy;
+    directory?: string;
 }
 export declare function createTestEngineAnalyzer(getConfig: () => TestEngineConfig, run?: TestCheckerRunner): Analyzer;

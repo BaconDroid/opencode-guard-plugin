@@ -89,6 +89,13 @@ function createBinaryResolver(spec: BinaryResolverSpec): BinaryResolver {
     }
 
     initPromise = (async () => {
+      const cachedPath = findSync()
+      if (cachedPath && existsSync(cachedPath)) {
+        resolvedPath = cachedPath
+        debugLog(`using sync-resolved ${spec.label} path:`, cachedPath)
+        return cachedPath
+      }
+
       const version = await spec.latestVersion()
       if (!version) {
         debugLog(`cannot resolve a ${spec.label} version; binary engine unavailable`)

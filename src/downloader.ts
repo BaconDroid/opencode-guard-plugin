@@ -8,6 +8,7 @@ import { COMMENT_CHECKER_BINARY_NAME, COMMENT_CHECKER_FALLBACK_VERSION } from ".
 const debugLog = createDebugLog("comment-checker:downloader", process.env.COMMENT_CHECKER_DEBUG === "1")
 
 const LATEST_TTL_MS = 24 * 60 * 60 * 1000
+const LATEST_FETCH_TIMEOUT_MS = 5_000
 const LATEST_CACHE_FILE = "latest.json"
 
 interface PlatformInfo {
@@ -191,7 +192,10 @@ async function getLatestVersionFor(spec: BinarySpec): Promise<string | null> {
   }
 
   try {
-    const response = await fetch(`https://github.com/${spec.repo}/releases/latest`, { redirect: "manual" })
+    const response = await fetch(`https://github.com/${spec.repo}/releases/latest`, {
+      redirect: "manual",
+      signal: AbortSignal.timeout(LATEST_FETCH_TIMEOUT_MS),
+    })
     const version = parseLatestTag(response.headers.get("location"))
     if (version) {
       debugLog(`resolved latest ${spec.label} release:`, version)

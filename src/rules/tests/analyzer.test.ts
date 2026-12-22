@@ -334,3 +334,16 @@ test("in-process rule confidence follows the binary tiers: medium shows over-moc
   expect(run("high").findings?.some(f => f.rule === "redundant-assertion")).toBe(false)
   expect(run("high").findings?.some(f => f.rule === "skip-focus-added")).toBe(false)
 })
+
+test("passes the resolved project directory as the test-checker payload cwd", async () => {
+  const seen: string[] = []
+  const engine = createTestEngineAnalyzer(
+    () => ({ ...engineConfig(), directory: "/repo-root" }),
+    async input => {
+      seen.push(input.cwd)
+      return { kind: "findings", findings: [] }
+    },
+  )
+  await engine.analyze(ctx(change("it('a', () => {\n  expect(1).toBe(1)\n})\n")))
+  expect(seen).toEqual(["/repo-root"])
+})

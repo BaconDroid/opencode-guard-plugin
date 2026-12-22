@@ -31,7 +31,6 @@ import { createCommentGuard, type ResolvedCommentConfig } from "./rules/comments
 import { DEFAULT_TEST_PATTERNS } from "./rules/tests/patterns"
 import { buildRuleChecks } from "./rules/tests"
 import { LEGACY_RULE_ALIASES } from "./rules/tests/rule-ids"
-import { detectTestCommand } from "./core/test-command"
 import { createGuardAuditTool, GUARD_AUDIT_COMMAND } from "./audit"
 import { createGuardCleanupTool, GUARD_CLEANUP_COMMAND } from "./cleanup"
 import type { ToolExecuteInput, ToolExecuteOutput } from "./types"
@@ -248,7 +247,13 @@ function resolveGuardBase(
       legacy("DEDUP_WINDOW_MS"),
     ) ?? DEFAULT_DEDUP_WINDOW_MS
   target.triggerTools = new Set(
-    resolveOption(asTools, `${envPrefix}_TOOLS`, "tools", inputs, legacy("TOOLS")) ?? DEFAULT_TRIGGER_TOOLS,
+    resolveOption(
+      value => asTools(value)?.map(canonicalToolName),
+      `${envPrefix}_TOOLS`,
+      "tools",
+      inputs,
+      legacy("TOOLS"),
+    ) ?? DEFAULT_TRIGGER_TOOLS,
   )
   target.timeoutMs = resolveOption(
     value => asCount(value, 1),
@@ -314,8 +319,7 @@ function resolveTestGuardConfiguration(config?: unknown): void {
   resolvedTestGuard.testPatterns =
     resolveOption(asPatterns, "TEST_GUARD_TEST_PATTERNS", "test_patterns", inputs) ?? [...DEFAULT_TEST_PATTERNS]
 
-  resolvedTestGuard.testCommand =
-    resolveOption(asString, "TEST_GUARD_TEST_COMMAND", "test_command", inputs) ?? detectTestCommand(projectDirectory)
+  resolvedTestGuard.testCommand = resolveOption(asString, "TEST_GUARD_TEST_COMMAND", "test_command", inputs)
 
   resolvedTestGuard.engine = resolveOption(asEngine, "TEST_GUARD_ENGINE", "engine", inputs) ?? "binary"
 
@@ -337,8 +341,10 @@ export async function createHooks(input: PluginHooksInput, options?: unknown): P
   }
   resolveConfiguration()
   resolveTestGuardConfiguration()
-  startBackgroundInit()
-  startTestCheckerBackgroundInit()
+  resolvedCommentConfig.directory = projectDirectory
+  resolvedTestGuard.directory = projectDirectory
+  if (resolvedCommentConfig.enabled) startBackgroundInit()
+  if (resolvedTestGuard.enabled && (resolvedTestGuard.engine ?? "binary") === "binary") startTestCheckerBackgroundInit()
 
   const memo = new CallMemo()
   const commentGuard = createCommentGuard(() => resolvedCommentConfig, { memo })

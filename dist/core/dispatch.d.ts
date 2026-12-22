@@ -7,6 +7,7 @@ export interface ResolvedTestGuard extends GuardBaseConfig {
     testCommand?: string | null;
     checks: Record<string, Severity>;
     engine?: TestEngine;
+    directory?: string;
 }
 export type TestGuard = ToolGuard;
 export interface TestGuardDeps {

@@ -218,3 +218,14 @@ test("ignores a test-checker version pin that is not a plain x.y.z", () => {
     else process.env.TEST_CHECKER_VERSION = previous
   }
 })
+
+test("bounds the latest-release fetch with an abort signal", async () => {
+  let signal: unknown
+  globalThis.fetch = (async (_input: unknown, init?: RequestInit) => {
+    signal = init?.signal
+    throw new Error("offline")
+  }) as unknown as typeof fetch
+  process.env.XDG_CACHE_HOME = dir
+  await getLatestCommentCheckerVersion()
+  expect(signal).toBeInstanceOf(AbortSignal)
+})

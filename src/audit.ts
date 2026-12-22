@@ -15,6 +15,7 @@ import { matchesGlob } from "./core/glob"
 import { createReadonlyTool } from "./core/idle-advisory"
 import { createRuleAnalyzer } from "./rules/tests/analyzer"
 import { buildRuleChecks } from "./rules/tests"
+import { detectTestCommand } from "./core/test-command"
 import { findCrossFileDuplicates } from "./rules/tests/content"
 import {
   PLACEHOLDER_PATTERN,
@@ -480,7 +481,7 @@ export async function runAudit(options: AuditRunOptions, deps: CommentAuditDeps 
       skipped,
       didNotRun: [...didNotRun],
       generatedAt: new Date().toISOString(),
-      testCommand: config?.testCommand ?? null,
+      testCommand: config?.testCommand ?? detectTestCommand(options.directory),
     },
     format,
   )

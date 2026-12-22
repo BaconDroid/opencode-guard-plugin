@@ -128,3 +128,21 @@ test("skips the removal pass when the on-disk file already carries a plugin mark
 
   expect(await Bun.file(argsPath).text()).not.toContain("--strip")
 })
+
+test("passes the resolved project directory as the hook payload cwd", async () => {
+  const seen: string[] = []
+  const guard = createCommentGuard(() => config({ directory: "/repo-root" }), {
+    resolvePath: async () => fakeBinary(0),
+    runCheck: async input => {
+      seen.push(input.cwd)
+      return { hasComments: false, message: "" }
+    },
+  })
+  const output: Output = { title: "", output: BASE, metadata: {} }
+  await guard.before({ tool: "write", sessionID: "cwd-session", callID: "cwd-call" }, {
+    args: { filePath: "/repo-root/a.ts", content: "// explain\nconst a = 1\n" },
+  })
+  await guard.after({ tool: "write", sessionID: "cwd-session", callID: "cwd-call" }, output)
+
+  expect(seen).toEqual(["/repo-root"])
+})

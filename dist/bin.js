@@ -37,6 +37,7 @@ var COMMENT_CHECKER_FALLBACK_VERSION = "0.10.1";
 // src/downloader.ts
 var debugLog = createDebugLog("comment-checker:downloader", process.env.COMMENT_CHECKER_DEBUG === "1");
 var LATEST_TTL_MS = 24 * 60 * 60 * 1000;
+var LATEST_FETCH_TIMEOUT_MS = 5000;
 var LATEST_CACHE_FILE = "latest.json";
 var PLATFORM_MAP = {
   "darwin-arm64": { os: "darwin", arch: "arm64", ext: "tar.gz" },
@@ -155,7 +156,10 @@ async function getLatestVersionFor(spec) {
     return cached.version;
   }
   try {
-    const response = await fetch(`https://github.com/${spec.repo}/releases/latest`, { redirect: "manual" });
+    const response = await fetch(`https://github.com/${spec.repo}/releases/latest`, {
+      redirect: "manual",
+      signal: AbortSignal.timeout(LATEST_FETCH_TIMEOUT_MS)
+    });
     const version = parseLatestTag(response.headers.get("location"));
     if (version) {
       debugLog(`resolved latest ${spec.label} release:`, version);
@@ -387,6 +391,12 @@ function createBinaryResolver(spec) {
       return initPromise;
     }
     initPromise = (async () => {
+      const cachedPath = findSync();
+      if (cachedPath && existsSync2(cachedPath)) {
+        resolvedPath = cachedPath;
+        debugLog2(`using sync-resolved ${spec.label} path:`, cachedPath);
+        return cachedPath;
+      }
       const version = await spec.latestVersion();
       if (!version) {
         debugLog2(`cannot resolve a ${spec.label} version; binary engine unavailable`);
@@ -3115,7 +3125,7 @@ async function runAudit(options, deps = {}) {
     skipped,
     didNotRun: [...didNotRun],
     generatedAt: new Date().toISOString(),
-    testCommand: config?.testCommand ?? null
+    testCommand: config?.testCommand ?? detectTestCommand(options.directory)
   }, format);
 }
 

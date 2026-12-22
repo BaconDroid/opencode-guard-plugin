@@ -36,6 +36,7 @@ function createDebugLog(prefix, enabled) {
 // src/downloader.ts
 var debugLog = createDebugLog("comment-checker:downloader", process.env.COMMENT_CHECKER_DEBUG === "1");
 var LATEST_TTL_MS = 24 * 60 * 60 * 1000;
+var LATEST_FETCH_TIMEOUT_MS = 5000;
 var LATEST_CACHE_FILE = "latest.json";
 var PLATFORM_MAP = {
   "darwin-arm64": { os: "darwin", arch: "arm64", ext: "tar.gz" },
@@ -160,7 +161,10 @@ async function getLatestVersionFor(spec) {
     return cached.version;
   }
   try {
-    const response = await fetch(`https://github.com/${spec.repo}/releases/latest`, { redirect: "manual" });
+    const response = await fetch(`https://github.com/${spec.repo}/releases/latest`, {
+      redirect: "manual",
+      signal: AbortSignal.timeout(LATEST_FETCH_TIMEOUT_MS)
+    });
     const version = parseLatestTag(response.headers.get("location"));
     if (version) {
       debugLog(`resolved latest ${spec.label} release:`, version);
@@ -395,6 +399,12 @@ function createBinaryResolver(spec) {
       return initPromise;
     }
     initPromise = (async () => {
+      const cachedPath = findSync();
+      if (cachedPath && existsSync2(cachedPath)) {
+        resolvedPath = cachedPath;
+        debugLog2(`using sync-resolved ${spec.label} path:`, cachedPath);
+        return cachedPath;
+      }
       const version = await spec.latestVersion();
       if (!version) {
         debugLog2(`cannot resolve a ${spec.label} version; binary engine unavailable`);
@@ -2912,7 +2922,7 @@ function toFindings(findings, filePath, checks, sessionID, minConfidence) {
     excerpt: finding.excerpt
   }));
 }
-function buildTestCheckerInput(change, ctx, isTestFile) {
+function buildTestCheckerInput(change, ctx, isTestFile, cwd) {
   const toolInput = { file_path: change.filePath };
   let toolName;
   if (change.isNew) {
@@ -2927,7 +2937,7 @@ function buildTestCheckerInput(change, ctx, isTestFile) {
     session_id: ctx.sessionID,
     tool_name: toolName,
     transcript_path: "",
-    cwd: process.cwd(),
+    cwd,
     hook_event_name: COMMENT_CHECKER_EVENT,
     is_test_file: isTestFile,
     tool_input: toolInput
@@ -2983,7 +2993,7 @@ function createTestEngineAnalyzer(getConfig, run = runTestChecker) {
         try {
           const autoFix = config.autoFix ?? "off";
           const strip = autoFix !== "off" && ctx.strip !== false;
-          outcome = await run(buildTestCheckerInput(change, ctx, isTestFile && !isHarnessFile && !isConfigFile), {
+          outcome = await run(buildTestCheckerInput(change, ctx, isTestFile && !isHarnessFile && !isConfigFile, config.directory ?? process.cwd()), {
             strip,
             propose: strip && autoFix === "propose",
             stripPolicy: strip ? config.stripPolicy : undefined,
@@ -3045,7 +3055,8 @@ function createTestGuard(getResolved, deps = {}) {
       pending.prune();
       let preimage;
       const filePath = firstString(args, "filePath", "file_path", "path");
-      if (toolLower !== APPLY_PATCH_TOOL_NAME && filePath && typeof args.content === "string") {
+      const relevantPath = filePath !== undefined && (isTestFileForAnalysis(filePath, resolved.testPatterns) || isHarnessPath(filePath) || isTestConfigPath(filePath));
+      if (toolLower !== APPLY_PATCH_TOOL_NAME && filePath && relevantPath && typeof args.content === "string") {
         preimage = memo ? memo.preimage(callMemoKey(input.sessionID, input.callID, toolLower), filePath) : readFileIfExists(filePath);
       }
       pending.set(input.callID, { args, preimage });
@@ -3642,7 +3653,7 @@ function createCommentBinaryAnalyzer(getConfig, run = runCommentChecker, resolve
       const hookInput = commentHookInput({
         sessionID: ctx.sessionID,
         toolName: ctx.tool,
-        cwd: process.cwd(),
+        cwd: config.directory ?? process.cwd(),
         toolInput: ctx.args ?? {}
       });
       const autoFix = config.autoFix ?? "off";
@@ -3738,7 +3749,8 @@ function createCommentGuard(getConfig, deps = {}) {
         return;
       }
       let preimage;
-      if (typeof output.args.content === "string") {
+      const content = typeof output.args.content === "string" ? output.args.content : undefined;
+      if (content !== undefined && COMMENT_OPENERS.some((token) => content.includes(token))) {
         preimage = memo ? memo.preimage(callMemoKey(input.sessionID, input.callID, toolLower), filePath) : readFileIfExists(filePath);
       }
       pendingCalls.set(input.callID, { args: output.args, preimage });
@@ -3808,6 +3820,11 @@ function createCommentGuard(getConfig, deps = {}) {
   return { before, after };
 }
 
+// src/audit.ts
+import { tool as tool2 } from "@opencode-ai/plugin";
+import { readFileSync as readFileSync5, readdirSync as readdirSync2, statSync } from "fs";
+import { isAbsolute as isAbsolute3, join as join5, relative as relative3, sep as sep2 } from "path";
+
 // src/core/test-command.ts
 import { join as join4 } from "path";
 var CANDIDATES = [
@@ -3842,9 +3859,6 @@ function detectTestCommand(directory) {
 }
 
 // src/audit.ts
-import { tool as tool2 } from "@opencode-ai/plugin";
-import { readFileSync as readFileSync5, readdirSync as readdirSync2, statSync } from "fs";
-import { isAbsolute as isAbsolute3, join as join5, relative as relative3, sep as sep2 } from "path";
 var EXCLUDED_DIRS = new Set(["node_modules", ".git", "dist", "build", "vendor", ".cache", "coverage"]);
 var SECRET_PATTERNS = [/(?:^|\/)\.env(?:\.|$)/, /\.pem$/, /\.key$/, /(?:^|\/)id_(?:rsa|ed25519)$/, /\.p12$/];
 var MAX_FILES = 500;
@@ -4208,7 +4222,7 @@ async function runAudit(options, deps = {}) {
     skipped,
     didNotRun: [...didNotRun],
     generatedAt: new Date().toISOString(),
-    testCommand: config?.testCommand ?? null
+    testCommand: config?.testCommand ?? detectTestCommand(options.directory)
   }, format);
 }
 function createGuardAuditTool(options) {
@@ -4736,7 +4750,7 @@ function resolveGuardBase(target, envPrefix, inputs, legacyEnvPrefix, defaultMin
   target.appendPrompt = resolveOption(asString, `${envPrefix}_APPEND_PROMPT`, "append_prompt", inputs, legacy("APPEND_PROMPT"));
   target.maxWarningsPerFile = resolveOption((value) => asCount(value, 0), `${envPrefix}_MAX_WARNINGS_PER_FILE`, "max_warnings_per_file", inputs, legacy("MAX_WARNINGS_PER_FILE")) ?? 0;
   target.dedupWindowMs = resolveOption((value) => asCount(value, 0), `${envPrefix}_DEDUP_WINDOW_MS`, "dedup_window_ms", inputs, legacy("DEDUP_WINDOW_MS")) ?? DEFAULT_DEDUP_WINDOW_MS;
-  target.triggerTools = new Set(resolveOption(asTools, `${envPrefix}_TOOLS`, "tools", inputs, legacy("TOOLS")) ?? DEFAULT_TRIGGER_TOOLS);
+  target.triggerTools = new Set(resolveOption((value) => asTools(value)?.map(canonicalToolName), `${envPrefix}_TOOLS`, "tools", inputs, legacy("TOOLS")) ?? DEFAULT_TRIGGER_TOOLS);
   target.timeoutMs = resolveOption((value) => asCount(value, 1), `${envPrefix}_TIMEOUT_MS`, "timeout_ms", inputs, legacy("TIMEOUT_MS"));
   target.autoFix = resolveOption(asAutoFix, `${envPrefix}_AUTO_FIX`, "auto_fix", inputs, legacy("AUTO_FIX")) ?? "off";
   target.stripPolicy = resolveOption(asStripPolicy, `${envPrefix}_STRIP_POLICY`, "strip_policy", inputs, legacy("STRIP_POLICY")) ?? "balanced";
@@ -4781,7 +4795,7 @@ function resolveTestGuardConfiguration(config) {
   const inputs = { options, config: fromConfig };
   resolveGuardBase(resolvedTestGuard, "TEST_GUARD", inputs, undefined, "medium");
   resolvedTestGuard.testPatterns = resolveOption(asPatterns, "TEST_GUARD_TEST_PATTERNS", "test_patterns", inputs) ?? [...DEFAULT_TEST_PATTERNS];
-  resolvedTestGuard.testCommand = resolveOption(asString, "TEST_GUARD_TEST_COMMAND", "test_command", inputs) ?? detectTestCommand(projectDirectory);
+  resolvedTestGuard.testCommand = resolveOption(asString, "TEST_GUARD_TEST_COMMAND", "test_command", inputs);
   resolvedTestGuard.engine = resolveOption(asEngine, "TEST_GUARD_ENGINE", "engine", inputs) ?? "binary";
   resolveCommandAdapter(resolvedMutation, "TEST_GUARD_MUTATION", subConfigInputs(options, fromConfig, "mutation"));
   resolveCommandAdapter(resolvedParser, "TEST_GUARD_PARSER", subConfigInputs(options, fromConfig, "parser"));
@@ -4799,8 +4813,12 @@ async function createHooks(input, options) {
   }
   resolveConfiguration();
   resolveTestGuardConfiguration();
-  startBackgroundInit();
-  startTestCheckerBackgroundInit();
+  resolvedCommentConfig.directory = projectDirectory;
+  resolvedTestGuard.directory = projectDirectory;
+  if (resolvedCommentConfig.enabled)
+    startBackgroundInit();
+  if (resolvedTestGuard.enabled && (resolvedTestGuard.engine ?? "binary") === "binary")
+    startTestCheckerBackgroundInit();
   const memo = new CallMemo;
   const commentGuard = createCommentGuard(() => resolvedCommentConfig, { memo });
   const testGuard = createTestGuard(() => resolvedTestGuard, { memo });

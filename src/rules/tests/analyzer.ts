@@ -135,6 +135,7 @@ export interface TestEngineConfig extends RuleAnalyzerConfig {
   engine?: TestEngine
   autoFix?: AutoFix
   stripPolicy?: StripPolicy
+  directory?: string
 }
 
 // Reconstructs the hook payload the test-checker binary expects from an
@@ -142,7 +143,7 @@ export interface TestEngineConfig extends RuleAnalyzerConfig {
 // `isTestFile` is the plugin's classification: harness/config paths are sent as
 // non-test so the binary reaches its `harness-edited`/`gate-weakened` branch
 // instead of the test-file analysis.
-function buildTestCheckerInput(change: ExtractedChange, ctx: AnalyzerContext, isTestFile: boolean): HookInput {
+function buildTestCheckerInput(change: ExtractedChange, ctx: AnalyzerContext, isTestFile: boolean, cwd: string): HookInput {
   const toolInput: HookInput["tool_input"] = { file_path: change.filePath }
   let toolName: string
   if (change.isNew) {
@@ -157,7 +158,7 @@ function buildTestCheckerInput(change: ExtractedChange, ctx: AnalyzerContext, is
     session_id: ctx.sessionID,
     tool_name: toolName,
     transcript_path: "",
-    cwd: process.cwd(),
+    cwd,
     hook_event_name: COMMENT_CHECKER_EVENT,
     // The plugin already classified the path; the binary honors this so custom
     // `test_patterns` cannot cause a false negative. Harness paths are not test
@@ -248,12 +249,15 @@ export function createTestEngineAnalyzer(
         try {
           const autoFix = config.autoFix ?? "off"
           const strip = autoFix !== "off" && ctx.strip !== false
-          outcome = await run(buildTestCheckerInput(change, ctx, isTestFile && !isHarnessFile && !isConfigFile), {
+          outcome = await run(
+            buildTestCheckerInput(change, ctx, isTestFile && !isHarnessFile && !isConfigFile, config.directory ?? process.cwd()),
+            {
             strip,
             propose: strip && autoFix === "propose",
             stripPolicy: strip ? config.stripPolicy : undefined,
-            minConfidence: config.minConfidence ?? "medium",
-          })
+              minConfidence: config.minConfidence ?? "medium",
+            },
+          )
         } catch {
           // Fail-open: an engine failure degrades to the regex fallback.
           outcome = null

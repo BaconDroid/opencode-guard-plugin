@@ -1187,3 +1187,23 @@ test("test-checker binary: the bypass footer still appears on the binary path", 
 })
 
 
+
+test("canonicalises a V2 tool alias given through the environment", async () => {
+  process.env.COMMENT_GUARD_TOOLS = "patch"
+  const hooks = await newSession()
+  const output = writeOutput("Success. Updated the following files:")
+  output.metadata = {
+    files: [
+      {
+        type: "add",
+        filePath: "/work/src/p.ts",
+        relativePath: "src/p.ts",
+        patch: "@@ -0,0 +1,1 @@\n+// header by patch\n",
+      },
+    ],
+  }
+
+  await hooks["tool.execute.after"]({ tool: APPLY_PATCH_TOOL_NAME, sessionID: "alias-env", callID: "alias-env" }, output)
+
+  expect(await cliInvocations()).toHaveLength(1)
+})

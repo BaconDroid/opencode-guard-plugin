@@ -9,6 +9,7 @@ export interface ResolvedCommentConfig extends GuardBaseConfig {
     paths: string[];
     timeoutMs: number;
     minConfidence?: MinConfidence;
+    directory?: string;
 }
 export declare const DEFAULT_COMMENT_CONFIG: ResolvedCommentConfig;
 export type CommentCheckRunner = (input: HookInput, options?: RunOptions) => Promise<CheckResult>;
