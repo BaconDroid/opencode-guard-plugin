@@ -2,7 +2,7 @@
 // failed-tool check, once-per-session notices and per-call change extraction.
 
 import { APPLY_PATCH_TOOL_NAME } from "../constants"
-import { bypassMatchers, type BypassMatchers } from "./bypass"
+import { bypassMatchers, scanBypass, type BypassMatchers } from "./bypass"
 import type { FailureNotice } from "./config"
 import { extractPatchChanges, extractToolChange, type ExtractedChange } from "./diff"
 import type { PendingToolCall } from "./pending"
@@ -61,7 +61,7 @@ export function allowFailureNotice(mode: FailureNotice | undefined, claimed: Ses
 }
 
 export function textHasBypass(text: string, matchers: BypassMatchers): boolean {
-  return text.split("\n").some(line => matchers.allow.test(line) || matchers.disableFile.test(line))
+  return scanBypass(text, matchers).hasMarker
 }
 
 export function contentHasBypass(content: string | undefined, matchers: BypassMatchers): boolean {
@@ -69,5 +69,5 @@ export function contentHasBypass(content: string | undefined, matchers: BypassMa
 }
 
 export function contentHasDisableMarker(content: string | undefined, matchers: BypassMatchers): boolean {
-  return content !== undefined && content.split("\n").some(line => matchers.disableFile.test(line))
+  return content !== undefined && scanBypass(content, matchers).fileDisabled
 }

@@ -10,6 +10,12 @@ export interface BypassMatchers {
     disableFile: RegExp;
 }
 export declare function bypassMatchers(prefix: string | readonly string[]): BypassMatchers;
+export interface BypassScan {
+    hasMarker: boolean;
+    fileDisabled: boolean;
+}
+export declare function scanBypassLines(lines: readonly string[], matchers: BypassMatchers): BypassScan;
+export declare function scanBypass(text: string, matchers: BypassMatchers): BypassScan;
 export declare function collectBypasses(text: string, matchers: BypassMatchers): Bypass[];
 export declare function isFileDisabled(text: string, matchers: BypassMatchers): boolean;
 export interface BypassCheck {
@@ -18,4 +24,5 @@ export interface BypassCheck {
     covers(line: number): boolean;
 }
 export declare function applyBypass(newText: string, matchers: BypassMatchers): BypassCheck;
+export declare function applyBypassLines(lines: readonly string[], matchers: BypassMatchers): BypassCheck;
 export declare function withinAllowWindow(text: string, line: number, matchers: BypassMatchers, window?: number): boolean;

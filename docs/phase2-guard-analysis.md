@@ -19,6 +19,13 @@ auto-delete robustness, standardisation/reuse.
 | P2-11 | Windows zip extraction escapes single quotes and uses `-NoProfile -NonInteractive`. | safety |
 | P2-12 | test-checker appends the Withheld line to exit-2 findings when the floor/config hid some findings. | aggression |
 
-Remaining candidates: P2-1 (minimum binary version for removal passes), P2-8 (comment guard diff/bypass O(n^2)),
-P2-9 (shared bypass scan), P2-6 follow-ups. Rejected: warm daemon, threshold loosening without labelled
+## Implemented (batch 2)
+
+| ID | Change | Value |
+|----|--------|-------|
+| P2-1 | Minimum binary version before any removal pass (`REMOVAL_MIN_VERSIONS`: comment-checker >= 0.11.0, test-checker >= 0.5.0); older or unknown versions get findings only, never `--strip`/`--propose`, with a clear reason; version probed once per binary path and only when a removal pass is requested. | safety |
+| P2-8 | Comment guard reuses `ExtractedChange.addedLines` instead of recomputing `diffLines`; `applyBypass` splits once and `covers` reuses the line array (no per-comment split). | perf |
+| P2-9 | Shared `scanBypass`/`scanBypassLines` helper; text split once per use across guards/analyzers, precomputed plugin bypass passed through `AnalyzerContext.bypass`. | perf + reuse |
+
+All Phase 2 candidates are now implemented. Rejected: warm daemon, threshold loosening without labelled
 precision, plugin-side writes, removing compat options, cross-repo crate sharing.

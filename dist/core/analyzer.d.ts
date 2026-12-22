@@ -1,4 +1,4 @@
-import type { Bypass } from "./bypass";
+import type { Bypass, BypassCheck } from "./bypass";
 import type { ExtractedChange } from "./diff";
 import type { Finding } from "./feedback";
 import type { RunTestOptions } from "../cli";
@@ -9,6 +9,7 @@ export interface AnalyzerContext {
     change?: ExtractedChange;
     args?: Record<string, unknown>;
     strip?: boolean;
+    bypass?: BypassCheck;
 }
 export interface AnalyzerResult {
     findings?: Finding[];

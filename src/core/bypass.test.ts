@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test"
-import { bypassMatchers, collectBypasses, isFileDisabled, withinAllowWindow } from "./bypass"
+import { applyBypass, bypassMatchers, collectBypasses, isFileDisabled, scanBypass, scanBypassLines, withinAllowWindow } from "./bypass"
 
 const testGuard = bypassMatchers("test-guard")
 const commentGuard = bypassMatchers("comment-guard")
@@ -39,4 +39,21 @@ test("accepts several prefixes on one matcher, so the checker's own marker count
     { kind: "allow", line: 1, reason: "style -- reason long enough to pass" },
   ])
   expect(withinAllowWindow(text, 1, matchers)).toBe(true)
+})
+
+test("scans marker presence and file-disable flags from pre-split lines", () => {
+  const lines = ["const a = 1", "// comment-guard: allow legacy", "// comment-guard-disable-file", ""]
+  expect(scanBypassLines(lines, commentGuard)).toEqual({ hasMarker: true, fileDisabled: true })
+  expect(scanBypassLines(["const a = 1", ""], commentGuard)).toEqual({ hasMarker: false, fileDisabled: false })
+  expect(scanBypass("// test-guard: allow legacy\n", testGuard)).toEqual({ hasMarker: true, fileDisabled: false })
+})
+
+test("applyBypass covers uses the +/-2 window across repeated calls", () => {
+  const text = "// comment-guard: allow x\nconst a = 1\nconst b = 2\nconst c = 3\n"
+  const bypass = applyBypass(text, commentGuard)
+  expect(bypass.covers(3)).toBe(true)
+  expect(bypass.covers(4)).toBe(false)
+  expect(bypass.covers(3)).toBe(true)
+  expect(bypass.fileDisabled).toBe(false)
+  expect(bypass.notes).toEqual([{ kind: "allow", line: 1, reason: "x" }])
 })

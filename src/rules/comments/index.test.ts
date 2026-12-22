@@ -132,7 +132,7 @@ test("skips the removal pass when the on-disk file already carries a plugin mark
 test("still runs the removal pass when the warning budget is spent and auto_fix is on", async () => {
   const argsPath = join(dir, "budget-strip-args.txt")
   const scriptPath = join(dir, "fake-comment-checker-budget-strip")
-  writeFileSync(scriptPath, `#!/bin/sh\nprintf '%s\\n' "$*" >> '${argsPath}'\ncat > /dev/null\nprintf '%s' "COMMENT/DOCSTRING DETECTED" >&2\nexit 2\n`)
+  writeFileSync(scriptPath, `#!/bin/sh\nif [ "$1" = "--version" ]; then echo "comment-checker 0.11.0"; exit 0; fi\nprintf '%s\\n' "$*" >> '${argsPath}'\ncat > /dev/null\nprintf '%s' "COMMENT/DOCSTRING DETECTED" >&2\nexit 2\n`)
   chmodSync(scriptPath, 0o755)
   const guard = createCommentGuard(
     () => config({ autoFix: "apply", maxWarningsPerFile: 1, dedupWindowMs: 0 }),
@@ -153,7 +153,7 @@ test("appends only the strip summary when the warning budget is spent and auto_f
   const scriptPath = join(dir, "fake-comment-checker-budget-summary")
   writeFileSync(
     scriptPath,
-    `#!/bin/sh\ncat > /dev/null\nprintf '%s\\n' "COMMENT/DOCSTRING DETECTED" "[comment-checker] strip: 1 removed" >&2\nexit 2\n`,
+    `#!/bin/sh\nif [ "$1" = "--version" ]; then echo "comment-checker 0.11.0"; exit 0; fi\ncat > /dev/null\nprintf '%s\\n' "COMMENT/DOCSTRING DETECTED" "[comment-checker] strip: 1 removed" >&2\nexit 2\n`,
   )
   chmodSync(scriptPath, 0o755)
   const guard = createCommentGuard(

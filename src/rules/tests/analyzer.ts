@@ -102,7 +102,7 @@ export function createTestEngineAnalyzer(
         outcome = null
       }
       if (outcome?.kind === "findings") {
-        const bypass = applyBypass(change.newText, BYPASS_MATCHERS)
+        const bypass = ctx.bypass ?? applyBypass(change.newText, BYPASS_MATCHERS)
         const findings = binaryToFindings(outcome.findings, change, config.checks).filter(
           finding => !bypass.fileDisabled && !bypass.covers(finding.line),
         )

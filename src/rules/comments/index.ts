@@ -6,14 +6,14 @@ import { APPLY_PATCH_TOOL_NAME, DEFAULT_CLI_TIMEOUT_MS, DEFAULT_DEDUP_WINDOW_MS 
 import { commentHookInput, getCommentCheckerPath, runCommentChecker, type RunOptions } from "../../cli"
 import { runAnalyzer, type Analyzer } from "../../core/analyzer"
 import { GuardBudget } from "../../core/budget"
-import { applyBypass, bypassMatchers, type Bypass } from "../../core/bypass"
+import { applyBypassLines, bypassMatchers, scanBypassLines, type Bypass } from "../../core/bypass"
 import { callMemoKey, type CallMemo } from "../../core/call-memo"
 import type { GuardBaseConfig, MinConfidence } from "../../core/config"
 import { createDebugLog, commentDebugEnabled } from "../../core/debug"
-import { detectLanguage, diffLines, firstString, isCommentLine, readFileIfExists, readString, type ExtractedChange } from "../../core/diff"
+import { detectLanguage, firstString, isCommentLine, readFileIfExists, readString, type ExtractedChange } from "../../core/diff"
 import { appendGuardMessage, didNotRunMessage } from "../../core/feedback"
 import { matchPathFilter } from "../../core/glob"
-import { allowFailureNotice, contentHasBypass, contentHasDisableMarker, extractAfterChanges, outputFailed, REMOVAL_BLOCKING_MARKERS, resolveGuardConfig, SessionOnce } from "../../core/guard-lifecycle"
+import { allowFailureNotice, extractAfterChanges, outputFailed, REMOVAL_BLOCKING_MARKERS, resolveGuardConfig, SessionOnce } from "../../core/guard-lifecycle"
 import { PendingCallStore, type PendingToolCall } from "../../core/pending"
 import { formatBypassNote, renderAnalyzerResults, renderBypassFooter } from "../../core/result-pipeline"
 import { summaryFrom } from "../../core/text"
@@ -29,20 +29,18 @@ const debugLog = createDebugLog("comment-guard", commentDebugEnabled())
 const MATCHERS = bypassMatchers("comment-guard")
 
 function bypassState(
-  newText: string,
-  oldText: string,
+  change: Pick<ExtractedChange, "newText" | "addedLines">,
+  newLines: readonly string[],
   language: ReturnType<typeof detectLanguage>,
   diskDisabled = false,
 ): { suppress: boolean; notes: Bypass[] } {
-  const bypass = applyBypass(newText, MATCHERS)
+  const bypass = applyBypassLines(newLines, MATCHERS)
 
-  const { added } = diffLines(oldText, newText)
-  const addedComments = added.filter(line => isCommentLine(line, language))
-  const lines = newText.split("\n")
+  const addedComments = change.addedLines.filter(line => isCommentLine(line, language))
   const used = new Set<number>()
   const lineNumbers: number[] = []
   for (const comment of addedComments) {
-    const index = lines.findIndex((line, i) => !used.has(i) && line === comment)
+    const index = newLines.findIndex((line, i) => !used.has(i) && line === comment)
     if (index >= 0) used.add(index)
     lineNumbers.push(index >= 0 ? index + 1 : 0)
   }
@@ -170,15 +168,20 @@ export function createCommentGuard(
     toolName: string,
     toolInput: HookInput["tool_input"],
     output: { output: string },
-    change: { oldText: string; newText: string },
+    change: Pick<ExtractedChange, "newText" | "addedLines">,
     diskText: string | undefined,
   ): Promise<void> {
     try {
       const { appendPrompt, maxWarningsPerFile, dedupWindowMs, autoFix, failureNotice } = resolveGuardConfig(getConfig, DEFAULT_COMMENT_CONFIG)
       const filePath = toolInput.file_path ?? ""
 
-      const diskDisabled = toolName.toLowerCase() !== "write" && contentHasDisableMarker(diskText, MATCHERS)
-      const bypass = bypassState(change.newText, change.oldText, detectLanguage(filePath), diskDisabled)
+      const newLines = change.newText.split("\n")
+      const diskLines = diskText === undefined ? undefined : diskText === change.newText ? newLines : diskText.split("\n")
+      const diskDisabled =
+        toolName.toLowerCase() !== "write" && diskLines !== undefined && scanBypassLines(diskLines, MATCHERS).fileDisabled
+      const removalBlocked =
+        diskLines !== undefined && scanBypassLines(diskLines, REMOVAL_BLOCKING_MARKERS).hasMarker
+      const bypass = bypassState(change, newLines, detectLanguage(filePath), diskDisabled)
       if (bypass.suppress) {
         debugLog("comment guard bypassed for", filePath)
         if (bypass.notes.length > 0) appendGuardMessage(output, commentBypassFooter(filePath, bypass.notes))
@@ -197,7 +200,7 @@ export function createCommentGuard(
         tool: toolName,
         sessionID,
         args: toolInput as Record<string, unknown>,
-        strip: bypass.notes.length === 0 && !contentHasBypass(diskText, REMOVAL_BLOCKING_MARKERS),
+        strip: bypass.notes.length === 0 && !removalBlocked,
       })
       const mode = failureNotice ?? "once"
       if (result?.didNotRun !== undefined && allowFailureNotice(mode, didNotRunWarned, sessionID)) {
@@ -285,7 +288,7 @@ export function createCommentGuard(
               file_path: change.filePath,
               old_string: change.oldText,
               new_string: change.newText,
-            }, output, { oldText: change.oldText, newText: change.newText }, diskText)
+            }, output, change, diskText)
           }
         } else {
           debugLog("skipping due to tool failure in output")
@@ -325,7 +328,7 @@ export function createCommentGuard(
         old_string: readString(pendingCall.args, "oldString", "old_string"),
         new_string: readString(pendingCall.args, "newString", "new_string"),
         edits: pendingCall.args.edits as Array<{ old_string: string; new_string: string }> | undefined,
-      }, output, { oldText: change.oldText, newText: change.newText }, diskText)
+      }, output, change, diskText)
     } catch (err) {
       debugLog("after failed (fail-open):", err)
     }

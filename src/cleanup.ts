@@ -11,7 +11,7 @@ import { tool } from "@opencode-ai/plugin"
 import { existsSync, readFileSync } from "node:fs"
 import { relative } from "node:path"
 import { isSecretFile, listRepositoryFiles } from "./audit"
-import { getTestCheckerPath, testCheckerHookInput } from "./cli"
+import { getTestCheckerPath, removalVersionReason, testCheckerHookInput } from "./cli"
 import type { StripPolicy } from "./core/config"
 import { detectLanguage, isSupportedLanguage } from "./core/diff"
 import type { ResolvedTestGuard } from "./core/dispatch"
@@ -160,6 +160,8 @@ async function defaultRun(
   policy: StripPolicy,
   propose: boolean,
 ): Promise<CleanupRun> {
+  const blocker = await removalVersionReason(binaryPath, "test-checker", timeoutMs)
+  if (blocker) return { kind: "did-not-run", reason: blocker }
   const args = [binaryPath, "--strip", "--strip-policy", policy]
   if (propose) args.push("--propose")
   const outcome = await runProcess(args, {

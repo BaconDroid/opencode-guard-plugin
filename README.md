@@ -138,6 +138,16 @@ cleanup summary when one is produced: comment-checker prints its
 `[comment-checker] strip:` summary, and test-checker prints
 `[test-checker] cleanup pass` (`removed:` / `proposed:` lines).
 
+Removal passes are also gated on minimum binary versions: `comment-checker`
+>= 0.11.0 and `test-checker` >= 0.5.0 (both `auto_fix` and `guard cleanup`).
+Earlier `comment-checker` builds strip unconditionally, and earlier
+`test-checker` builds predate `--strip-policy` / `--propose`. A binary older
+than its minimum, or whose `--version` output cannot be parsed, never receives
+`--strip` / `--propose`: the run reports that the removal pass needs the
+minimum version instead. Ordinary checks are not gated, so an older binary with
+`auto_fix: "off"` still reports findings; it only ever gets reported findings,
+never a removal pass.
+
 ## Detection
 
 Detection is local and deterministic (tree-sitter parsing in the `comment-checker` binary); no LLM is involved. The rules, with examples:
@@ -410,11 +420,13 @@ audit, CI and cleanup select those test files too.
 The `test-checker` binary is mandatory. When it is missing, stale, unparseable
 or failing, the guard reports did-not-run and checks nothing.
 
-`guard cleanup` requires a test-checker release that includes `--strip`. The
-stale-binary warning covers an older cached binary on the hook path. A binary
-that predates `--strip` ignores the flag and prints no cleanup summary, so the
-cleanup reports that the binary predates `--strip` and rewrites nothing
-(fail-open). Upgrade the test-checker release and run the cleanup again.
+`guard cleanup` requires a test-checker release that includes `--strip`.
+Builds older than 0.5.0 are refused before any removal pass runs (see
+[Auto-fix](#auto-fix)). The stale-binary warning covers an older cached binary
+on the hook path. A binary that reports 0.5.0 or newer but predates `--strip`
+ignores the flag and prints no cleanup summary, so the cleanup reports that the
+binary predates `--strip` and rewrites nothing (fail-open). Upgrade the
+test-checker release and run the cleanup again.
 
 ## Debug
 

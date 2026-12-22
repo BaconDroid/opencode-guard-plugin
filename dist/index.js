@@ -12,6 +12,10 @@ var DEFAULT_CLI_TIMEOUT_MS = 5000;
 var DEFAULT_DEDUP_WINDOW_MS = 30000;
 var COMMENT_CHECKER_BINARY_NAME = process.platform === "win32" ? "comment-checker.exe" : "comment-checker";
 var COMMENT_CHECKER_FALLBACK_VERSION = "0.11.0";
+var REMOVAL_MIN_VERSIONS = {
+  "comment-checker": "0.11.0",
+  "test-checker": "0.5.0"
+};
 
 // src/cli.ts
 import { existsSync as existsSync2 } from "fs";
@@ -599,6 +603,30 @@ async function readBinaryVersion(binaryPath, binaryName, timeoutMs) {
   binaryVersionCache.set(binaryPath, version);
   return version;
 }
+function versionParts(version) {
+  const match = /^(\d+)\.(\d+)\.(\d+)/.exec(version);
+  if (!match)
+    return null;
+  return [Number(match[1]), Number(match[2]), Number(match[3])];
+}
+function versionAtLeast(actual, minimum) {
+  const a = versionParts(actual);
+  const b = versionParts(minimum);
+  if (!a || !b)
+    return false;
+  if (a[0] !== b[0])
+    return a[0] > b[0];
+  if (a[1] !== b[1])
+    return a[1] > b[1];
+  return a[2] >= b[2];
+}
+async function removalVersionReason(binaryPath, binaryName, timeoutMs) {
+  const minimum = REMOVAL_MIN_VERSIONS[binaryName];
+  const actual = await readBinaryVersion(binaryPath, binaryName, timeoutMs);
+  if (actual && versionAtLeast(actual, minimum))
+    return null;
+  return `removal pass needs ${binaryName} >= ${minimum} (found ${actual ?? "unknown"})`;
+}
 async function staleBinaryReason(binaryPath, binaryName, expectedVersion, timeoutMs) {
   if (!expectedVersion)
     return null;
@@ -625,6 +653,13 @@ async function binaryPreamble(options) {
     debugLog2(stale);
     return { reason: stale };
   }
+  if (options.removal) {
+    const blocker = await removalVersionReason(binaryPath, binaryName, options.timeoutMs);
+    if (blocker) {
+      debugLog2(blocker);
+      return { reason: blocker };
+    }
+  }
   return { binaryPath };
 }
 async function runCommentChecker(input, options = {}) {
@@ -633,7 +668,8 @@ async function runCommentChecker(input, options = {}) {
     binaryPath: options.cliPath ?? getCommentCheckerPathSync(),
     expectedVersion: options.expectedVersion,
     cacheVersion: getCommentCheckerVersionFromCachePath,
-    timeoutMs: options.timeoutMs
+    timeoutMs: options.timeoutMs,
+    removal: options.strip === true || options.propose === true
   });
   if ("reason" in preamble)
     return didNotRunComment(preamble.reason);
@@ -726,7 +762,8 @@ async function runTestChecker(input, options = {}) {
     binaryPath: resolvedPath,
     expectedVersion: options.expectedVersion,
     cacheVersion: getTestCheckerVersionFromCachePath,
-    timeoutMs: options.timeoutMs
+    timeoutMs: options.timeoutMs,
+    removal: options.strip === true || options.propose === true
   });
   if ("reason" in preamble)
     return { kind: "did-not-run", reason: preamble.reason };
@@ -1463,36 +1500,51 @@ function bypassMatchers(prefix) {
     disableFile: new RegExp(`(?:${names})-disable-file\\b`, "i")
   };
 }
-function collectBypasses(text, matchers) {
-  const bypasses = [];
-  const lines = text.split(`
-`);
+function collectBypassLines(lines, matchers) {
+  const notes = [];
+  let fileDisabled = false;
   for (let i = 0;i < lines.length; i++) {
     const line = lines[i];
     const allow = line.match(matchers.allowReason);
     if (allow)
-      bypasses.push({ kind: "allow", line: i + 1, reason: allow[1].trim() });
-    if (matchers.disableFile.test(line))
-      bypasses.push({ kind: "disable-file", line: i + 1, reason: "" });
+      notes.push({ kind: "allow", line: i + 1, reason: allow[1].trim() });
+    if (matchers.disableFile.test(line)) {
+      notes.push({ kind: "disable-file", line: i + 1, reason: "" });
+      fileDisabled = true;
+    }
   }
-  return bypasses;
+  return { notes, fileDisabled };
 }
-function isFileDisabled(text, matchers) {
-  return matchers.disableFile.test(text);
+function scanBypassLines(lines, matchers) {
+  let hasMarker = false;
+  let fileDisabled = false;
+  for (const line of lines) {
+    if (matchers.allow.test(line) || matchers.disableFile.test(line))
+      hasMarker = true;
+    if (matchers.disableFile.test(line))
+      fileDisabled = true;
+  }
+  return { hasMarker, fileDisabled };
+}
+function scanBypass(text, matchers) {
+  return scanBypassLines(text.split(`
+`), matchers);
 }
 function applyBypass(newText, matchers) {
-  const notes = collectBypasses(newText, matchers);
+  return applyBypassLines(newText.split(`
+`), matchers);
+}
+function applyBypassLines(lines, matchers) {
+  const { notes, fileDisabled } = collectBypassLines(lines, matchers);
   return {
     notes,
-    fileDisabled: isFileDisabled(newText, matchers),
-    covers: (line) => withinAllowWindow(newText, line, matchers)
+    fileDisabled,
+    covers: (line) => withinAllowWindowLines(lines, line, matchers)
   };
 }
-function withinAllowWindow(text, line, matchers, window = BYPASS_WINDOW) {
+function withinAllowWindowLines(lines, line, matchers, window = BYPASS_WINDOW) {
   if (line <= 0)
     return false;
-  const lines = text.split(`
-`);
   const from = Math.max(0, line - 1 - window);
   const to = Math.min(lines.length, line + window);
   for (let i = from;i < to; i++)
@@ -1596,15 +1648,7 @@ function allowFailureNotice(mode, claimed, key) {
   return claimed.claim(key);
 }
 function textHasBypass(text, matchers) {
-  return text.split(`
-`).some((line) => matchers.allow.test(line) || matchers.disableFile.test(line));
-}
-function contentHasBypass(content, matchers) {
-  return content !== undefined && textHasBypass(content, matchers);
-}
-function contentHasDisableMarker(content, matchers) {
-  return content !== undefined && content.split(`
-`).some((line) => matchers.disableFile.test(line));
+  return scanBypass(text, matchers).hasMarker;
 }
 
 // src/core/result-pipeline.ts
@@ -1895,7 +1939,7 @@ function createTestEngineAnalyzer(getConfig, run = runTestChecker) {
         outcome = null;
       }
       if (outcome?.kind === "findings") {
-        const bypass = applyBypass(change.newText, BYPASS_MATCHERS);
+        const bypass = ctx.bypass ?? applyBypass(change.newText, BYPASS_MATCHERS);
         const findings = binaryToFindings(outcome.findings, change, config.checks).filter((finding) => !bypass.fileDisabled && !bypass.covers(finding.line));
         const notices = [outcome.withheld, outcome.skipped].filter((notice) => Boolean(notice));
         return {
@@ -1994,16 +2038,23 @@ function createTestGuard(getResolved, deps = {}) {
         let notice;
         const memoKey = callMemoKey(input.sessionID, input.callID, toolLower);
         for (const change of changes) {
+          const newLines = change.newText.split(`
+`);
+          const newRemovalBlocked = scanBypassLines(newLines, REMOVAL_BLOCKING_MARKERS).hasMarker;
           const diskText = toolLower === "write" ? change.newText : memo ? memo.read(memoKey, change.filePath) : readFileIfExists(change.filePath);
+          const diskLines = diskText === undefined ? undefined : diskText === change.newText ? newLines : diskText.split(`
+`);
+          const diskRemovalBlocked = diskText === change.newText ? newRemovalBlocked : diskLines !== undefined && scanBypassLines(diskLines, REMOVAL_BLOCKING_MARKERS).hasMarker;
+          const diskDisabled = toolLower !== "write" && diskLines !== undefined && scanBypassLines(diskLines, PLUGIN_MARKERS).fileDisabled;
           const result = await runAnalyzer(analyzer, {
             tool: input.tool,
             sessionID: input.sessionID,
             change,
-            strip: !textHasBypass(change.newText, REMOVAL_BLOCKING_MARKERS) && !contentHasBypass(diskText, REMOVAL_BLOCKING_MARKERS)
+            strip: !newRemovalBlocked && !diskRemovalBlocked,
+            bypass: applyBypassLines(newLines, PLUGIN_MARKERS)
           });
           const changeFindings = [];
           const changeBypasses = [];
-          const diskDisabled = toolLower !== "write" && contentHasDisableMarker(diskText, PLUGIN_MARKERS);
           if (result) {
             if (result.findings && !diskDisabled)
               changeFindings.push(...result.findings);
@@ -2075,16 +2126,13 @@ ${footer}` : footer;
 // src/rules/comments/index.ts
 var debugLog5 = createDebugLog("comment-guard", commentDebugEnabled());
 var MATCHERS = bypassMatchers("comment-guard");
-function bypassState(newText, oldText, language, diskDisabled = false) {
-  const bypass = applyBypass(newText, MATCHERS);
-  const { added } = diffLines(oldText, newText);
-  const addedComments = added.filter((line) => isCommentLine(line, language));
-  const lines = newText.split(`
-`);
+function bypassState(change, newLines, language, diskDisabled = false) {
+  const bypass = applyBypassLines(newLines, MATCHERS);
+  const addedComments = change.addedLines.filter((line) => isCommentLine(line, language));
   const used = new Set;
   const lineNumbers = [];
   for (const comment of addedComments) {
-    const index = lines.findIndex((line, i) => !used.has(i) && line === comment);
+    const index = newLines.findIndex((line, i) => !used.has(i) && line === comment);
     if (index >= 0)
       used.add(index);
     lineNumbers.push(index >= 0 ? index + 1 : 0);
@@ -2166,8 +2214,13 @@ function createCommentGuard(getConfig, deps = {}) {
     try {
       const { appendPrompt, maxWarningsPerFile, dedupWindowMs, autoFix, failureNotice } = resolveGuardConfig(getConfig, DEFAULT_COMMENT_CONFIG);
       const filePath = toolInput.file_path ?? "";
-      const diskDisabled = toolName.toLowerCase() !== "write" && contentHasDisableMarker(diskText, MATCHERS);
-      const bypass = bypassState(change.newText, change.oldText, detectLanguage(filePath), diskDisabled);
+      const newLines = change.newText.split(`
+`);
+      const diskLines = diskText === undefined ? undefined : diskText === change.newText ? newLines : diskText.split(`
+`);
+      const diskDisabled = toolName.toLowerCase() !== "write" && diskLines !== undefined && scanBypassLines(diskLines, MATCHERS).fileDisabled;
+      const removalBlocked = diskLines !== undefined && scanBypassLines(diskLines, REMOVAL_BLOCKING_MARKERS).hasMarker;
+      const bypass = bypassState(change, newLines, detectLanguage(filePath), diskDisabled);
       if (bypass.suppress) {
         debugLog5("comment guard bypassed for", filePath);
         if (bypass.notes.length > 0)
@@ -2185,7 +2238,7 @@ function createCommentGuard(getConfig, deps = {}) {
         tool: toolName,
         sessionID,
         args: toolInput,
-        strip: bypass.notes.length === 0 && !contentHasBypass(diskText, REMOVAL_BLOCKING_MARKERS)
+        strip: bypass.notes.length === 0 && !removalBlocked
       });
       const mode = failureNotice ?? "once";
       if (result?.didNotRun !== undefined && allowFailureNotice(mode, didNotRunWarned, sessionID)) {
@@ -2272,7 +2325,7 @@ function createCommentGuard(getConfig, deps = {}) {
               file_path: change.filePath,
               old_string: change.oldText,
               new_string: change.newText
-            }, output, { oldText: change.oldText, newText: change.newText }, diskText);
+            }, output, change, diskText);
           }
         } else {
           debugLog5("skipping due to tool failure in output");
@@ -2303,7 +2356,7 @@ function createCommentGuard(getConfig, deps = {}) {
         old_string: readString(pendingCall.args, "oldString", "old_string"),
         new_string: readString(pendingCall.args, "newString", "new_string"),
         edits: pendingCall.args.edits
-      }, output, { oldText: change.oldText, newText: change.newText }, diskText);
+      }, output, change, diskText);
     } catch (err) {
       debugLog5("after failed (fail-open):", err);
     }
@@ -2728,6 +2781,9 @@ function cleanupPayload(filePath, cwd, content) {
   });
 }
 async function defaultRun(input, binaryPath, timeoutMs, policy, propose) {
+  const blocker = await removalVersionReason(binaryPath, "test-checker", timeoutMs);
+  if (blocker)
+    return { kind: "did-not-run", reason: blocker };
   const args = [binaryPath, "--strip", "--strip-policy", policy];
   if (propose)
     args.push("--propose");

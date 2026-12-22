@@ -4,13 +4,13 @@
 import { APPLY_PATCH_TOOL_NAME, DEFAULT_DEDUP_WINDOW_MS } from "../constants"
 import { runAnalyzer, type TestCheckerRunner } from "./analyzer"
 import { GuardBudget } from "./budget"
-import { bypassMatchers, type Bypass } from "./bypass"
+import { applyBypassLines, bypassMatchers, scanBypassLines, type Bypass } from "./bypass"
 import { callMemoKey, type CallMemo } from "./call-memo"
 import type { GuardBaseConfig, Severity } from "./config"
 import { createDebugLog, testDebugEnabled } from "./debug"
 import { firstString, readFileIfExists } from "./diff"
 import { appendFeedback, didNotRunMessage, type Finding } from "./feedback"
-import { allowFailureNotice, contentHasBypass, contentHasDisableMarker, extractAfterChanges, outputFailed, REMOVAL_BLOCKING_MARKERS, resolveGuardConfig, SessionOnce, textHasBypass } from "./guard-lifecycle"
+import { allowFailureNotice, extractAfterChanges, outputFailed, REMOVAL_BLOCKING_MARKERS, resolveGuardConfig, SessionOnce } from "./guard-lifecycle"
 import { PendingCallStore, type PendingToolCall } from "./pending"
 import { formatBypassNote, renderAnalyzerResults, renderBypassFooter } from "./result-pipeline"
 import { isTriggeredTool } from "./triggers"
@@ -131,23 +131,31 @@ export function createTestGuard(
         let notice: string | undefined
         const memoKey = callMemoKey(input.sessionID, input.callID, toolLower)
         for (const change of changes) {
+          const newLines = change.newText.split("\n")
+          const newRemovalBlocked = scanBypassLines(newLines, REMOVAL_BLOCKING_MARKERS).hasMarker
           const diskText =
             toolLower === "write"
               ? change.newText
               : memo
                 ? memo.read(memoKey, change.filePath)
                 : readFileIfExists(change.filePath)
+          const diskLines = diskText === undefined ? undefined : diskText === change.newText ? newLines : diskText.split("\n")
+          const diskRemovalBlocked =
+            diskText === change.newText
+              ? newRemovalBlocked
+              : diskLines !== undefined && scanBypassLines(diskLines, REMOVAL_BLOCKING_MARKERS).hasMarker
+          const diskDisabled =
+            toolLower !== "write" && diskLines !== undefined && scanBypassLines(diskLines, PLUGIN_MARKERS).fileDisabled
           const result = await runAnalyzer(analyzer, {
             tool: input.tool,
             sessionID: input.sessionID,
             change,
-            strip:
-              !textHasBypass(change.newText, REMOVAL_BLOCKING_MARKERS) && !contentHasBypass(diskText, REMOVAL_BLOCKING_MARKERS),
+            strip: !newRemovalBlocked && !diskRemovalBlocked,
+            bypass: applyBypassLines(newLines, PLUGIN_MARKERS),
           })
 
           const changeFindings: Finding[] = []
           const changeBypasses: Bypass[] = []
-          const diskDisabled = toolLower !== "write" && contentHasDisableMarker(diskText, PLUGIN_MARKERS)
           if (result) {
             if (result.findings && !diskDisabled) changeFindings.push(...result.findings)
             if (result.bypasses) changeBypasses.push(...result.bypasses)
