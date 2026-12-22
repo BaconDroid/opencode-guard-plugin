@@ -18,6 +18,7 @@ import type { StripPolicy } from "./core/config"
 import { detectLanguage, isSupportedLanguage } from "./core/diff"
 import type { ResolvedTestGuard } from "./core/dispatch"
 import { REMOVAL_BLOCKING_MARKERS, textHasBypass } from "./core/guard-lifecycle"
+import { escapeCell } from "./core/text"
 import { runProcess } from "./core/runner"
 import { isHarnessPath, isSelectedTestPath, isTestConfigPath } from "./rules/tests/patterns"
 import type { HookInput } from "./types"
@@ -483,10 +484,6 @@ function appendSkipped(lines: string[], skipped: string[]): void {
   lines.push("## Skipped")
   lines.push("")
   for (const entry of skipped) lines.push(`- ${entry}`)
-}
-
-function escapeCell(value: string): string {
-  return value.replace(/\|/g, "\\|").replace(/\n/g, " ").slice(0, 120)
 }
 
 export async function runCleanup(options: CleanupOptions, deps: CleanupDeps = {}): Promise<string> {

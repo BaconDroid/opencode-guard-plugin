@@ -118,13 +118,13 @@ test("skips the removal pass when the on-disk file already carries a plugin mark
   writeFileSync(scriptPath, `#!/bin/sh\nprintf '%s ' "$@" > '${argsPath}'\ncat > /dev/null\nexit 0\n`)
   chmodSync(scriptPath, 0o755)
   const filePath = join(dir, "existing.ts")
-  writeFileSync(filePath, "// comment-guard: allow style -- keep this\nexport const a = 1\n")
-  const guard = createCommentGuard(() => config({ autoFix: "apply" }), { resolvePath: async () => scriptPath })
+  writeFileSync(filePath, "// comment-guard: allow style -- keep this\n// explain\nexport const a = 1\n")
+  const guard = createCommentGuard(() => config({ autoFix: "apply", triggerTools: new Set(["write", "edit"]) }), { resolvePath: async () => scriptPath })
   const output: Output = { title: "", output: BASE, metadata: {} }
-  await guard.before({ tool: "write", sessionID: "disk-marker", callID: "disk-marker-call" }, {
-    args: { filePath, content: "// explain\nexport const a = 1\n" },
+  await guard.before({ tool: "edit", sessionID: "disk-marker", callID: "disk-marker-call" }, {
+    args: { filePath, oldString: "export const a = 1", newString: "// explain\nexport const a = 1" },
   })
-  await guard.after({ tool: "write", sessionID: "disk-marker", callID: "disk-marker-call" }, output)
+  await guard.after({ tool: "edit", sessionID: "disk-marker", callID: "disk-marker-call" }, output)
 
   expect(await Bun.file(argsPath).text()).not.toContain("--strip")
 })

@@ -358,10 +358,6 @@ async function downloadBinary(spec: BinarySpec, versionOverride?: string): Promi
   }
 }
 
-export function downloadCommentChecker(versionOverride?: string): Promise<string | null> {
-  return downloadBinary(COMMENT_CHECKER_SPEC, versionOverride)
-}
-
 export function downloadTestChecker(versionOverride?: string): Promise<string | null> {
   return downloadBinary(TEST_CHECKER_SPEC, versionOverride)
 }

@@ -370,6 +370,18 @@ async function runProcess(args, options = {}) {
   }
 }
 
+// src/core/text.ts
+var TRUNCATED_CELL = 120;
+function safeCodePoint(codePoint) {
+  return Number.isFinite(codePoint) && codePoint >= 0 && codePoint <= 1114111 ? String.fromCodePoint(codePoint) : "\uFFFD";
+}
+function decodeXml(value) {
+  return value.replace(/&#x([0-9a-fA-F]+);/g, (_match, hex) => safeCodePoint(Number.parseInt(hex, 16))).replace(/&#(\d+);/g, (_match, dec) => safeCodePoint(Number.parseInt(dec, 10))).replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, "&");
+}
+function escapeCell(value) {
+  return value.replace(/\|/g, "\\|").replace(/\n/g, " ").slice(0, TRUNCATED_CELL);
+}
+
 // src/cli.ts
 var debugLog2 = createDebugLog("comment-checker:cli", commentDebugEnabled());
 function commentHookInput(options) {
@@ -568,6 +580,11 @@ async function runCommentChecker(input, options = {}) {
   return didNotRunComment(`exited with code ${exitCode}${detail ? `: ${detail}` : ""}`);
 }
 var CLEANUP_SUMMARY_MARKER = "[test-checker] cleanup pass";
+function parseWithheldNotice(stderr) {
+  const line = stderr.split(`
+`).find((entry) => entry.startsWith("[test-checker] Withheld:"));
+  return line?.trim();
+}
 function parseCleanupSummary(stderr) {
   const index = stderr.indexOf(CLEANUP_SUMMARY_MARKER);
   if (index < 0)
@@ -577,12 +594,6 @@ function parseCleanupSummary(stderr) {
 }
 function minConfidenceArgs(options) {
   return options.minConfidence ? ["--min-confidence", options.minConfidence] : [];
-}
-function safeCodePoint(codePoint) {
-  return Number.isFinite(codePoint) && codePoint >= 0 && codePoint <= 1114111 ? String.fromCodePoint(codePoint) : "\uFFFD";
-}
-function decodeXml(value) {
-  return value.replace(/&#x([0-9a-fA-F]+);/g, (_match, hex) => safeCodePoint(Number.parseInt(hex, 16))).replace(/&#(\d+);/g, (_match, dec) => safeCodePoint(Number.parseInt(dec, 10))).replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, "&");
 }
 function parseXmlAttributes(attrText) {
   const attributes = {};
@@ -649,7 +660,13 @@ async function runTestChecker(input, options = {}) {
   debugLog2("test-checker exit code:", exitCode, "stdout length:", stdout.length, "stderr length:", stderr.length);
   if (exitCode === 0) {
     const summary = parseCleanupSummary(stderr);
-    return summary ? { kind: "findings", findings: [], summary } : { kind: "findings", findings: [] };
+    const withheld = parseWithheldNotice(stderr);
+    return {
+      kind: "findings",
+      findings: [],
+      ...summary ? { summary } : {},
+      ...withheld ? { withheld } : {}
+    };
   }
   if (exitCode !== 2) {
     debugLog2("unexpected test-checker exit code:", exitCode, "stderr:", firstLine(stderr));
@@ -662,7 +679,13 @@ async function runTestChecker(input, options = {}) {
     return { kind: "fallback" };
   }
   const summary = parseCleanupSummary(stderr);
-  return summary ? { kind: "findings", findings, summary } : { kind: "findings", findings };
+  const withheld = parseWithheldNotice(stderr);
+  return {
+    kind: "findings",
+    findings,
+    ...summary ? { summary } : {},
+    ...withheld ? { withheld } : {}
+  };
 }
 
 // src/core/config.ts
@@ -1349,6 +1372,14 @@ class CallMemo {
     entry.preimage = { filePath, content };
     return content;
   }
+  read(key, filePath) {
+    const entry = this.entry(key);
+    if (entry.disk?.filePath === filePath)
+      return entry.disk.content;
+    const content = readFileIfExists(filePath);
+    entry.disk = { filePath, content };
+    return content;
+  }
   changes(callID, derive) {
     const entry = this.entry(callID);
     entry.changes ??= derive();
@@ -1609,16 +1640,10 @@ function textHasBypass(text, matchers) {
   return text.split(`
 `).some((line) => matchers.allow.test(line) || matchers.disableFile.test(line));
 }
-function fileHasBypass(filePath, matchers) {
-  if (!filePath)
-    return false;
-  const content = readFileIfExists(filePath);
+function contentHasBypass(content, matchers) {
   return content !== undefined && textHasBypass(content, matchers);
 }
-function fileHasDisableMarker(filePath, matchers) {
-  if (!filePath)
-    return false;
-  const content = readFileIfExists(filePath);
+function contentHasDisableMarker(content, matchers) {
   return content !== undefined && content.split(`
 `).some((line) => matchers.disableFile.test(line));
 }
@@ -3021,7 +3046,8 @@ function createTestEngineAnalyzer(getConfig, run = runTestChecker) {
           return {
             findings,
             bypasses: bypass.notes,
-            ...outcome.summary ? { summary: outcome.summary } : {}
+            ...outcome.summary ? { summary: outcome.summary } : {},
+            ...outcome.withheld ? { notice: outcome.withheld } : {}
           };
         }
         if (outcome?.kind === "did-not-run")
@@ -3055,6 +3081,7 @@ function createTestGuard(getResolved, deps = {}) {
   const registry = new AnalyzerRegistry;
   registry.register(createTestEngineAnalyzer(getResolved, deps.runTestChecker));
   const didNotRunWarned = new SessionOnce;
+  const noticeWarned = new SessionOnce;
   const unknownRuleWarned = new SessionOnce;
   const memo = deps.memo;
   function resolve() {
@@ -3114,17 +3141,20 @@ function createTestGuard(getResolved, deps = {}) {
         const bypassNotes = [];
         const summaries = [];
         let didNotRun;
+        let notice;
         let fallbackUsed = false;
+        const memoKey = callMemoKey(input.sessionID, input.callID, toolLower);
         for (const change of changes) {
+          const diskText = toolLower === "write" ? change.newText : memo ? memo.read(memoKey, change.filePath) : readFileIfExists(change.filePath);
           const results = await registry.run("after", {
             tool: input.tool,
             sessionID: input.sessionID,
             change,
-            strip: !textHasBypass(change.newText, REMOVAL_BLOCKING_MARKERS) && !fileHasBypass(change.filePath, REMOVAL_BLOCKING_MARKERS)
+            strip: !textHasBypass(change.newText, REMOVAL_BLOCKING_MARKERS) && !contentHasBypass(diskText, REMOVAL_BLOCKING_MARKERS)
           });
           const changeFindings = [];
           const changeBypasses = [];
-          const diskDisabled = toolLower !== "write" && fileHasDisableMarker(change.filePath, PLUGIN_MARKERS);
+          const diskDisabled = toolLower !== "write" && contentHasDisableMarker(diskText, PLUGIN_MARKERS);
           for (const result of results) {
             if (result.findings && !diskDisabled)
               changeFindings.push(...result.findings);
@@ -3136,6 +3166,8 @@ function createTestGuard(getResolved, deps = {}) {
               fallbackUsed = true;
             if (result.summary)
               summaries.push(result.summary);
+            if (result.notice)
+              notice ??= result.notice;
           }
           for (const bypass of changeBypasses) {
             debugLog4("bypass", change.filePath, bypass);
@@ -3178,6 +3210,8 @@ ${footer}` : footer;
           parts.push(message);
         for (const summary of summaries)
           parts.push(summary);
+        if (notice !== undefined && noticeWarned.claim(input.sessionID))
+          parts.push(notice);
       }
       if (parts.length === 0)
         return;
@@ -3645,8 +3679,7 @@ function createCommentBinaryAnalyzer(getConfig, run = runCommentChecker, resolve
         toolInput: ctx.args ?? {}
       });
       const autoFix = config.autoFix ?? "off";
-      const filePath = ctx.args?.file_path;
-      const strip = autoFix !== "off" && ctx.strip !== false && typeof filePath === "string" && !fileHasBypass(filePath, REMOVAL_BLOCKING_MARKERS);
+      const strip = autoFix !== "off" && ctx.strip !== false;
       const result = await run(hookInput, {
         cliPath: cliPath ?? undefined,
         prompt: config.customPrompt,
@@ -3674,11 +3707,11 @@ function createCommentGuard(getConfig, deps = {}) {
       return;
     appendGuardMessage(output, didNotRunMessage("comment-checker", reason));
   }
-  async function reportComments(sessionID, toolName, toolInput, output, change) {
+  async function reportComments(sessionID, toolName, toolInput, output, change, diskText) {
     try {
       const { appendPrompt, maxWarningsPerFile, dedupWindowMs } = resolveGuardConfig(getConfig, DEFAULT_COMMENT_CONFIG);
       const filePath = toolInput.file_path ?? "";
-      const diskDisabled = toolName.toLowerCase() !== "write" && fileHasDisableMarker(filePath, MATCHERS2);
+      const diskDisabled = toolName.toLowerCase() !== "write" && contentHasDisableMarker(diskText, MATCHERS2);
       const bypass = bypassState(change.newText, change.oldText, detectLanguage(filePath), diskDisabled);
       if (bypass.suppress) {
         debugLog7("comment guard bypassed for", filePath);
@@ -3696,7 +3729,7 @@ function createCommentGuard(getConfig, deps = {}) {
         tool: toolName,
         sessionID,
         args: toolInput,
-        strip: bypass.notes.length === 0
+        strip: bypass.notes.length === 0 && !contentHasBypass(diskText, REMOVAL_BLOCKING_MARKERS)
       });
       const didNotRun = results.find((result) => result.didNotRun !== undefined)?.didNotRun;
       if (didNotRun !== undefined)
@@ -3759,18 +3792,20 @@ function createCommentGuard(getConfig, deps = {}) {
         budget.touch(input.sessionID);
         if (!outputFailed(output.output)) {
           const changes = extractChanges(input, toolLower, output, undefined);
+          const key = callMemoKey(input.sessionID, input.callID, toolLower);
           for (const change of changes) {
             if (change.isDelete || change.newText.length === 0)
               continue;
             if (!isCheckedPath(change.filePath, resolved.paths))
               continue;
-            if (!mayContainComment(change, readFileIfExists(change.filePath)))
+            const diskText = memo ? memo.read(key, change.filePath) : readFileIfExists(change.filePath);
+            if (!mayContainComment(change, diskText))
               continue;
             await reportComments(input.sessionID, APPLY_PATCH_TOOL_NAME, {
               file_path: change.filePath,
               old_string: change.oldText,
               new_string: change.newText
-            }, output, { oldText: change.oldText, newText: change.newText });
+            }, output, { oldText: change.oldText, newText: change.newText }, diskText);
           }
         } else {
           debugLog7("skipping due to tool failure in output");
@@ -3789,8 +3824,8 @@ function createCommentGuard(getConfig, deps = {}) {
       if (!change)
         return;
       const filePath = firstString(pendingCall.args, "filePath", "file_path", "path") ?? "";
-      const fullText = toolLower === "write" ? change.newText : readFileIfExists(change.filePath);
-      if (!mayContainComment(change, fullText)) {
+      const diskText = toolLower === "write" ? change.newText : memo ? memo.read(callMemoKey(input.sessionID, input.callID, toolLower), change.filePath) : readFileIfExists(change.filePath);
+      if (!mayContainComment(change, diskText)) {
         debugLog7("no comment token in the file; skipping");
         return;
       }
@@ -3800,7 +3835,7 @@ function createCommentGuard(getConfig, deps = {}) {
         old_string: readString(pendingCall.args, "oldString", "old_string"),
         new_string: readString(pendingCall.args, "newString", "new_string"),
         edits: pendingCall.args.edits
-      }, output, { oldText: change.oldText, newText: change.newText });
+      }, output, { oldText: change.oldText, newText: change.newText }, diskText);
     } catch (err) {
       debugLog7("after failed (fail-open):", err);
     }
@@ -3810,7 +3845,7 @@ function createCommentGuard(getConfig, deps = {}) {
 
 // src/audit.ts
 import { tool as tool2 } from "@opencode-ai/plugin";
-import { readFileSync as readFileSync4, readdirSync as readdirSync2, statSync } from "fs";
+import { readdirSync as readdirSync2, statSync } from "fs";
 import { isAbsolute as isAbsolute3, join as join4, relative as relative3, sep as sep2 } from "path";
 
 // src/core/test-command.ts
@@ -3944,15 +3979,12 @@ function parseCommentsXml(xml) {
     let match;
     const re = new RegExp(regex.source, "g");
     while ((match = re.exec(xml)) !== null) {
-      comments.push({ line: Number(match[1]), text: decodeXml2(match[2]).trim() });
+      comments.push({ line: Number(match[1]), text: decodeXml(match[2]).trim() });
     }
     if (comments.length > 0)
       break;
   }
   return comments;
-}
-function decodeXml2(value) {
-  return value.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, "&");
 }
 var REMOVE_COMMENT_PATTERNS = [
   /^\s*(?:\/\/|#|\*|--)\s*[a-z_$][\w$]*\s*\(/i,
@@ -3998,7 +4030,7 @@ function validExcerpt(text) {
   return text.trim().length > 0 && !PLACEHOLDER_PATTERN.test(text.trim());
 }
 function auditTestFile(file, includeAdvisory) {
-  const content = readText(file.filePath);
+  const content = readFileIfExists(file.filePath);
   if (content === undefined)
     return [];
   const change = extractChange({
@@ -4033,13 +4065,6 @@ function auditTestFile(file, includeAdvisory) {
   }
   return findings;
 }
-function readText(filePath) {
-  try {
-    return readFileSync4(filePath, "utf8");
-  } catch {
-    return;
-  }
-}
 async function defaultRunCheck(filePath, content) {
   const cliPath = await getCommentCheckerPath();
   if (!cliPath) {
@@ -4058,7 +4083,7 @@ async function defaultRunCheck(filePath, content) {
   return { findings: parseCommentsXml(result.message) };
 }
 async function auditComments(file, deps = {}) {
-  const content = readText(file.filePath);
+  const content = readFileIfExists(file.filePath);
   if (content === undefined)
     return { findings: [] };
   const runCheck = deps.runCheck ?? defaultRunCheck;
@@ -4139,9 +4164,6 @@ function renderAudit(report, format = "markdown") {
 function display(filePath) {
   return relative3(process.cwd(), filePath) || filePath;
 }
-function escapeCell(value) {
-  return value.replace(/\|/g, "\\|").replace(/\n/g, " ").slice(0, 120);
-}
 async function runAudit(options, deps = {}) {
   const scope = options.scope ?? "both";
   const format = options.format ?? "markdown";
@@ -4189,7 +4211,7 @@ async function runAudit(options, deps = {}) {
     }
   }
   if (scope === "tests" || scope === "both") {
-    const fileTexts = audited.filter((file) => isTestFileForAnalysis(file.filePath, testPatterns)).map((file) => ({ filePath: file.filePath, text: readText(file.filePath) ?? "", language: file.language })).filter((entry) => entry.text.length > 0);
+    const fileTexts = audited.filter((file) => isTestFileForAnalysis(file.filePath, testPatterns)).map((file) => ({ filePath: file.filePath, text: readFileIfExists(file.filePath) ?? "", language: file.language })).filter((entry) => entry.text.length > 0);
     for (const duplicate of findCrossFileDuplicates(fileTexts)) {
       if (!validExcerpt(duplicate.excerpt))
         continue;
@@ -4497,7 +4519,7 @@ function renderCleanup(report) {
     lines.push("|---|---|---|");
     for (const file of report.files) {
       for (const item of file.removed) {
-        lines.push(`| ${escapeCell2(file.display)} | ${escapeCell2(item.name)} | ${item.rule} |`);
+        lines.push(`| ${escapeCell(file.display)} | ${escapeCell(item.name)} | ${item.rule} |`);
       }
     }
     lines.push("");
@@ -4509,7 +4531,7 @@ function renderCleanup(report) {
     lines.push("|---|---|---|");
     for (const file of report.files) {
       for (const item of file.kept) {
-        lines.push(`| ${escapeCell2(file.display)} | ${escapeCell2(item.name)} | ${item.rule} |`);
+        lines.push(`| ${escapeCell(file.display)} | ${escapeCell(item.name)} | ${item.rule} |`);
       }
     }
     lines.push("");
@@ -4564,9 +4586,6 @@ function appendSkipped(lines, skipped) {
   lines.push("");
   for (const entry of skipped)
     lines.push(`- ${entry}`);
-}
-function escapeCell2(value) {
-  return value.replace(/\|/g, "\\|").replace(/\n/g, " ").slice(0, 120);
 }
 async function runCleanup(options, deps = {}) {
   return renderCleanup(await collectCleanup(options, deps));

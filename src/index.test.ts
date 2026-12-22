@@ -57,6 +57,7 @@ cat > /dev/null
 case "$(cat '${testModePath}')" in
   clean) printf '%s\\n' 'TEST QUALITY DETECTED: no weakened tests.' >&2; exit 0 ;;
   clean-summary) printf '%s\\n' '[test-checker] cleanup pass (balanced): 0 proposed, 1 kept awaiting approval.' '  kept awaiting approval: a [no-assertion]' >&2; exit 0 ;;
+  withheld) printf '%s\\n' '[test-checker] Withheld: 1 finding(s) withheld by the confidence threshold (min-confidence: medium); this is not a clean pass' >&2; exit 0 ;;
   strip-summary) printf '%s\\n' 'TEST QUALITY DETECTED' '<findings file="/work/a.test.ts"><finding line-number="2" rule="skip-focus-added" confidence="high">Focused test added.</finding></findings>' '[test-checker] cleanup pass (balanced): 1 proposed, 0 kept awaiting approval.' '  proposed: a [no-assertion]' >&2; exit 2 ;;
   *) printf '%s\\n' 'TEST QUALITY DETECTED' '<findings file="/work/a.test.ts"><finding line-number="2" rule="skip-focus-added" confidence="high">Focused test added.</finding></findings>' >&2; exit 2 ;;
 esac
@@ -1263,4 +1264,23 @@ test("renders the test-checker cleanup summary from an exit-0 run", async () => 
   await hooks["tool.execute.after"]({ tool: "write", sessionID: "tg-clean-summary", callID: "tg-clean-summary" }, output)
 
   expect(output.output).toContain("[test-checker] cleanup pass (balanced): 0 proposed, 1 kept awaiting approval.")
+})
+
+test("shows a Withheld notice from test-checker once per session", async () => {
+  writeFileSync(testModePath, "withheld")
+  const hooks = await newSession({ comment_checker: { tools: ["none"] }, test_guard: {} })
+
+  for (const callID of ["withheld-1", "withheld-2"]) {
+    const output = writeOutput("Wrote file successfully.")
+    await hooks["tool.execute.before"]({ tool: "write", sessionID: "withheld-session", callID }, {
+      args: { filePath: "/work/a.test.ts", content: FOCUSED_TEST_CONTENT },
+    })
+    await hooks["tool.execute.after"]({ tool: "write", sessionID: "withheld-session", callID }, output)
+    if (callID === "withheld-1") {
+      expect(output.output).toContain("[test-checker] Withheld:")
+      expect(output.output).toContain("this is not a clean pass")
+    } else {
+      expect(output.output).toBe("Wrote file successfully.")
+    }
+  }
 })

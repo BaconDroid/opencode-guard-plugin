@@ -359,6 +359,18 @@ async function runProcess(args, options = {}) {
   }
 }
 
+// src/core/text.ts
+var TRUNCATED_CELL = 120;
+function safeCodePoint(codePoint) {
+  return Number.isFinite(codePoint) && codePoint >= 0 && codePoint <= 1114111 ? String.fromCodePoint(codePoint) : "\uFFFD";
+}
+function decodeXml(value) {
+  return value.replace(/&#x([0-9a-fA-F]+);/g, (_match, hex) => safeCodePoint(Number.parseInt(hex, 16))).replace(/&#(\d+);/g, (_match, dec) => safeCodePoint(Number.parseInt(dec, 10))).replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, "&");
+}
+function escapeCell(value) {
+  return value.replace(/\|/g, "\\|").replace(/\n/g, " ").slice(0, TRUNCATED_CELL);
+}
+
 // src/cli.ts
 var debugLog2 = createDebugLog("comment-checker:cli", commentDebugEnabled());
 function commentHookInput(options) {
@@ -2774,7 +2786,7 @@ function detectTestCommand(directory) {
 
 // src/audit.ts
 import { tool as tool2 } from "@opencode-ai/plugin";
-import { readFileSync as readFileSync4, readdirSync as readdirSync2, statSync } from "fs";
+import { readdirSync as readdirSync2, statSync } from "fs";
 import { isAbsolute as isAbsolute3, join as join4, relative as relative3, sep as sep2 } from "path";
 
 // src/core/idle-advisory.ts
@@ -2885,9 +2897,6 @@ function parseCommentsXml(xml) {
   }
   return comments;
 }
-function decodeXml(value) {
-  return value.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, "&");
-}
 var REMOVE_COMMENT_PATTERNS = [
   /^\s*(?:\/\/|#|\*|--)\s*[a-z_$][\w$]*\s*\(/i,
   /\b(?:changed|updated|added|removed|refactored|now|temporarily|for now)\b/i,
@@ -2932,7 +2941,7 @@ function validExcerpt(text) {
   return text.trim().length > 0 && !PLACEHOLDER_PATTERN.test(text.trim());
 }
 function auditTestFile(file, includeAdvisory) {
-  const content = readText(file.filePath);
+  const content = readFileIfExists(file.filePath);
   if (content === undefined)
     return [];
   const change = extractChange({
@@ -2967,13 +2976,6 @@ function auditTestFile(file, includeAdvisory) {
   }
   return findings;
 }
-function readText(filePath) {
-  try {
-    return readFileSync4(filePath, "utf8");
-  } catch {
-    return;
-  }
-}
 async function defaultRunCheck(filePath, content) {
   const cliPath = await getCommentCheckerPath();
   if (!cliPath) {
@@ -2992,7 +2994,7 @@ async function defaultRunCheck(filePath, content) {
   return { findings: parseCommentsXml(result.message) };
 }
 async function auditComments(file, deps = {}) {
-  const content = readText(file.filePath);
+  const content = readFileIfExists(file.filePath);
   if (content === undefined)
     return { findings: [] };
   const runCheck = deps.runCheck ?? defaultRunCheck;
@@ -3073,9 +3075,6 @@ function renderAudit(report, format = "markdown") {
 function display(filePath) {
   return relative3(process.cwd(), filePath) || filePath;
 }
-function escapeCell(value) {
-  return value.replace(/\|/g, "\\|").replace(/\n/g, " ").slice(0, 120);
-}
 async function runAudit(options, deps = {}) {
   const scope = options.scope ?? "both";
   const format = options.format ?? "markdown";
@@ -3123,7 +3122,7 @@ async function runAudit(options, deps = {}) {
     }
   }
   if (scope === "tests" || scope === "both") {
-    const fileTexts = audited.filter((file) => isTestFileForAnalysis(file.filePath, testPatterns)).map((file) => ({ filePath: file.filePath, text: readText(file.filePath) ?? "", language: file.language })).filter((entry) => entry.text.length > 0);
+    const fileTexts = audited.filter((file) => isTestFileForAnalysis(file.filePath, testPatterns)).map((file) => ({ filePath: file.filePath, text: readFileIfExists(file.filePath) ?? "", language: file.language })).filter((entry) => entry.text.length > 0);
     for (const duplicate of findCrossFileDuplicates(fileTexts)) {
       if (!validExcerpt(duplicate.excerpt))
         continue;
@@ -3426,7 +3425,7 @@ function renderCleanup(report) {
     lines.push("|---|---|---|");
     for (const file of report.files) {
       for (const item of file.removed) {
-        lines.push(`| ${escapeCell2(file.display)} | ${escapeCell2(item.name)} | ${item.rule} |`);
+        lines.push(`| ${escapeCell(file.display)} | ${escapeCell(item.name)} | ${item.rule} |`);
       }
     }
     lines.push("");
@@ -3438,7 +3437,7 @@ function renderCleanup(report) {
     lines.push("|---|---|---|");
     for (const file of report.files) {
       for (const item of file.kept) {
-        lines.push(`| ${escapeCell2(file.display)} | ${escapeCell2(item.name)} | ${item.rule} |`);
+        lines.push(`| ${escapeCell(file.display)} | ${escapeCell(item.name)} | ${item.rule} |`);
       }
     }
     lines.push("");
@@ -3493,9 +3492,6 @@ function appendSkipped(lines, skipped) {
   lines.push("");
   for (const entry of skipped)
     lines.push(`- ${entry}`);
-}
-function escapeCell2(value) {
-  return value.replace(/\|/g, "\\|").replace(/\n/g, " ").slice(0, 120);
 }
 async function runCleanup(options, deps = {}) {
   return renderCleanup(await collectCleanup(options, deps));

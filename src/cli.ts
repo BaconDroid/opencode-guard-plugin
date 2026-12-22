@@ -15,6 +15,7 @@ import {
 } from "./downloader"
 import { runProcess } from "./core/runner"
 import { createDebugLog, commentDebugEnabled } from "./core/debug"
+import { decodeXml } from "./core/text"
 import type { MinConfidence, StripPolicy } from "./core/config"
 import { COMMENT_CHECKER_EVENT } from "./constants"
 import type { CheckResult, HookInput, TestCheckerFinding, TestCheckerResult } from "./types"
@@ -318,6 +319,11 @@ export async function runCommentChecker(input: HookInput, options: RunOptions = 
 
 const CLEANUP_SUMMARY_MARKER = "[test-checker] cleanup pass"
 
+export function parseWithheldNotice(stderr: string): string | undefined {
+  const line = stderr.split("\n").find(entry => entry.startsWith("[test-checker] Withheld:"))
+  return line?.trim()
+}
+
 export function parseCleanupSummary(stderr: string): string | undefined {
   const index = stderr.indexOf(CLEANUP_SUMMARY_MARKER)
   if (index < 0) return undefined
@@ -334,27 +340,6 @@ export interface RunTestOptions extends RemovalOptions {
 
 function minConfidenceArgs(options: { minConfidence?: MinConfidence }): string[] {
   return options.minConfidence ? ["--min-confidence", options.minConfidence] : []
-}
-
-// Decodes one numeric character reference, guarding against out-of-range code
-// points: String.fromCodePoint throws a RangeError outside 0..0x10FFFF, which
-// would otherwise discard the whole authoritative stderr payload and force a
-// regex fallback. Malformed references degrade to U+FFFD.
-function safeCodePoint(codePoint: number): string {
-  return Number.isFinite(codePoint) && codePoint >= 0 && codePoint <= 0x10ffff ? String.fromCodePoint(codePoint) : "\u{FFFD}"
-}
-
-// XML entity decode, mirroring the comment-guard audit parser. Kept local so the
-// comment path stays untouched.
-function decodeXml(value: string): string {
-  return value
-    .replace(/&#x([0-9a-fA-F]+);/g, (_match, hex: string) => safeCodePoint(Number.parseInt(hex, 16)))
-    .replace(/&#(\d+);/g, (_match, dec: string) => safeCodePoint(Number.parseInt(dec, 10)))
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
-    .replace(/&amp;/g, "&")
 }
 
 function parseXmlAttributes(attrText: string): Record<string, string> {
@@ -449,7 +434,13 @@ export async function runTestChecker(input: HookInput, options: RunTestOptions =
 
   if (exitCode === 0) {
     const summary = parseCleanupSummary(stderr)
-    return summary ? { kind: "findings", findings: [], summary } : { kind: "findings", findings: [] }
+    const withheld = parseWithheldNotice(stderr)
+    return {
+      kind: "findings",
+      findings: [],
+      ...(summary ? { summary } : {}),
+      ...(withheld ? { withheld } : {}),
+    }
   }
   if (exitCode !== 2) {
     debugLog("unexpected test-checker exit code:", exitCode, "stderr:", firstLine(stderr))
@@ -463,5 +454,11 @@ export async function runTestChecker(input: HookInput, options: RunTestOptions =
     return { kind: "fallback" }
   }
   const summary = parseCleanupSummary(stderr)
-  return summary ? { kind: "findings", findings, summary } : { kind: "findings", findings }
+  const withheld = parseWithheldNotice(stderr)
+  return {
+    kind: "findings",
+    findings,
+    ...(summary ? { summary } : {}),
+    ...(withheld ? { withheld } : {}),
+  }
 }

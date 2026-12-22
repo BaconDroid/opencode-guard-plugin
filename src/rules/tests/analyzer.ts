@@ -254,6 +254,7 @@ export function createTestEngineAnalyzer(
             findings,
             bypasses: bypass.notes,
             ...(outcome.summary ? { summary: outcome.summary } : {}),
+            ...(outcome.withheld ? { notice: outcome.withheld } : {}),
           }
         }
         if (outcome?.kind === "did-not-run") return fallbackWithNotice(outcome.reason)

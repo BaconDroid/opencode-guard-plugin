@@ -37,3 +37,13 @@ test("derives the changes once per call", () => {
   memo.changes("call-2", derive)
   expect(calls).toBe(2)
 })
+
+test("caches the post-change disk read per key and file", () => {
+  const filePath = join(dir, "disk.ts")
+  writeFileSync(filePath, "one\n")
+  const memo = new CallMemo()
+  expect(memo.read("k1", filePath)).toBe("one\n")
+  writeFileSync(filePath, "two\n")
+  expect(memo.read("k1", filePath)).toBe("one\n")
+  expect(memo.read("k2", filePath)).toBe("two\n")
+})

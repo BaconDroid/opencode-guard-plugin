@@ -9,9 +9,10 @@ import { readFileSync, readdirSync, statSync } from "node:fs"
 import { isAbsolute, join, relative, sep } from "node:path"
 import { commentHookInput, getCommentCheckerPath, runCommentChecker } from "./cli"
 import { runAnalyzer } from "./core/analyzer"
-import { detectLanguage, extractChange, isSupportedLanguage, type Language } from "./core/diff"
+import { detectLanguage, extractChange, isSupportedLanguage, readFileIfExists, type Language } from "./core/diff"
 import type { ResolvedTestGuard } from "./core/dispatch"
 import { matchesGlob } from "./core/glob"
+import { decodeXml, escapeCell } from "./core/text"
 import { createReadonlyTool } from "./core/idle-advisory"
 import { createRuleAnalyzer } from "./rules/tests/analyzer"
 import { buildRuleChecks } from "./rules/tests"
@@ -167,15 +168,6 @@ export function parseCommentsXml(xml: string): Array<{ line: number; text: strin
   return comments
 }
 
-function decodeXml(value: string): string {
-  return value
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
-    .replace(/&amp;/g, "&")
-}
-
 const REMOVE_COMMENT_PATTERNS: RegExp[] = [
   /^\s*(?:\/\/|#|\*|--)\s*[a-z_$][\w$]*\s*\(/i,
   /\b(?:changed|updated|added|removed|refactored|now|temporarily|for now)\b/i,
@@ -223,7 +215,7 @@ function validExcerpt(text: string): boolean {
 }
 
 export function auditTestFile(file: AuditFile, includeAdvisory: boolean): TestAuditFinding[] {
-  const content = readText(file.filePath)
+  const content = readFileIfExists(file.filePath)
   if (content === undefined) return []
   const change = extractChange({
     filePath: file.filePath,
@@ -259,14 +251,6 @@ export function auditTestFile(file: AuditFile, includeAdvisory: boolean): TestAu
   return findings
 }
 
-function readText(filePath: string): string | undefined {
-  try {
-    return readFileSync(filePath, "utf8")
-  } catch {
-    return undefined
-  }
-}
-
 export interface CommentAuditDeps {
   runCheck?: (filePath: string, content: string) => Promise<CheckOutcome>
 }
@@ -300,7 +284,7 @@ export async function auditComments(
   file: AuditFile,
   deps: CommentAuditDeps = {},
 ): Promise<{ findings: CommentFinding[]; didNotRun?: string }> {
-  const content = readText(file.filePath)
+  const content = readFileIfExists(file.filePath)
   if (content === undefined) return { findings: [] }
   const runCheck = deps.runCheck ?? defaultRunCheck
   let outcome: CheckOutcome
@@ -392,10 +376,6 @@ function display(filePath: string): string {
   return relative(process.cwd(), filePath) || filePath
 }
 
-function escapeCell(value: string): string {
-  return value.replace(/\|/g, "\\|").replace(/\n/g, " ").slice(0, 120)
-}
-
 export interface AuditRunOptions {
   scope: "comments" | "tests" | "both"
   paths?: string[]
@@ -458,7 +438,7 @@ export async function runAudit(options: AuditRunOptions, deps: CommentAuditDeps 
   if (scope === "tests" || scope === "both") {
     const fileTexts = audited
       .filter(file => isTestFileForAnalysis(file.filePath, testPatterns))
-      .map(file => ({ filePath: file.filePath, text: readText(file.filePath) ?? "", language: file.language }))
+      .map(file => ({ filePath: file.filePath, text: readFileIfExists(file.filePath) ?? "", language: file.language }))
       .filter(entry => entry.text.length > 0)
     for (const duplicate of findCrossFileDuplicates(fileTexts)) {
       if (!validExcerpt(duplicate.excerpt)) continue

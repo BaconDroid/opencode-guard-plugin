@@ -42,6 +42,8 @@ export interface AnalyzerResult {
   note?: string
   // Checker cleanup-pass summary (test-checker --strip), appended to the output.
   summary?: string
+  // Exit-0 checker notice (for example a Withheld warning), shown once per session.
+  notice?: string
 }
 
 export interface Analyzer {

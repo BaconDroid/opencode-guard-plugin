@@ -3,7 +3,7 @@
 
 import { APPLY_PATCH_TOOL_NAME } from "../constants"
 import { bypassMatchers, type BypassMatchers } from "./bypass"
-import { extractPatchChanges, extractToolChange, readFileIfExists, type ExtractedChange } from "./diff"
+import { extractPatchChanges, extractToolChange, type ExtractedChange } from "./diff"
 import type { PendingToolCall } from "./pending"
 
 export function outputFailed(text: string): boolean {
@@ -53,14 +53,10 @@ export function textHasBypass(text: string, matchers: BypassMatchers): boolean {
   return text.split("\n").some(line => matchers.allow.test(line) || matchers.disableFile.test(line))
 }
 
-export function fileHasBypass(filePath: string | undefined, matchers: BypassMatchers): boolean {
-  if (!filePath) return false
-  const content = readFileIfExists(filePath)
+export function contentHasBypass(content: string | undefined, matchers: BypassMatchers): boolean {
   return content !== undefined && textHasBypass(content, matchers)
 }
 
-export function fileHasDisableMarker(filePath: string | undefined, matchers: BypassMatchers): boolean {
-  if (!filePath) return false
-  const content = readFileIfExists(filePath)
+export function contentHasDisableMarker(content: string | undefined, matchers: BypassMatchers): boolean {
   return content !== undefined && content.split("\n").some(line => matchers.disableFile.test(line))
 }

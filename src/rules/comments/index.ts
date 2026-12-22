@@ -13,7 +13,7 @@ import { createDebugLog, commentDebugEnabled } from "../../core/debug"
 import { detectLanguage, diffLines, firstString, isCommentLine, readFileIfExists, readString, type ExtractedChange } from "../../core/diff"
 import { appendGuardMessage, didNotRunMessage } from "../../core/feedback"
 import { matchPathFilter } from "../../core/glob"
-import { extractAfterChanges, fileHasBypass, fileHasDisableMarker, outputFailed, REMOVAL_BLOCKING_MARKERS, resolveGuardConfig, SessionOnce } from "../../core/guard-lifecycle"
+import { contentHasBypass, contentHasDisableMarker, extractAfterChanges, outputFailed, REMOVAL_BLOCKING_MARKERS, resolveGuardConfig, SessionOnce } from "../../core/guard-lifecycle"
 import { PendingCallStore, type PendingToolCall } from "../../core/pending"
 import { formatBypassNote, renderAnalyzerResults, renderBypassFooter } from "../../core/result-pipeline"
 import { isTriggeredTool } from "../../core/triggers"
@@ -131,12 +131,7 @@ export function createCommentBinaryAnalyzer(
       })
 
       const autoFix = config.autoFix ?? "off"
-      const filePath = (ctx.args as { file_path?: unknown } | undefined)?.file_path
-      const strip =
-        autoFix !== "off" &&
-        ctx.strip !== false &&
-        typeof filePath === "string" &&
-        !fileHasBypass(filePath, REMOVAL_BLOCKING_MARKERS)
+      const strip = autoFix !== "off" && ctx.strip !== false
       const result = await run(hookInput, {
         cliPath: cliPath ?? undefined,
         prompt: config.customPrompt,
@@ -184,12 +179,13 @@ export function createCommentGuard(
     toolInput: HookInput["tool_input"],
     output: { output: string },
     change: { oldText: string; newText: string },
+    diskText: string | undefined,
   ): Promise<void> {
     try {
       const { appendPrompt, maxWarningsPerFile, dedupWindowMs } = resolveGuardConfig(getConfig, DEFAULT_COMMENT_CONFIG)
       const filePath = toolInput.file_path ?? ""
 
-      const diskDisabled = toolName.toLowerCase() !== "write" && fileHasDisableMarker(filePath, MATCHERS)
+      const diskDisabled = toolName.toLowerCase() !== "write" && contentHasDisableMarker(diskText, MATCHERS)
       const bypass = bypassState(change.newText, change.oldText, detectLanguage(filePath), diskDisabled)
       if (bypass.suppress) {
         debugLog("comment guard bypassed for", filePath)
@@ -208,9 +204,7 @@ export function createCommentGuard(
         tool: toolName,
         sessionID,
         args: toolInput as Record<string, unknown>,
-        // A marker the binary does not know would let the removal pass delete
-        // the very comment the author acquitted.
-        strip: bypass.notes.length === 0,
+        strip: bypass.notes.length === 0 && !contentHasBypass(diskText, REMOVAL_BLOCKING_MARKERS),
       })
       const didNotRun = results.find(result => result.didNotRun !== undefined)?.didNotRun
       if (didNotRun !== undefined) warnDidNotRun(sessionID, output, didNotRun)
@@ -277,15 +271,17 @@ export function createCommentGuard(
         budget.touch(input.sessionID)
         if (!outputFailed(output.output)) {
           const changes = extractChanges(input, toolLower, output, undefined)
+          const key = callMemoKey(input.sessionID, input.callID, toolLower)
           for (const change of changes) {
             if (change.isDelete || change.newText.length === 0) continue
             if (!isCheckedPath(change.filePath, resolved.paths)) continue
-            if (!mayContainComment(change, readFileIfExists(change.filePath))) continue
+            const diskText = memo ? memo.read(key, change.filePath) : readFileIfExists(change.filePath)
+            if (!mayContainComment(change, diskText)) continue
             await reportComments(input.sessionID, APPLY_PATCH_TOOL_NAME, {
               file_path: change.filePath,
               old_string: change.oldText,
               new_string: change.newText,
-            }, output, { oldText: change.oldText, newText: change.newText })
+            }, output, { oldText: change.oldText, newText: change.newText }, diskText)
           }
         } else {
           debugLog("skipping due to tool failure in output")
@@ -307,8 +303,13 @@ export function createCommentGuard(
       if (!change) return
 
       const filePath = firstString(pendingCall.args, "filePath", "file_path", "path") ?? ""
-      const fullText = toolLower === "write" ? change.newText : readFileIfExists(change.filePath)
-      if (!mayContainComment(change, fullText)) {
+      const diskText =
+        toolLower === "write"
+          ? change.newText
+          : memo
+            ? memo.read(callMemoKey(input.sessionID, input.callID, toolLower), change.filePath)
+            : readFileIfExists(change.filePath)
+      if (!mayContainComment(change, diskText)) {
         debugLog("no comment token in the file; skipping")
         return
       }
@@ -319,7 +320,7 @@ export function createCommentGuard(
         old_string: readString(pendingCall.args, "oldString", "old_string"),
         new_string: readString(pendingCall.args, "newString", "new_string"),
         edits: pendingCall.args.edits as Array<{ old_string: string; new_string: string }> | undefined,
-      }, output, { oldText: change.oldText, newText: change.newText })
+      }, output, { oldText: change.oldText, newText: change.newText }, diskText)
     } catch (err) {
       debugLog("after failed (fail-open):", err)
     }

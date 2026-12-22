@@ -10,5 +10,5 @@ export declare class SessionOnce {
 export declare function extractAfterChanges(toolLower: string, metadata: unknown, pendingCall: PendingToolCall | undefined): ExtractedChange[];
 export declare const REMOVAL_BLOCKING_MARKERS: BypassMatchers;
 export declare function textHasBypass(text: string, matchers: BypassMatchers): boolean;
-export declare function fileHasBypass(filePath: string | undefined, matchers: BypassMatchers): boolean;
-export declare function fileHasDisableMarker(filePath: string | undefined, matchers: BypassMatchers): boolean;
+export declare function contentHasBypass(content: string | undefined, matchers: BypassMatchers): boolean;
+export declare function contentHasDisableMarker(content: string | undefined, matchers: BypassMatchers): boolean;

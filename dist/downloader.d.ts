@@ -13,7 +13,6 @@ export declare function getLatestCommentCheckerVersion(): Promise<string>;
 export declare function getLatestTestCheckerVersion(): Promise<string | null>;
 export declare function cleanupStaleCache(version: string): void;
 export declare function cleanupTestCheckerStaleCache(version: string): void;
-export declare function downloadCommentChecker(versionOverride?: string): Promise<string | null>;
 export declare function downloadTestChecker(versionOverride?: string): Promise<string | null>;
 export declare function ensureCommentCheckerBinary(versionOverride?: string): Promise<string | null>;
 export declare function ensureTestCheckerBinary(versionOverride?: string): Promise<string | null>;

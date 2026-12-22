@@ -8,6 +8,7 @@ import { PendingCallStore } from "./pending"
 interface MemoEntry {
   preimage?: { filePath: string; content: string | undefined }
   changes?: ExtractedChange[]
+  disk?: { filePath: string; content: string | undefined }
 }
 
 export function callMemoKey(sessionID: string, callID: string, tool: string): string {
@@ -22,6 +23,14 @@ export class CallMemo {
     if (entry.preimage?.filePath === filePath) return entry.preimage.content
     const content = readFileIfExists(filePath)
     entry.preimage = { filePath, content }
+    return content
+  }
+
+  read(key: string, filePath: string): string | undefined {
+    const entry = this.entry(key)
+    if (entry.disk?.filePath === filePath) return entry.disk.content
+    const content = readFileIfExists(filePath)
+    entry.disk = { filePath, content }
     return content
   }
 

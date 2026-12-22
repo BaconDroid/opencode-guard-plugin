@@ -10,7 +10,7 @@ import type { GuardBaseConfig, Severity, TestEngine } from "./config"
 import { createDebugLog, testDebugEnabled } from "./debug"
 import { firstString, readFileIfExists } from "./diff"
 import { appendFeedback, didNotRunMessage, fallbackMessage, type Finding } from "./feedback"
-import { extractAfterChanges, fileHasBypass, fileHasDisableMarker, outputFailed, REMOVAL_BLOCKING_MARKERS, resolveGuardConfig, SessionOnce, textHasBypass } from "./guard-lifecycle"
+import { contentHasBypass, contentHasDisableMarker, extractAfterChanges, outputFailed, REMOVAL_BLOCKING_MARKERS, resolveGuardConfig, SessionOnce, textHasBypass } from "./guard-lifecycle"
 import { PendingCallStore, type PendingToolCall } from "./pending"
 import { formatBypassNote, renderAnalyzerResults, renderBypassFooter } from "./result-pipeline"
 import { isTriggeredTool } from "./triggers"
@@ -61,6 +61,7 @@ export function createTestGuard(
   registry.register(createTestEngineAnalyzer(getResolved, deps.runTestChecker))
   // One "did not run" warning per session, independent of the finding budget.
   const didNotRunWarned = new SessionOnce()
+  const noticeWarned = new SessionOnce()
   // Unknown ids are logged once per session per id, never once per finding.
   const unknownRuleWarned = new SessionOnce()
   const memo = deps.memo
@@ -131,26 +132,34 @@ export function createTestGuard(
         const bypassNotes: string[] = []
         const summaries: string[] = []
         let didNotRun: string | undefined
+        let notice: string | undefined
         let fallbackUsed = false
+        const memoKey = callMemoKey(input.sessionID, input.callID, toolLower)
         for (const change of changes) {
+          const diskText =
+            toolLower === "write"
+              ? change.newText
+              : memo
+                ? memo.read(memoKey, change.filePath)
+                : readFileIfExists(change.filePath)
           const results = await registry.run("after", {
             tool: input.tool,
             sessionID: input.sessionID,
             change,
             strip:
-              !textHasBypass(change.newText, REMOVAL_BLOCKING_MARKERS) &&
-              !fileHasBypass(change.filePath, REMOVAL_BLOCKING_MARKERS),
+              !textHasBypass(change.newText, REMOVAL_BLOCKING_MARKERS) && !contentHasBypass(diskText, REMOVAL_BLOCKING_MARKERS),
           })
 
           const changeFindings: Finding[] = []
           const changeBypasses: Bypass[] = []
-          const diskDisabled = toolLower !== "write" && fileHasDisableMarker(change.filePath, PLUGIN_MARKERS)
+          const diskDisabled = toolLower !== "write" && contentHasDisableMarker(diskText, PLUGIN_MARKERS)
           for (const result of results) {
             if (result.findings && !diskDisabled) changeFindings.push(...result.findings)
             if (result.bypasses) changeBypasses.push(...result.bypasses)
             if (result.didNotRun !== undefined) didNotRun ??= result.didNotRun
             if (result.fallbackUsed) fallbackUsed = true
             if (result.summary) summaries.push(result.summary)
+            if (result.notice) notice ??= result.notice
           }
 
           for (const bypass of changeBypasses) {
@@ -197,6 +206,7 @@ export function createTestGuard(
         }
         if (message.length > 0) parts.push(message)
         for (const summary of summaries) parts.push(summary)
+        if (notice !== undefined && noticeWarned.claim(input.sessionID)) parts.push(notice)
       }
 
       if (parts.length === 0) return
