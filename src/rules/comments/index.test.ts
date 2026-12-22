@@ -146,3 +146,17 @@ test("passes the resolved project directory as the hook payload cwd", async () =
 
   expect(seen).toEqual(["/repo-root"])
 })
+
+for (const [mode, expected] of [["off", 0], ["once", 1], ["always", 2]] as const) {
+  test(`failure_notice=${mode} controls the comment did-not-run warning`, async () => {
+    const guard = createCommentGuard(() => config({ failureNotice: mode }), {
+      resolvePath: async () => fakeBinary(1),
+    })
+    let shown = 0
+    for (const index of [1, 2]) {
+      const output = await writeWithComment(guard, `comment-failure-${mode}`, `failure-${mode}-${index}`)
+      if (output.output.includes("comment-checker did not run")) shown += 1
+    }
+    expect(shown).toBe(expected)
+  })
+}

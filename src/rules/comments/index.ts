@@ -13,7 +13,7 @@ import { createDebugLog, commentDebugEnabled } from "../../core/debug"
 import { detectLanguage, diffLines, firstString, isCommentLine, readFileIfExists, readString, type ExtractedChange } from "../../core/diff"
 import { appendGuardMessage, didNotRunMessage } from "../../core/feedback"
 import { matchPathFilter } from "../../core/glob"
-import { contentHasBypass, contentHasDisableMarker, extractAfterChanges, outputFailed, REMOVAL_BLOCKING_MARKERS, resolveGuardConfig, SessionOnce } from "../../core/guard-lifecycle"
+import { allowFailureNotice, contentHasBypass, contentHasDisableMarker, extractAfterChanges, outputFailed, REMOVAL_BLOCKING_MARKERS, resolveGuardConfig, SessionOnce } from "../../core/guard-lifecycle"
 import { PendingCallStore, type PendingToolCall } from "../../core/pending"
 import { formatBypassNote, renderAnalyzerResults, renderBypassFooter } from "../../core/result-pipeline"
 import { isTriggeredTool } from "../../core/triggers"
@@ -96,6 +96,7 @@ export const DEFAULT_COMMENT_CONFIG: ResolvedCommentConfig = {
   autoFix: "off",
   stripPolicy: "balanced",
   minConfidence: "low",
+  failureNotice: "once",
 }
 
 // An empty list means every file; otherwise the file must match one glob.
@@ -168,7 +169,8 @@ export function createCommentGuard(
   const memo = deps.memo
 
   function warnDidNotRun(sessionID: string, output: { output: string }, reason: string): void {
-    if (!didNotRunWarned.claim(sessionID)) return
+    const mode = resolveGuardConfig(getConfig, DEFAULT_COMMENT_CONFIG).failureNotice ?? "once"
+    if (!allowFailureNotice(mode, didNotRunWarned, sessionID)) return
     appendGuardMessage(output, didNotRunMessage("comment-checker", reason))
   }
 

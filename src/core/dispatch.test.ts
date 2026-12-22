@@ -295,3 +295,18 @@ test("a stale cached binary announces the regex fallback once per session", asyn
   const second = await writeTestFile(guard, session, "stale-second")
   expect(second.output).toBe("Wrote file successfully.")
 })
+
+for (const [mode, expected] of [["off", 0], ["always", 2]] as const) {
+  test(`failure_notice=${mode} controls the test did-not-run warning`, async () => {
+    const cliPath = fakeTestChecker(`fake-test-checker-failure-${mode}`, "#!/bin/sh\ncat > /dev/null\nexit 1\n")
+    const guard = guarded(config({ engine: "binary", failureNotice: mode }), {
+      runTestChecker: input => runTestChecker(input, { cliPath, timeoutMs: 200 }),
+    })
+    let shown = 0
+    for (const index of [1, 2]) {
+      const output = await writeTestFile(guard, `test-failure-${mode}`, `failure-${mode}-${index}`)
+      if (output.output.includes("test-checker did not run")) shown += 1
+    }
+    expect(shown).toBe(expected)
+  })
+}

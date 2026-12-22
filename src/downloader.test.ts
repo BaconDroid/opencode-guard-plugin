@@ -10,7 +10,6 @@ import {
   getLatestTestCheckerVersion,
   getPreferredTestCheckerVersionSync,
   getTestCheckerCacheDir,
-  getTestCheckerVersion,
   parseLatestTag,
 } from "./downloader"
 import { COMMENT_CHECKER_FALLBACK_VERSION } from "./constants"
@@ -103,11 +102,11 @@ test("keeps the test-checker cache outside the comment bin root", () => {
 
 test("resolves the test-checker version from TEST_CHECKER_VERSION only", () => {
   delete process.env.TEST_CHECKER_VERSION
-  expect(getTestCheckerVersion()).toBe(null)
+  expect(getPreferredTestCheckerVersionSync()).toBe(null)
   process.env.TEST_CHECKER_VERSION = "1.2.3"
-  expect(getTestCheckerVersion()).toBe("1.2.3")
+  expect(getPreferredTestCheckerVersionSync()).toBe("1.2.3")
   process.env.TEST_CHECKER_VERSION = "   "
-  expect(getTestCheckerVersion()).toBe(null)
+  expect(getPreferredTestCheckerVersionSync()).toBe(null)
   delete process.env.TEST_CHECKER_VERSION
 })
 
@@ -209,10 +208,10 @@ test("ignores a test-checker version pin that is not a plain x.y.z", () => {
   const previous = process.env.TEST_CHECKER_VERSION
   try {
     process.env.TEST_CHECKER_VERSION = "../../etc"
-    expect(getTestCheckerVersion()).toBeNull()
     expect(getPreferredTestCheckerVersionSync()).not.toBe("../../etc")
+    expect(getPreferredTestCheckerVersionSync()).toBeNull()
     process.env.TEST_CHECKER_VERSION = "0.7.0"
-    expect(getTestCheckerVersion()).toBe("0.7.0")
+    expect(getPreferredTestCheckerVersionSync()).toBe("0.7.0")
   } finally {
     if (previous === undefined) delete process.env.TEST_CHECKER_VERSION
     else process.env.TEST_CHECKER_VERSION = previous

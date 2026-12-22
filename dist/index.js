@@ -713,6 +713,14 @@ function asMinConfidence(value) {
     return normalized;
   return;
 }
+function asFailureNotice(value) {
+  if (typeof value !== "string")
+    return;
+  const normalized = value.trim().toLowerCase();
+  if (normalized === "once" || normalized === "always" || normalized === "off")
+    return normalized;
+  return;
+}
 function asAutoFix(value) {
   if (typeof value !== "string")
     return;
@@ -1636,6 +1644,13 @@ var REMOVAL_BLOCKING_MARKERS = bypassMatchers([
   "test-guard",
   "test-checker"
 ]);
+function allowFailureNotice(mode, claimed, key) {
+  if (mode === "off")
+    return false;
+  if (mode === "always")
+    return true;
+  return claimed.claim(key);
+}
 function textHasBypass(text, matchers) {
   return text.split(`
 `).some((line) => matchers.allow.test(line) || matchers.disableFile.test(line));
@@ -3073,7 +3088,8 @@ var DEFAULT_TEST_GUARD = {
   engine: "binary",
   stripPolicy: "balanced",
   autoFix: "off",
-  minConfidence: "medium"
+  minConfidence: "medium",
+  failureNotice: "once"
 };
 function createTestGuard(getResolved, deps = {}) {
   const budget = new GuardBudget;
@@ -3193,7 +3209,7 @@ function createTestGuard(getResolved, deps = {}) {
               findings.push({ ...finding, severity: resolution.severity });
           }
         }
-        if (didNotRun !== undefined && didNotRunWarned.claim(input.sessionID)) {
+        if (didNotRun !== undefined && allowFailureNotice(resolved.failureNotice, didNotRunWarned, input.sessionID)) {
           parts.push(fallbackUsed ? fallbackMessage("test-checker", didNotRun) : didNotRunMessage("test-checker", didNotRun));
         }
         let message = renderAnalyzerResults([{ findings }], {
@@ -3210,7 +3226,7 @@ ${footer}` : footer;
           parts.push(message);
         for (const summary of summaries)
           parts.push(summary);
-        if (notice !== undefined && noticeWarned.claim(input.sessionID))
+        if (notice !== undefined && allowFailureNotice(resolved.failureNotice, noticeWarned, input.sessionID))
           parts.push(notice);
       }
       if (parts.length === 0)
@@ -3657,7 +3673,8 @@ var DEFAULT_COMMENT_CONFIG = {
   timeoutMs: DEFAULT_CLI_TIMEOUT_MS,
   autoFix: "off",
   stripPolicy: "balanced",
-  minConfidence: "low"
+  minConfidence: "low",
+  failureNotice: "once"
 };
 function isCheckedPath(filePath, paths) {
   return matchPathFilter(paths, filePath);
@@ -3703,7 +3720,8 @@ function createCommentGuard(getConfig, deps = {}) {
   const didNotRunWarned = new SessionOnce;
   const memo = deps.memo;
   function warnDidNotRun(sessionID, output, reason) {
-    if (!didNotRunWarned.claim(sessionID))
+    const mode = resolveGuardConfig(getConfig, DEFAULT_COMMENT_CONFIG).failureNotice ?? "once";
+    if (!allowFailureNotice(mode, didNotRunWarned, sessionID))
       return;
     appendGuardMessage(output, didNotRunMessage("comment-checker", reason));
   }
@@ -4762,6 +4780,7 @@ function resolveGuardBase(target, envPrefix, inputs, legacyEnvPrefix, defaultMin
   target.autoFix = resolveOption(asAutoFix, `${envPrefix}_AUTO_FIX`, "auto_fix", inputs, legacy("AUTO_FIX")) ?? "off";
   target.stripPolicy = resolveOption(asStripPolicy, `${envPrefix}_STRIP_POLICY`, "strip_policy", inputs, legacy("STRIP_POLICY")) ?? "balanced";
   target.minConfidence = resolveOption(asMinConfidence, `${envPrefix}_MIN_CONFIDENCE`, "min_confidence", inputs, legacy("MIN_CONFIDENCE")) ?? defaultMinConfidence;
+  target.failureNotice = resolveOption(asFailureNotice, `${envPrefix}_FAILURE_NOTICE`, "failure_notice", inputs, legacy("FAILURE_NOTICE")) ?? "once";
 }
 function commentConfigContainer(value) {
   if (!value || typeof value !== "object" || Array.isArray(value))

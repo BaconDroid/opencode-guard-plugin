@@ -10,7 +10,7 @@ import type { GuardBaseConfig, Severity, TestEngine } from "./config"
 import { createDebugLog, testDebugEnabled } from "./debug"
 import { firstString, readFileIfExists } from "./diff"
 import { appendFeedback, didNotRunMessage, fallbackMessage, type Finding } from "./feedback"
-import { contentHasBypass, contentHasDisableMarker, extractAfterChanges, outputFailed, REMOVAL_BLOCKING_MARKERS, resolveGuardConfig, SessionOnce, textHasBypass } from "./guard-lifecycle"
+import { allowFailureNotice, contentHasBypass, contentHasDisableMarker, extractAfterChanges, outputFailed, REMOVAL_BLOCKING_MARKERS, resolveGuardConfig, SessionOnce, textHasBypass } from "./guard-lifecycle"
 import { PendingCallStore, type PendingToolCall } from "./pending"
 import { formatBypassNote, renderAnalyzerResults, renderBypassFooter } from "./result-pipeline"
 import { isTriggeredTool } from "./triggers"
@@ -42,6 +42,7 @@ const DEFAULT_TEST_GUARD: ResolvedTestGuard = {
   stripPolicy: "balanced",
   autoFix: "off",
   minConfidence: "medium",
+  failureNotice: "once",
 }
 
 export type TestGuard = ToolGuard
@@ -188,7 +189,7 @@ export function createTestGuard(
           }
         }
 
-        if (didNotRun !== undefined && didNotRunWarned.claim(input.sessionID)) {
+        if (didNotRun !== undefined && allowFailureNotice(resolved.failureNotice, didNotRunWarned, input.sessionID)) {
           parts.push(
             fallbackUsed
               ? fallbackMessage("test-checker", didNotRun)
@@ -206,7 +207,7 @@ export function createTestGuard(
         }
         if (message.length > 0) parts.push(message)
         for (const summary of summaries) parts.push(summary)
-        if (notice !== undefined && noticeWarned.claim(input.sessionID)) parts.push(notice)
+        if (notice !== undefined && allowFailureNotice(resolved.failureNotice, noticeWarned, input.sessionID)) parts.push(notice)
       }
 
       if (parts.length === 0) return

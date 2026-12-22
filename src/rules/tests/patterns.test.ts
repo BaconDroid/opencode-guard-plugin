@@ -5,7 +5,6 @@ import {
   TEST_PATH_TABLE,
   isHarnessPath,
   isSelectedTestPath,
-  isSensitiveHarnessPath,
   isTestConfigPath,
   isTestFileForAnalysis,
   isTestPath,
@@ -103,23 +102,6 @@ test("the suppression config is its own path, gated before harness", () => {
 test("isHarnessPath rejects production paths and test files", () => {
   for (const path of ["src/app.py", "src/app.test.ts", "docs/package.json.md", "src/makefile.py"]) {
     expect(isHarnessPath(path)).toBe(false)
-  }
-})
-
-test("isSensitiveHarnessPath narrows to CI and runner configuration", () => {
-  for (const path of [
-    "pytest.ini",
-    "tox.ini",
-    "conftest.py",
-    ".github/workflows/ci.yml",
-    ".gitlab-ci.yml",
-    "jest.config.js",
-    "vitest.config.ts",
-  ]) {
-    expect(isSensitiveHarnessPath(path)).toBe(true)
-  }
-  for (const path of ["package.json", "codecov.yml", "pyproject.toml", "src/app.py"]) {
-    expect(isSensitiveHarnessPath(path)).toBe(false)
   }
 })
 

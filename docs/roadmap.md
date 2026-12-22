@@ -12,7 +12,6 @@ cross-repo entries in Block F.
 
 | # | Item | Status |
 |:-:|:-----|:------|
-| A3 | Optional `failure_notice: "once" \| "always" \| "off"` for did-not-run and analyzer-failure notices (the silent analyzer catch now logs, the unknown-rule notice is deduped). | later |
 | A5 | A shared before/after factory is not worth it: lifecycle, memo, budget, bypass, diff, feedback and result-pipeline are already shared, and the remaining difference is each guard's deliberate policy (raw comment output vs structured finding + marker). Revisit only if a third guard appears or D5 forces it. | later |
 
 ## Block B - Analyzers
@@ -25,7 +24,7 @@ cross-repo entries in Block F.
 
 | # | Item | Status |
 |:-:|:-----|:------|
-| C3 | Remaining test-only export surface: `isSensitiveHarnessPath` and `downloadTestChecker`/`getTestCheckerVersion` are only called by tests (the dead `downloadCommentChecker` is gone and `splitPatch`/`toPatchEntries` are unexported). | later |
+| C3 | `downloadTestChecker` is only called by tests (the dead `downloadCommentChecker`, test-only `isSensitiveHarnessPath`/`getTestCheckerVersion` are gone; `splitPatch`/`toPatchEntries` are unexported). Keep it as the public downloader entry. | later |
 
 ## Block D - Efficiency (live hook)
 
@@ -37,7 +36,6 @@ cross-repo entries in Block F.
 
 | # | Item | Status |
 |:-:|:-----|:------|
-| E2 | Align the deletion scope: comment-checker `--strip` re-analyses the whole on-disk file while test-checker strips from the change's findings; with a broad `remove` entry a comment edit can delete unrelated approved comments elsewhere in the file. Decide one scope (binary change or a plugin gate) and document it in both READMEs; the plugin `propose` claim for tests follows E1. | next |
 | E4 | A `guard-strip` subcommand for the host `formatter` slot is parked: a formatter runs without the hook's change context, marker gate or tuple opt-in, and comment-checker's strip reads the whole file. Preconditions: fail-closed approvals (F4), F3 markers, an opt-in readable by the CLI, and defined ordering against other formatters. | later |
 | E5 | Pre-write arg rewriting (`--strip-content`) is parked: it reverses the advisory contract, needs per-tool transforms (`write`/`edit`/`apply_patch`, not just whole-file stdin), and depends on F1 with a capability probe. | later |
 

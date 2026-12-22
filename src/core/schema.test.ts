@@ -147,3 +147,14 @@ test("validates a V2 plugin entry wrapper and the flat comment-guard form, rejec
   expect(badFlat.errors.join()).toContain("auto_fix")
   expect(validateTupleOptions({ comment_guard: { auto_fix: "off" }, mystery: true }).valid).toBe(false)
 })
+
+test("accepts failure_notice on both guards and rejects an unknown value", () => {
+  for (const key of ["comment_guard", "test_guard"]) {
+    for (const value of ["once", "always", "off", "ALWAYS"]) {
+      expect(validateTupleOptions({ [key]: { failure_notice: value } }).valid).toBe(true)
+    }
+    const bad = validateTupleOptions({ [key]: { failure_notice: "never" } })
+    expect(bad.valid).toBe(false)
+    expect(bad.errors.join()).toContain("failure_notice")
+  }
+})

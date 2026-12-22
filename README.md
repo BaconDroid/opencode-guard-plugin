@@ -84,6 +84,7 @@ Available options (all under `comment_guard`):
 | `auto_fix` | `"off"`, `"propose"` or `"apply"` | `"off"` | Off only reports. `propose` runs the checker's removal pass with `--propose` and writes nothing (the comment guard prints what it would delete; the test guard's summary is not rendered yet). `apply` lets the checker delete what the repo config approves. See [Auto-fix](#auto-fix). |
 | `strip_policy` | `"conservative"`, `"balanced"` or `"aggressive"` | `"balanced"` | Removal tier passed to the checker as `--strip-policy`; no effect while `auto_fix` is `off`. |
 | `min_confidence` | `"low"`, `"medium"` or `"high"` | `"low"` | Confidence floor passed to `comment-checker` as `--min-confidence`: `medium` drops `unnecessary-comment` and other low-tier reasons, `high` keeps only the proven smells. |
+| `failure_notice` | `"once"`, `"always"` or `"off"` | `"once"` | How often an engine failure notice (did-not-run, stale binary, withheld notice) is shown per session. |
 | `timeout_ms` | number | `5000` | How long to wait for the CLI before ignoring it. |
 | `append_prompt` | string | unset | Opt-in text appended after the warning, keeping the default (or `custom_prompt`) message intact. |
 
@@ -114,6 +115,7 @@ Every option can also be set (and overridden) through the environment, which alw
 | `COMMENT_GUARD_AUTO_FIX` | `auto_fix` |
 | `COMMENT_GUARD_STRIP_POLICY` | `strip_policy` |
 | `COMMENT_GUARD_MIN_CONFIDENCE` | `min_confidence` |
+| `COMMENT_GUARD_FAILURE_NOTICE` | `failure_notice` |
 | `COMMENT_GUARD_TIMEOUT_MS` | `timeout_ms` |
 | `COMMENT_GUARD_APPEND_PROMPT` | `append_prompt` |
 
@@ -125,6 +127,7 @@ variable is unset. `test_guard` mirrors the same options under `TEST_GUARD_*`.
 - Runs on the tools in `tools` (`write`, `edit`, and `apply_patch` by default).
 - If the CLI detects comments, it appends the warning message to the tool output, so the model that called the tool reads it on its next turn. Nothing is blocked. The file is rewritten only when `auto_fix` is set, and then by the checker binary, not the plugin.
 - Only comments introduced by the change are candidates: for `edit` and `apply_patch` the plugin passes the old and the new snippet, so a comment that was already on the changed lines is not reported; for `write` the plugin reads the previous on-disk content first and, when that previous content exists, skips the check when no comment line was added - rewriting a file does not re-flag the comments it already contained. When new comment lines are added, the whole new content is checked.
+- Live warnings inspect the change only. A `--strip` pass (`auto_fix` or `guard cleanup`) is different: both binaries analyse the whole on-disk file, so with a matching `remove` entry in the repository config, already-existing approved comments or tests in that file can be removed too.
 - The `comment-checker` version is resolved from the latest GitHub release (checked at most once a day); offline it falls back to a cached release tag or the built-in fallback version. The binary for that version is downloaded on demand into `~/.cache/opencode-guard-plugin/bin/<version>/` when the cache does not already have it - the exact order is listed under [Detection engine](#detection-engine). A cached binary that reports a different `--version` than the resolved cache version is rejected with a warning shown once per session, instead of running comment checks through the wrong engine.
 - Inline bypass: `// comment-guard: allow <reason>` within +/-2 lines of the added comments suppresses the file's warning; file-level `// comment-guard-disable-file` suppresses it outright, including when the marker sits outside the edited snippet. The checker binary honours its own `// comment-checker: allow <class> -- <reason>` marker when it runs; the plugin does not interpret that marker. Either marker anywhere in the file or the change also blocks the removal pass (see [Auto-fix](#auto-fix)). A suppressed or warned file with markers reports them under a "Comment guard bypass recorded" footer.
 
@@ -196,7 +199,7 @@ are swallowed (fail-open), so the guard can never prevent the agent's action.
 It shares the comment guard's option names and defaults: `enabled`, `tools`,
 `timeout_ms`, `auto_fix`, `strip_policy`, `min_confidence`,
 `max_warnings_per_file`, `dedup_window_ms`, `custom_prompt`,
-`append_prompt`. Its `min_confidence` default is `medium` (the binary's own
+`append_prompt`, `failure_notice`. Its `min_confidence` default is `medium` (the binary's own
 default gate), unlike the comment guard's `low`: `medium` hides low-tier
 findings such as `echo-test`, `source-grep-test`, `test-volume` and a demoted
 `test-removed`; set `min_confidence: "low"` to see them, `"high"` for only the
@@ -365,7 +368,7 @@ file-level `// test-guard-disable-file`.
 advisory notes still surface on the next tool call regardless of this filter.
 
 Env vars mirror the comment guard: `TEST_GUARD_ENABLED`,
-`TEST_GUARD_ENGINE`, `TEST_GUARD_STRIP_POLICY`, `TEST_GUARD_AUTO_FIX`, `TEST_GUARD_MIN_CONFIDENCE`, `TEST_GUARD_TIMEOUT_MS`,
+`TEST_GUARD_ENGINE`, `TEST_GUARD_STRIP_POLICY`, `TEST_GUARD_AUTO_FIX`, `TEST_GUARD_MIN_CONFIDENCE`, `TEST_GUARD_FAILURE_NOTICE`, `TEST_GUARD_TIMEOUT_MS`,
 `TEST_GUARD_TEST_PATTERNS`, `TEST_GUARD_TEST_COMMAND`, `TEST_GUARD_TOOLS`,
 `TEST_GUARD_MAX_WARNINGS_PER_FILE`, `TEST_GUARD_DEDUP_WINDOW_MS`,
 `TEST_GUARD_CUSTOM_PROMPT`,

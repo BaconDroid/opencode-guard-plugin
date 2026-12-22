@@ -2522,6 +2522,14 @@ function asMinConfidence(value) {
     return normalized;
   return;
 }
+function asFailureNotice(value) {
+  if (typeof value !== "string")
+    return;
+  const normalized = value.trim().toLowerCase();
+  if (normalized === "once" || normalized === "always" || normalized === "off")
+    return normalized;
+  return;
+}
 function asAutoFix(value) {
   if (typeof value !== "string")
     return;
@@ -2639,7 +2647,10 @@ function validateCommentChecker(record, path, errors) {
   if (record.min_confidence !== undefined && asMinConfidence(record.min_confidence) === undefined) {
     errors.push(`${path}.min_confidence must be one of low, medium, high`);
   }
-  rejectUnknown(record, ["enabled", "custom_prompt", "append_prompt", "max_warnings_per_file", "dedup_window_ms", "timeout_ms", "tools", "paths", "auto_fix", "strip_policy", "min_confidence"], path, errors);
+  if (record.failure_notice !== undefined && asFailureNotice(record.failure_notice) === undefined) {
+    errors.push(`${path}.failure_notice must be one of once, always, off`);
+  }
+  rejectUnknown(record, ["enabled", "custom_prompt", "append_prompt", "max_warnings_per_file", "dedup_window_ms", "timeout_ms", "tools", "paths", "auto_fix", "strip_policy", "min_confidence", "failure_notice"], path, errors);
 }
 function validateTestGuard(record, path, errors) {
   if (record.enabled !== undefined && typeof record.enabled !== "boolean")
@@ -2673,6 +2684,9 @@ function validateTestGuard(record, path, errors) {
   }
   if (record.min_confidence !== undefined && asMinConfidence(record.min_confidence) === undefined) {
     errors.push(`${path}.min_confidence must be one of low, medium, high`);
+  }
+  if (record.failure_notice !== undefined && asFailureNotice(record.failure_notice) === undefined) {
+    errors.push(`${path}.failure_notice must be one of once, always, off`);
   }
   if (record.checks !== undefined) {
     if (!isRecord(record.checks))
@@ -2718,7 +2732,8 @@ function validateTestGuard(record, path, errors) {
     "timeout_ms",
     "auto_fix",
     "strip_policy",
-    "min_confidence"
+    "min_confidence",
+    "failure_notice"
   ], path, errors);
 }
 function validateMutation(record, path, errors) {
