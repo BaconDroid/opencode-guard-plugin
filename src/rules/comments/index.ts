@@ -9,7 +9,7 @@ import { GuardBudget } from "../../core/budget"
 import { applyBypass, bypassMatchers, type Bypass } from "../../core/bypass"
 import { callMemoKey, type CallMemo } from "../../core/call-memo"
 import type { GuardBaseConfig, MinConfidence } from "../../core/config"
-import { createDebugLog } from "../../core/debug"
+import { createDebugLog, commentDebugEnabled } from "../../core/debug"
 import { detectLanguage, diffLines, firstString, isCommentLine, readFileIfExists, readString, type ExtractedChange } from "../../core/diff"
 import { appendGuardMessage, didNotRunMessage } from "../../core/feedback"
 import { matchPathFilter } from "../../core/glob"
@@ -20,7 +20,7 @@ import { formatBypassNote, renderAnalyzerResults, renderBypassFooter } from "../
 import { isTriggeredTool } from "../../core/triggers"
 import type { CheckResult, HookInput, ToolExecuteInput, ToolExecuteOutput, ToolGuard } from "../../types"
 
-const debugLog = createDebugLog("comment-guard", process.env.COMMENT_CHECKER_DEBUG === "1")
+const debugLog = createDebugLog("comment-guard", commentDebugEnabled())
 
 // Inline/file bypass, mirroring the test guard's `test-guard: allow` /
 // `test-guard-disable-file`. A comment whose added lines are all within

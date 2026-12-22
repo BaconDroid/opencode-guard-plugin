@@ -7,7 +7,6 @@ import type { AutoFix, MinConfidence, Severity, StripPolicy, TestEngine } from "
 import type { Finding } from "../../core/feedback"
 import type { Analyzer, AnalyzerContext, SyncAnalyzer, TestCheckerRunner } from "../../core/analyzer"
 import { COMMENT_CHECKER_EVENT } from "../../constants"
-import { createDebugLog } from "../../core/debug"
 import { stripComments, type ExtractedChange } from "../../core/diff"
 import type { HookInput, TestCheckerFinding, TestCheckerResult } from "../../types"
 import { runTestChecker } from "../../cli"
@@ -52,24 +51,8 @@ function passesFloor(confidence: string | undefined, floor: MinConfidence | unde
   return rank === undefined || rank >= floorRank(floor)
 }
 
-const debugLog = createDebugLog(
-  "test-guard",
-  process.env.TEST_GUARD_DEBUG === "1" || process.env.COMMENT_CHECKER_DEBUG === "1",
-)
-
-// Unknown ids are logged once per session per id, never once per finding.
-const unknownRuleWarned = new Set<string>()
-
-function severityFor(checks: Record<string, Severity>, ruleId: string, sessionID: string): Severity {
-  const resolution = resolveRuleSeverity(checks, ruleId)
-  if (!resolution.known) {
-    const key = `${sessionID}\u0000${ruleId}`
-    if (!unknownRuleWarned.has(key)) {
-      unknownRuleWarned.add(key)
-      debugLog(`unknown test-checker rule id "${ruleId}" — enabled at warn`)
-    }
-  }
-  return resolution.severity
+function severityFor(checks: Record<string, Severity>, ruleId: string): Severity {
+  return resolveRuleSeverity(checks, ruleId).severity
 }
 
 export interface RuleAnalyzerConfig {
@@ -125,7 +108,7 @@ function toFindings(
     filePath,
     line: finding.line,
     message: finding.message,
-    severity: severityFor(checks, finding.rule, sessionID),
+    severity: severityFor(checks, finding.rule),
     excerpt: finding.excerpt,
   }))
 }
@@ -191,7 +174,7 @@ function binaryToFindings(
     filePath: change.filePath,
     line: finding.line,
     message: finding.message,
-    severity: severityFor(checks, finding.rule, sessionID),
+    severity: severityFor(checks, finding.rule),
     excerpt: excerptFromSource(change, finding.line, finding.message),
     ...(finding.confidence ? { confidence: finding.confidence } : {}),
   }))

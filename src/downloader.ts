@@ -2,10 +2,10 @@ import { spawn } from "bun"
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs"
 import { isAbsolute, join, relative, sep } from "node:path"
 import { homedir } from "node:os"
-import { createDebugLog } from "./core/debug"
+import { createDebugLog, commentDebugEnabled } from "./core/debug"
 import { COMMENT_CHECKER_BINARY_NAME, COMMENT_CHECKER_FALLBACK_VERSION } from "./constants"
 
-const debugLog = createDebugLog("comment-checker:downloader", process.env.COMMENT_CHECKER_DEBUG === "1")
+const debugLog = createDebugLog("comment-checker:downloader", commentDebugEnabled())
 
 const LATEST_TTL_MS = 24 * 60 * 60 * 1000
 const LATEST_FETCH_TIMEOUT_MS = 5_000

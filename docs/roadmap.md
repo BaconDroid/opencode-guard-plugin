@@ -13,8 +13,7 @@ cross-repo entries in Block F.
 | # | Item | Status |
 |:-:|:-----|:------|
 | A1 | One option contract: schema validation (`validateTupleOptions`) and `resolveGuardBase` read the same option table, and validation also covers the flat top-level comment-guard form and the `{ package, options }` wrapper shape (today both validate vacuously). | next |
-| A3 | Surface silently swallowed analyzer errors and dedupe the unknown-rule-id notice (two module-level sets; analyzer exceptions are not logged at all in `AnalyzerRegistry.run`); an optional `failure_notice: "once" \| "always" \| "off"` is polish after that. | next |
-| A4 | One `GUARD_DEBUG` replaces `COMMENT_CHECKER_DEBUG`, which today turns on both guards' debug logs; keep the old names as aliases. | next |
+| A3 | Optional `failure_notice: "once" \| "always" \| "off"` for did-not-run and analyzer-failure notices (the silent analyzer catch now logs, the unknown-rule notice is deduped). | later |
 | A5 | A shared before/after factory is not worth it: lifecycle, memo, budget, bypass, diff, feedback and result-pipeline are already shared, and the remaining difference is each guard's deliberate policy (raw comment output vs structured finding + marker). Revisit only if a third guard appears or D5 forces it. | later |
 
 ## Block B - Analyzers

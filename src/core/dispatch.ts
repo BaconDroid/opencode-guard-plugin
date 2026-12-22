@@ -7,7 +7,7 @@ import { GuardBudget } from "./budget"
 import { bypassMatchers, type Bypass } from "./bypass"
 import { callMemoKey, type CallMemo } from "./call-memo"
 import type { GuardBaseConfig, Severity, TestEngine } from "./config"
-import { createDebugLog } from "./debug"
+import { createDebugLog, testDebugEnabled } from "./debug"
 import { firstString, readFileIfExists } from "./diff"
 import { appendFeedback, didNotRunMessage, fallbackMessage, type Finding } from "./feedback"
 import { extractAfterChanges, fileHasBypass, fileHasDisableMarker, outputFailed, REMOVAL_BLOCKING_MARKERS, resolveGuardConfig, SessionOnce, textHasBypass } from "./guard-lifecycle"
@@ -19,10 +19,7 @@ import { createTestEngineAnalyzer } from "../rules/tests/analyzer"
 import { resolveRuleSeverity } from "../rules/tests/rule-ids"
 import type { ToolExecuteInput, ToolExecuteOutput, ToolGuard } from "../types"
 
-const debugLog = createDebugLog(
-  "test-guard",
-  process.env.TEST_GUARD_DEBUG === "1" || process.env.COMMENT_CHECKER_DEBUG === "1",
-)
+const debugLog = createDebugLog("test-guard", testDebugEnabled())
 
 const PLUGIN_MARKERS = bypassMatchers("test-guard")
 

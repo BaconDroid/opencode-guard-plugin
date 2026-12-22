@@ -526,7 +526,7 @@ cleanup reports that the binary predates `--strip` and rewrites nothing
 
 ## Debug
 
-Set `COMMENT_CHECKER_DEBUG=1` to log what the plugin and the CLI do to stderr. Any other value (including `0`) logs nothing. `TEST_GUARD_DEBUG=1` enables test-guard logs.
+Set `GUARD_DEBUG=1` to log what both guards, the analyzers and the CLI do to stderr. `COMMENT_CHECKER_DEBUG=1` and `TEST_GUARD_DEBUG=1` remain accepted as per-guard aliases (test-guard modules also accept `COMMENT_CHECKER_DEBUG`, for compatibility). Any other value (including `0`) logs nothing.
 
 ## Development
 

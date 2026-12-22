@@ -5,10 +5,13 @@
 // Fail-open: an analyzer error is swallowed and never propagates.
 
 import type { Bypass } from "./bypass"
+import { createDebugLog, guardDebugEnabled } from "./debug"
 import type { ExtractedChange } from "./diff"
 import type { Finding } from "./feedback"
 import type { RunTestOptions } from "../cli"
 import type { HookInput, TestCheckerResult } from "../types"
+
+const debugLog = createDebugLog("analyzer", guardDebugEnabled())
 
 export type AnalyzerTrigger = "after" | "idle" | "on-demand"
 
@@ -87,8 +90,8 @@ export class AnalyzerRegistry {
       try {
         if (!analyzer.isEnabled()) continue
         results.push(await analyzer.analyze(ctx))
-      } catch {
-        // Fail-open on purpose: one analyzer never breaks the others.
+      } catch (err) {
+        debugLog(`analyzer ${analyzer.id} failed (fail-open):`, err)
       }
     }
     return results

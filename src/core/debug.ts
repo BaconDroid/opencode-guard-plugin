@@ -13,3 +13,15 @@ export function createDebugLog(prefix: string, enabled: boolean): DebugLog {
     process.stderr.write(`[${new Date().toISOString()}] [${prefix}] ${message}\n`)
   }
 }
+
+export function guardDebugEnabled(): boolean {
+  return process.env.GUARD_DEBUG === "1"
+}
+
+export function commentDebugEnabled(): boolean {
+  return guardDebugEnabled() || process.env.COMMENT_CHECKER_DEBUG === "1"
+}
+
+export function testDebugEnabled(): boolean {
+  return guardDebugEnabled() || process.env.TEST_GUARD_DEBUG === "1" || process.env.COMMENT_CHECKER_DEBUG === "1"
+}

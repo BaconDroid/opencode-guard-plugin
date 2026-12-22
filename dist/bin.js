@@ -27,6 +27,12 @@ function createDebugLog(prefix, enabled) {
 `);
   };
 }
+function guardDebugEnabled() {
+  return process.env.GUARD_DEBUG === "1";
+}
+function commentDebugEnabled() {
+  return guardDebugEnabled() || process.env.COMMENT_CHECKER_DEBUG === "1";
+}
 
 // src/constants.ts
 var COMMENT_CHECKER_EVENT = "PostToolUse";
@@ -35,7 +41,7 @@ var COMMENT_CHECKER_BINARY_NAME = process.platform === "win32" ? "comment-checke
 var COMMENT_CHECKER_FALLBACK_VERSION = "0.10.1";
 
 // src/downloader.ts
-var debugLog = createDebugLog("comment-checker:downloader", process.env.COMMENT_CHECKER_DEBUG === "1");
+var debugLog = createDebugLog("comment-checker:downloader", commentDebugEnabled());
 var LATEST_TTL_MS = 24 * 60 * 60 * 1000;
 var LATEST_FETCH_TIMEOUT_MS = 5000;
 var LATEST_CACHE_FILE = "latest.json";
@@ -354,7 +360,7 @@ async function runProcess(args, options = {}) {
 }
 
 // src/cli.ts
-var debugLog2 = createDebugLog("comment-checker:cli", process.env.COMMENT_CHECKER_DEBUG === "1");
+var debugLog2 = createDebugLog("comment-checker:cli", commentDebugEnabled());
 function commentHookInput(options) {
   return {
     session_id: options.sessionID,
@@ -546,6 +552,7 @@ function minConfidenceArgs(options) {
 }
 
 // src/core/analyzer.ts
+var debugLog3 = createDebugLog("analyzer", guardDebugEnabled());
 function runAnalyzer(analyzer, ctx) {
   try {
     if (!analyzer.isEnabled())
@@ -2259,18 +2266,8 @@ function passesFloor(confidence, floor) {
   const rank = CONFIDENCE_RANK[confidence.trim().toLowerCase()];
   return rank === undefined || rank >= floorRank(floor);
 }
-var debugLog3 = createDebugLog("test-guard", process.env.TEST_GUARD_DEBUG === "1" || process.env.COMMENT_CHECKER_DEBUG === "1");
-var unknownRuleWarned = new Set;
-function severityFor(checks, ruleId, sessionID) {
-  const resolution = resolveRuleSeverity(checks, ruleId);
-  if (!resolution.known) {
-    const key = `${sessionID}\x00${ruleId}`;
-    if (!unknownRuleWarned.has(key)) {
-      unknownRuleWarned.add(key);
-      debugLog3(`unknown test-checker rule id "${ruleId}" \u2014 enabled at warn`);
-    }
-  }
-  return resolution.severity;
+function severityFor(checks, ruleId) {
+  return resolveRuleSeverity(checks, ruleId).severity;
 }
 function createRuleAnalyzer(getConfig) {
   return {
@@ -2305,7 +2302,7 @@ function toFindings(findings, filePath, checks, sessionID, minConfidence) {
     filePath,
     line: finding.line,
     message: finding.message,
-    severity: severityFor(checks, finding.rule, sessionID),
+    severity: severityFor(checks, finding.rule),
     excerpt: finding.excerpt
   }));
 }

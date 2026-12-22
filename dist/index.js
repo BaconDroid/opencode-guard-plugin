@@ -32,9 +32,18 @@ function createDebugLog(prefix, enabled) {
 `);
   };
 }
+function guardDebugEnabled() {
+  return process.env.GUARD_DEBUG === "1";
+}
+function commentDebugEnabled() {
+  return guardDebugEnabled() || process.env.COMMENT_CHECKER_DEBUG === "1";
+}
+function testDebugEnabled() {
+  return guardDebugEnabled() || process.env.TEST_GUARD_DEBUG === "1" || process.env.COMMENT_CHECKER_DEBUG === "1";
+}
 
 // src/downloader.ts
-var debugLog = createDebugLog("comment-checker:downloader", process.env.COMMENT_CHECKER_DEBUG === "1");
+var debugLog = createDebugLog("comment-checker:downloader", commentDebugEnabled());
 var LATEST_TTL_MS = 24 * 60 * 60 * 1000;
 var LATEST_FETCH_TIMEOUT_MS = 5000;
 var LATEST_CACHE_FILE = "latest.json";
@@ -362,7 +371,7 @@ async function runProcess(args, options = {}) {
 }
 
 // src/cli.ts
-var debugLog2 = createDebugLog("comment-checker:cli", process.env.COMMENT_CHECKER_DEBUG === "1");
+var debugLog2 = createDebugLog("comment-checker:cli", commentDebugEnabled());
 function commentHookInput(options) {
   return {
     session_id: options.sessionID,
@@ -1346,6 +1355,7 @@ class CallMemo {
 }
 
 // src/core/analyzer.ts
+var debugLog3 = createDebugLog("analyzer", guardDebugEnabled());
 function runAnalyzer(analyzer, ctx) {
   try {
     if (!analyzer.isEnabled())
@@ -1371,7 +1381,9 @@ class AnalyzerRegistry {
         if (!analyzer.isEnabled())
           continue;
         results.push(await analyzer.analyze(ctx));
-      } catch {}
+      } catch (err) {
+        debugLog3(`analyzer ${analyzer.id} failed (fail-open):`, err);
+      }
     }
     return results;
   }
@@ -2872,18 +2884,8 @@ function passesFloor(confidence, floor) {
   const rank = CONFIDENCE_RANK[confidence.trim().toLowerCase()];
   return rank === undefined || rank >= floorRank(floor);
 }
-var debugLog3 = createDebugLog("test-guard", process.env.TEST_GUARD_DEBUG === "1" || process.env.COMMENT_CHECKER_DEBUG === "1");
-var unknownRuleWarned = new Set;
-function severityFor(checks, ruleId, sessionID) {
-  const resolution = resolveRuleSeverity(checks, ruleId);
-  if (!resolution.known) {
-    const key = `${sessionID}\x00${ruleId}`;
-    if (!unknownRuleWarned.has(key)) {
-      unknownRuleWarned.add(key);
-      debugLog3(`unknown test-checker rule id "${ruleId}" \u2014 enabled at warn`);
-    }
-  }
-  return resolution.severity;
+function severityFor(checks, ruleId) {
+  return resolveRuleSeverity(checks, ruleId).severity;
 }
 function createRuleAnalyzer(getConfig) {
   return {
@@ -2918,7 +2920,7 @@ function toFindings(findings, filePath, checks, sessionID, minConfidence) {
     filePath,
     line: finding.line,
     message: finding.message,
-    severity: severityFor(checks, finding.rule, sessionID),
+    severity: severityFor(checks, finding.rule),
     excerpt: finding.excerpt
   }));
 }
@@ -2959,7 +2961,7 @@ function binaryToFindings(findings, change, checks, sessionID, minConfidence) {
     filePath: change.filePath,
     line: finding.line,
     message: finding.message,
-    severity: severityFor(checks, finding.rule, sessionID),
+    severity: severityFor(checks, finding.rule),
     excerpt: excerptFromSource(change, finding.line, finding.message),
     ...finding.confidence ? { confidence: finding.confidence } : {}
   }));
@@ -3020,7 +3022,7 @@ function createTestEngineAnalyzer(getConfig, run = runTestChecker) {
 }
 
 // src/core/dispatch.ts
-var debugLog4 = createDebugLog("test-guard", process.env.TEST_GUARD_DEBUG === "1" || process.env.COMMENT_CHECKER_DEBUG === "1");
+var debugLog4 = createDebugLog("test-guard", testDebugEnabled());
 var PLUGIN_MARKERS = bypassMatchers("test-guard");
 var DEFAULT_TEST_GUARD = {
   enabled: false,
@@ -3359,7 +3361,7 @@ function parseJsonSlice(raw, open, close) {
 }
 
 // src/core/parser-adapter.ts
-var debugLog5 = createDebugLog("guard:parser", process.env.TEST_GUARD_DEBUG === "1" || process.env.COMMENT_CHECKER_DEBUG === "1");
+var debugLog5 = createDebugLog("guard:parser", testDebugEnabled());
 function buildParserPayload(changes) {
   const files = [];
   for (const change of changes) {
@@ -3455,7 +3457,7 @@ function createGuardParseTool(controller) {
 }
 
 // src/core/mutation.ts
-var debugLog6 = createDebugLog("guard:mutation", process.env.TEST_GUARD_DEBUG === "1" || process.env.COMMENT_CHECKER_DEBUG === "1");
+var debugLog6 = createDebugLog("guard:mutation", testDebugEnabled());
 function isSurvivor(status) {
   const normalized = status.toLowerCase();
   return normalized === "survived" || normalized === "nocoverage" || normalized === "no coverage" || normalized === "timeout";
@@ -3590,7 +3592,7 @@ function hasRemovalApproval(filePath) {
 }
 
 // src/rules/comments/index.ts
-var debugLog7 = createDebugLog("comment-guard", process.env.COMMENT_CHECKER_DEBUG === "1");
+var debugLog7 = createDebugLog("comment-guard", commentDebugEnabled());
 var MATCHERS2 = bypassMatchers("comment-guard");
 function bypassState(newText, oldText, language, diskDisabled = false) {
   const bypass = applyBypass(newText, MATCHERS2);

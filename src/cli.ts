@@ -14,12 +14,12 @@ import {
   getTestCheckerVersionFromCachePath,
 } from "./downloader"
 import { runProcess } from "./core/runner"
-import { createDebugLog } from "./core/debug"
+import { createDebugLog, commentDebugEnabled } from "./core/debug"
 import type { MinConfidence, StripPolicy } from "./core/config"
 import { COMMENT_CHECKER_EVENT } from "./constants"
 import type { CheckResult, HookInput, TestCheckerFinding, TestCheckerResult } from "./types"
 
-const debugLog = createDebugLog("comment-checker:cli", process.env.COMMENT_CHECKER_DEBUG === "1")
+const debugLog = createDebugLog("comment-checker:cli", commentDebugEnabled())
 
 // Builds the comment-checker hook payload. Shared by the live hook, the audit
 // and the CI check so the event name and shape stay in one place.

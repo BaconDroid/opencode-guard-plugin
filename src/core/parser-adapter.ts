@@ -8,12 +8,12 @@ import type { ExtractedChange } from "./diff"
 import { parseAdvisoryFindings } from "./advisory-findings"
 import { createAdvisoryTool, createIdleAdvisory, idleMessages, type IdleAdvisoryController } from "./idle-advisory"
 import { parseJsonSlice, tryParseJson } from "./json"
-import { createDebugLog } from "./debug"
+import { createDebugLog, testDebugEnabled } from "./debug"
 import { runShellCommand } from "./runner"
 
 const debugLog = createDebugLog(
   "guard:parser",
-  process.env.TEST_GUARD_DEBUG === "1" || process.env.COMMENT_CHECKER_DEBUG === "1",
+  testDebugEnabled(),
 )
 
 export type ParserAdapterConfig = CommandAdapterConfig
