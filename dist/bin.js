@@ -39,6 +39,10 @@ var COMMENT_CHECKER_EVENT = "PostToolUse";
 var DEFAULT_CLI_TIMEOUT_MS = 5000;
 var COMMENT_CHECKER_BINARY_NAME = process.platform === "win32" ? "comment-checker.exe" : "comment-checker";
 var COMMENT_CHECKER_FALLBACK_VERSION = "0.11.0";
+var REMOVAL_MIN_VERSIONS = {
+  "comment-checker": "0.11.0",
+  "test-checker": "0.5.0"
+};
 
 // src/downloader.ts
 var debugLog = createDebugLog("comment-checker:downloader", commentDebugEnabled());
@@ -591,6 +595,30 @@ async function readBinaryVersion(binaryPath, binaryName, timeoutMs) {
   binaryVersionCache.set(binaryPath, version);
   return version;
 }
+function versionParts(version) {
+  const match = /^(\d+)\.(\d+)\.(\d+)/.exec(version);
+  if (!match)
+    return null;
+  return [Number(match[1]), Number(match[2]), Number(match[3])];
+}
+function versionAtLeast(actual, minimum) {
+  const a = versionParts(actual);
+  const b = versionParts(minimum);
+  if (!a || !b)
+    return false;
+  if (a[0] !== b[0])
+    return a[0] > b[0];
+  if (a[1] !== b[1])
+    return a[1] > b[1];
+  return a[2] >= b[2];
+}
+async function removalVersionReason(binaryPath, binaryName, timeoutMs) {
+  const minimum = REMOVAL_MIN_VERSIONS[binaryName];
+  const actual = await readBinaryVersion(binaryPath, binaryName, timeoutMs);
+  if (actual && versionAtLeast(actual, minimum))
+    return null;
+  return `removal pass needs ${binaryName} >= ${minimum} (found ${actual ?? "unknown"})`;
+}
 async function staleBinaryReason(binaryPath, binaryName, expectedVersion, timeoutMs) {
   if (!expectedVersion)
     return null;
@@ -617,6 +645,13 @@ async function binaryPreamble(options) {
     debugLog2(stale);
     return { reason: stale };
   }
+  if (options.removal) {
+    const blocker = await removalVersionReason(binaryPath, binaryName, options.timeoutMs);
+    if (blocker) {
+      debugLog2(blocker);
+      return { reason: blocker };
+    }
+  }
   return { binaryPath };
 }
 async function runCommentChecker(input, options = {}) {
@@ -625,7 +660,8 @@ async function runCommentChecker(input, options = {}) {
     binaryPath: options.cliPath ?? getCommentCheckerPathSync(),
     expectedVersion: options.expectedVersion,
     cacheVersion: getCommentCheckerVersionFromCachePath,
-    timeoutMs: options.timeoutMs
+    timeoutMs: options.timeoutMs,
+    removal: options.strip === true || options.propose === true
   });
   if ("reason" in preamble)
     return didNotRunComment(preamble.reason);
@@ -718,7 +754,8 @@ async function runTestChecker(input, options = {}) {
     binaryPath: resolvedPath,
     expectedVersion: options.expectedVersion,
     cacheVersion: getTestCheckerVersionFromCachePath,
-    timeoutMs: options.timeoutMs
+    timeoutMs: options.timeoutMs,
+    removal: options.strip === true || options.propose === true
   });
   if ("reason" in preamble)
     return { kind: "did-not-run", reason: preamble.reason };
@@ -1676,6 +1713,21 @@ function bypassMatchers(prefix) {
     disableFile: new RegExp(`(?:${names})-disable-file\\b`, "i")
   };
 }
+function scanBypassLines(lines, matchers) {
+  let hasMarker = false;
+  let fileDisabled = false;
+  for (const line of lines) {
+    if (matchers.allow.test(line) || matchers.disableFile.test(line))
+      hasMarker = true;
+    if (matchers.disableFile.test(line))
+      fileDisabled = true;
+  }
+  return { hasMarker, fileDisabled };
+}
+function scanBypass(text, matchers) {
+  return scanBypassLines(text.split(`
+`), matchers);
+}
 
 // src/core/guard-lifecycle.ts
 function tryResolveConfig(getter) {
@@ -1692,8 +1744,7 @@ var REMOVAL_BLOCKING_MARKERS = bypassMatchers([
   "test-checker"
 ]);
 function textHasBypass(text, matchers) {
-  return text.split(`
-`).some((line) => matchers.allow.test(line) || matchers.disableFile.test(line));
+  return scanBypass(text, matchers).hasMarker;
 }
 
 // src/core/test-command.ts
@@ -2085,6 +2136,9 @@ function cleanupPayload(filePath, cwd, content) {
   });
 }
 async function defaultRun(input, binaryPath, timeoutMs, policy, propose) {
+  const blocker = await removalVersionReason(binaryPath, "test-checker", timeoutMs);
+  if (blocker)
+    return { kind: "did-not-run", reason: blocker };
   const args = [binaryPath, "--strip", "--strip-policy", policy];
   if (propose)
     args.push("--propose");

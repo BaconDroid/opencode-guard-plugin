@@ -1,5 +1,6 @@
 import type { MinConfidence, StripPolicy } from "./core/config";
 import type { ExtractedChange } from "./core/diff";
+import { REMOVAL_MIN_VERSIONS } from "./constants";
 import type { CheckResult, HookInput, TestCheckerFinding, TestCheckerResult } from "./types";
 export declare function commentHookInput(options: {
     sessionID: string;
@@ -38,6 +39,8 @@ export interface RunOptions extends RemovalOptions {
     minConfidence?: MinConfidence;
     expectedVersion?: string;
 }
+export type CheckerBinaryName = keyof typeof REMOVAL_MIN_VERSIONS;
+export declare function removalVersionReason(binaryPath: string, binaryName: CheckerBinaryName, timeoutMs?: number): Promise<string | null>;
 export declare function runCommentChecker(input: HookInput, options?: RunOptions): Promise<CheckResult>;
 export declare function parseWithheldNotice(stderr: string): string | undefined;
 export declare function parseCleanupSummary(stderr: string): string | undefined;

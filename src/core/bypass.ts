@@ -27,17 +27,43 @@ export function bypassMatchers(prefix: string | readonly string[]): BypassMatche
   }
 }
 
-// Lists every bypass marker in the text so it can be surfaced in a summary.
-export function collectBypasses(text: string, matchers: BypassMatchers): Bypass[] {
-  const bypasses: Bypass[] = []
-  const lines = text.split("\n")
+export interface BypassScan {
+  hasMarker: boolean
+  fileDisabled: boolean
+}
+
+function collectBypassLines(lines: readonly string[], matchers: BypassMatchers): { notes: Bypass[]; fileDisabled: boolean } {
+  const notes: Bypass[] = []
+  let fileDisabled = false
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!
     const allow = line.match(matchers.allowReason)
-    if (allow) bypasses.push({ kind: "allow", line: i + 1, reason: allow[1]!.trim() })
-    if (matchers.disableFile.test(line)) bypasses.push({ kind: "disable-file", line: i + 1, reason: "" })
+    if (allow) notes.push({ kind: "allow", line: i + 1, reason: allow[1]!.trim() })
+    if (matchers.disableFile.test(line)) {
+      notes.push({ kind: "disable-file", line: i + 1, reason: "" })
+      fileDisabled = true
+    }
   }
-  return bypasses
+  return { notes, fileDisabled }
+}
+
+export function scanBypassLines(lines: readonly string[], matchers: BypassMatchers): BypassScan {
+  let hasMarker = false
+  let fileDisabled = false
+  for (const line of lines) {
+    if (matchers.allow.test(line) || matchers.disableFile.test(line)) hasMarker = true
+    if (matchers.disableFile.test(line)) fileDisabled = true
+  }
+  return { hasMarker, fileDisabled }
+}
+
+export function scanBypass(text: string, matchers: BypassMatchers): BypassScan {
+  return scanBypassLines(text.split("\n"), matchers)
+}
+
+// Lists every bypass marker in the text so it can be surfaced in a summary.
+export function collectBypasses(text: string, matchers: BypassMatchers): Bypass[] {
+  return collectBypassLines(text.split("\n"), matchers).notes
 }
 
 export function isFileDisabled(text: string, matchers: BypassMatchers): boolean {
@@ -54,11 +80,15 @@ export interface BypassCheck {
 }
 
 export function applyBypass(newText: string, matchers: BypassMatchers): BypassCheck {
-  const notes = collectBypasses(newText, matchers)
+  return applyBypassLines(newText.split("\n"), matchers)
+}
+
+export function applyBypassLines(lines: readonly string[], matchers: BypassMatchers): BypassCheck {
+  const { notes, fileDisabled } = collectBypassLines(lines, matchers)
   return {
     notes,
-    fileDisabled: isFileDisabled(newText, matchers),
-    covers: line => withinAllowWindow(newText, line, matchers),
+    fileDisabled,
+    covers: line => withinAllowWindowLines(lines, line, matchers),
   }
 }
 
@@ -70,8 +100,16 @@ export function withinAllowWindow(
   matchers: BypassMatchers,
   window = BYPASS_WINDOW,
 ): boolean {
+  return withinAllowWindowLines(text.split("\n"), line, matchers, window)
+}
+
+function withinAllowWindowLines(
+  lines: readonly string[],
+  line: number,
+  matchers: BypassMatchers,
+  window = BYPASS_WINDOW,
+): boolean {
   if (line <= 0) return false
-  const lines = text.split("\n")
   const from = Math.max(0, line - 1 - window)
   const to = Math.min(lines.length, line + window)
   for (let i = from; i < to; i++) if (matchers.allow.test(lines[i] ?? "")) return true

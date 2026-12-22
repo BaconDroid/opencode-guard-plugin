@@ -1,6 +1,6 @@
 // Fail-open: an analyzer error is swallowed and never propagates.
 
-import type { Bypass } from "./bypass"
+import type { Bypass, BypassCheck } from "./bypass"
 import { createDebugLog, guardDebugEnabled } from "./debug"
 import type { ExtractedChange } from "./diff"
 import type { Finding } from "./feedback"
@@ -16,6 +16,7 @@ export interface AnalyzerContext {
   args?: Record<string, unknown>
   // False when the call carries a plugin-only bypass marker the binary cannot see.
   strip?: boolean
+  bypass?: BypassCheck
 }
 
 export interface AnalyzerResult {

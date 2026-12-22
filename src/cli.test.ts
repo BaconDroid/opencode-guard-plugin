@@ -35,6 +35,7 @@ function writeFakeBinary(kind: FakeKind): string {
     ? "#!/bin/sh\nsleep 30\n"
     : [
         "#!/bin/sh",
+        'if [ "$1" = "--version" ]; then echo "comment-checker 0.11.0"; exit 0; fi',
         `printf '%s\\n' "$@" > '${argsPath}'`,
         `cat > '${stdinPath}'`,
         ...(kind === "comment" ? ['echo "comments detected" >&2'] : []),
@@ -239,19 +240,21 @@ type FakeTestKind = "findings" | "no-xml" | "clean" | "exit1" | "exit127" | "han
 
 function writeFakeTestChecker(kind: FakeTestKind): string {
   const scriptPath = join(dir, "fake-test-checker")
+  const checkBody =
+    kind === "clean"
+      ? "cat > /dev/null\nprintf '%s\\n' 'TEST QUALITY DETECTED: no weakened tests.' >&2\nexit 0"
+      : kind === "no-xml"
+        ? "cat > /dev/null\nprintf '%s\\n' 'TEST QUALITY DETECTED (but no xml)' >&2\nexit 2"
+        : kind === "skip-budget"
+          ? "cat > /dev/null\nprintf '%s\\n' '[test-checker] Skipping: Parse budget exceeded' >&2\nexit 0"
+          : kind === "skip-non-code"
+            ? "cat > /dev/null\nprintf '%s\\n' '[test-checker] Skipping: Non-code file' >&2\nexit 0"
+            : kind === "exit1" || kind === "exit127"
+              ? `cat > /dev/null\nexit ${kind === "exit1" ? 1 : 127}`
+              : "cat > /dev/null\nprintf '%s\\n' 'TEST QUALITY DETECTED' '<findings file=\"/work/a.test.ts\"><finding line-number=\"2\" rule=\"skip-focus-added\" confidence=\"high\">Focused test added.</finding></findings>' '<findings file=\"/work/b.test.ts\"><finding line-number=\"5\" rule=\"empty-test\" confidence=\"medium\">Test body has no executable statement.</finding></findings>' >&2\nexit 2"
   const body = kind === "hang"
     ? "#!/bin/sh\nsleep 30\n"
-    : kind === "clean"
-      ? "#!/bin/sh\ncat > /dev/null\nprintf '%s\\n' 'TEST QUALITY DETECTED: no weakened tests.' >&2\nexit 0\n"
-      : kind === "no-xml"
-        ? "#!/bin/sh\ncat > /dev/null\nprintf '%s\\n' 'TEST QUALITY DETECTED (but no xml)' >&2\nexit 2\n"
-        : kind === "skip-budget"
-          ? "#!/bin/sh\ncat > /dev/null\nprintf '%s\\n' '[test-checker] Skipping: Parse budget exceeded' >&2\nexit 0\n"
-          : kind === "skip-non-code"
-            ? "#!/bin/sh\ncat > /dev/null\nprintf '%s\\n' '[test-checker] Skipping: Non-code file' >&2\nexit 0\n"
-            : kind === "exit1" || kind === "exit127"
-              ? `#!/bin/sh\ncat > /dev/null\nexit ${kind === "exit1" ? 1 : 127}\n`
-              : "#!/bin/sh\ncat > /dev/null\nprintf '%s\\n' 'TEST QUALITY DETECTED' '<findings file=\"/work/a.test.ts\"><finding line-number=\"2\" rule=\"skip-focus-added\" confidence=\"high\">Focused test added.</finding></findings>' '<findings file=\"/work/b.test.ts\"><finding line-number=\"5\" rule=\"empty-test\" confidence=\"medium\">Test body has no executable statement.</finding></findings>' >&2\nexit 2\n"
+    : ["#!/bin/sh", 'if [ "$1" = "--version" ]; then echo "test-checker 0.6.0"; exit 0; fi', checkBody, ""].join("\n")
   writeFileSync(scriptPath, body)
   chmodSync(scriptPath, 0o755)
   return scriptPath
@@ -461,7 +464,14 @@ test("runTestChecker passes the removal-pass flags and none by default", async (
   const binary = join(dir, "args-test-checker")
   writeFileSync(
     binary,
-    ["#!/bin/sh", `printf '%s\\n' "$@" > '${argsPath}'`, "cat > /dev/null", "exit 0", ""].join("\n"),
+    [
+      "#!/bin/sh",
+      'if [ "$1" = "--version" ]; then echo "test-checker 0.6.0"; exit 0; fi',
+      `printf '%s\\n' "$@" > '${argsPath}'`,
+      "cat > /dev/null",
+      "exit 0",
+      "",
+    ].join("\n"),
   )
   chmodSync(binary, 0o755)
 
@@ -475,4 +485,76 @@ test("runTestChecker passes the removal-pass flags and none by default", async (
     stripPolicy: "conservative",
   })
   expect(await Bun.file(argsPath).text()).toBe("--strip\n--propose\n--strip-policy\nconservative\n")
+})
+
+test("refuses a removal pass on comment-checker older than 0.11.0 but keeps ordinary checks working", async () => {
+  const binary = join(dir, "old-comment-checker")
+  writeFileSync(
+    binary,
+    [
+      "#!/bin/sh",
+      'if [ "$1" = "--version" ]; then echo "comment-checker 0.10.1"; exit 0; fi',
+      `printf '%s\\n' "$@" > '${argsPath}'`,
+      "cat > /dev/null",
+      'printf \'%s\' "comment detected" >&2',
+      "exit 2",
+      "",
+    ].join("\n"),
+  )
+  chmodSync(binary, 0o755)
+
+  const stripped = await runCommentChecker(hookInput(), { cliPath: binary, strip: true, propose: true })
+  expect(stripped.didNotRun?.reason).toBe("removal pass needs comment-checker >= 0.11.0 (found 0.10.1)")
+  expect(existsSync(argsPath)).toBe(false)
+
+  const ordinary = await runCommentChecker(hookInput(), { cliPath: binary })
+  expect(ordinary.hasComments).toBe(true)
+  expect(await Bun.file(argsPath).text()).not.toContain("--strip")
+  expect(await Bun.file(argsPath).text()).not.toContain("--propose")
+})
+
+test("refuses a removal pass on test-checker older than 0.5.0 but keeps ordinary checks working", async () => {
+  const binary = join(dir, "old-test-checker")
+  writeFileSync(
+    binary,
+    [
+      "#!/bin/sh",
+      'if [ "$1" = "--version" ]; then echo "test-checker 0.4.0"; exit 0; fi',
+      `printf '%s\\n' "$@" > '${argsPath}'`,
+      "cat > /dev/null",
+      `printf '%s\\n' '<findings file="/work/a.test.ts"><finding line-number="2" rule="focus-added" confidence="high">Focused.</finding></findings>' >&2`,
+      "exit 2",
+      "",
+    ].join("\n"),
+  )
+  chmodSync(binary, 0o755)
+
+  const stripped = await runTestChecker(testHookInput(), { cliPath: binary, strip: true, propose: true })
+  expect(stripped).toEqual({ kind: "did-not-run", reason: "removal pass needs test-checker >= 0.5.0 (found 0.4.0)" })
+  expect(existsSync(argsPath)).toBe(false)
+
+  const ordinary = await runTestChecker(testHookInput(), { cliPath: binary })
+  expect(ordinary.kind).toBe("findings")
+  expect(await Bun.file(argsPath).text()).not.toContain("--strip")
+  expect(await Bun.file(argsPath).text()).not.toContain("--propose")
+})
+
+test("refuses a removal pass when the binary version cannot be read", async () => {
+  const binary = join(dir, "versionless-comment-checker")
+  writeFileSync(
+    binary,
+    [
+      "#!/bin/sh",
+      'if [ "$1" = "--version" ]; then exit 0; fi',
+      `printf '%s\\n' "$@" > '${argsPath}'`,
+      "cat > /dev/null",
+      "exit 0",
+      "",
+    ].join("\n"),
+  )
+  chmodSync(binary, 0o755)
+
+  const result = await runCommentChecker(hookInput(), { cliPath: binary, strip: true })
+  expect(result.didNotRun?.reason).toBe("removal pass needs comment-checker >= 0.11.0 (found unknown)")
+  expect(existsSync(argsPath)).toBe(false)
 })

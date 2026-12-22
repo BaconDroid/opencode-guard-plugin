@@ -26,7 +26,7 @@ function writeCleanupStub(dir: string, body: string): string {
   return path
 }
 
-function writeTestCheckerCache(root: string, version = "0.1.0"): string {
+function writeTestCheckerCache(root: string, version = "0.6.0"): string {
   const xdg = join(root, "xdg")
   const cacheBase = join(xdg, "opencode-guard-plugin", "test-checker")
   const binaryDir = join(cacheBase, version)
@@ -172,6 +172,7 @@ test("guard cleanup forwards only test files to --strip and renders removed and 
     dir,
     [
       "#!/bin/sh",
+      'if [ "$1" = "--version" ]; then echo "test-checker 0.6.0"; exit 0; fi',
       `printf '%s\\n' "$@" > '${argsPath}'`,
       `printf 'run\\n' >> '${callsPath}'`,
       `cat > '${stdinPath}'`,
@@ -215,6 +216,7 @@ test("guard cleanup forwards --strip-policy to the binary", async () => {
     dir,
     [
       "#!/bin/sh",
+      'if [ "$1" = "--version" ]; then echo "test-checker 0.6.0"; exit 0; fi',
       `printf '%s\\n' "$@" > '${argsPath}'`,
       "cat > /dev/null",
       "printf '%s\\n' '[test-checker] cleanup pass: 0 removed, 0 kept awaiting approval.' >&2",
@@ -248,6 +250,7 @@ for (const { flag, name } of aliasCases) {
       dir,
       [
         "#!/bin/sh",
+        'if [ "$1" = "--version" ]; then echo "test-checker 0.6.0"; exit 0; fi',
         `printf '%s\\n' "$@" > '${argsPath}'`,
         "cat > /dev/null",
         "printf '%s\\n' '[test-checker] cleanup pass: 1 removed, 0 kept awaiting approval.' '  proposed: same [duplicate-test]' >&2",
@@ -275,6 +278,7 @@ test("guard cleanup forwards --paths to the selected files", async () => {
     dir,
     [
       "#!/bin/sh",
+      'if [ "$1" = "--version" ]; then echo "test-checker 0.6.0"; exit 0; fi',
       `cat >> '${callsPath}'`,
       `printf '\\n' >> '${callsPath}'`,
       "printf '%s\\n' '[test-checker] cleanup pass: 0 removed, 0 kept awaiting approval.' >&2",
@@ -296,11 +300,36 @@ test("guard cleanup forwards --paths to the selected files", async () => {
 test("guard cleanup reports a pre-strip binary as nothing to do and exits 0", async () => {
   const dir = tempDir("guard-bin-cleanup-old-")
   writeFileSync(join(dir, "a.test.ts"), "test('a', () => {\n  expect(1).toBe(1)\n})\n")
-  const binary = writeCleanupStub(dir, "#!/bin/sh\ncat > /dev/null\nexit 0\n")
+  const binary = writeCleanupStub(dir, "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"test-checker 0.5.0\"; exit 0; fi\ncat > /dev/null\nexit 0\n")
 
   const result = runCli(["guard", "cleanup"], dir, { TC_BINARY: binary })
 
   expect(result.exitCode).toBe(0)
   expect(result.stdout).toContain("predate `--strip`")
   expect(result.stdout).toContain("nothing was rewritten")
+})
+
+test("guard cleanup refuses a removal pass on test-checker older than 0.5.0", async () => {
+  const dir = tempDir("guard-bin-cleanup-min-version-")
+  writeFileSync(join(dir, "a.test.ts"), "test('a', () => {\n  expect(1).toBe(1)\n})\n")
+  const argsPath = join(dir, "args.txt")
+  const binary = writeCleanupStub(
+    dir,
+    [
+      "#!/bin/sh",
+      `printf '%s\\n' "$@" > '${argsPath}'`,
+      'if [ "$1" = "--version" ]; then echo "test-checker 0.4.0"; exit 0; fi',
+      "cat > /dev/null",
+      "exit 0",
+      "",
+    ].join("\n"),
+  )
+
+  const result = runCli(["guard", "cleanup", "--propose"], dir, { TC_BINARY: binary })
+
+  expect(result.exitCode).toBe(0)
+  expect(result.stdout).toContain("removal pass needs test-checker >= 0.5.0 (found 0.4.0)")
+  const recorded = await Bun.file(argsPath).text()
+  expect(recorded).not.toContain("--strip")
+  expect(recorded).not.toContain("--propose")
 })

@@ -18,7 +18,7 @@ import { createDebugLog, commentDebugEnabled } from "./core/debug"
 import { decodeXml, parseXmlAttributes, summaryFrom } from "./core/text"
 import type { MinConfidence, StripPolicy } from "./core/config"
 import type { ExtractedChange } from "./core/diff"
-import { COMMENT_CHECKER_EVENT } from "./constants"
+import { COMMENT_CHECKER_EVENT, REMOVAL_MIN_VERSIONS } from "./constants"
 import type { CheckResult, HookInput, TestCheckerFinding, TestCheckerResult } from "./types"
 
 const debugLog = createDebugLog("comment-checker:cli", commentDebugEnabled())
@@ -285,6 +285,8 @@ function removalArgs(options: RemovalOptions): string[] {
 // blocks a check on its own: an unreadable version is treated as "unknown".
 const binaryVersionCache = new Map<string, string | null>()
 
+export type CheckerBinaryName = keyof typeof REMOVAL_MIN_VERSIONS
+
 async function readBinaryVersion(
   binaryPath: string,
   binaryName: string,
@@ -299,6 +301,32 @@ async function readBinaryVersion(
   }
   binaryVersionCache.set(binaryPath, version)
   return version
+}
+
+function versionParts(version: string): [number, number, number] | null {
+  const match = /^(\d+)\.(\d+)\.(\d+)/.exec(version)
+  if (!match) return null
+  return [Number(match[1]), Number(match[2]), Number(match[3])]
+}
+
+function versionAtLeast(actual: string, minimum: string): boolean {
+  const a = versionParts(actual)
+  const b = versionParts(minimum)
+  if (!a || !b) return false
+  if (a[0] !== b[0]) return a[0] > b[0]
+  if (a[1] !== b[1]) return a[1] > b[1]
+  return a[2] >= b[2]
+}
+
+export async function removalVersionReason(
+  binaryPath: string,
+  binaryName: CheckerBinaryName,
+  timeoutMs?: number,
+): Promise<string | null> {
+  const minimum = REMOVAL_MIN_VERSIONS[binaryName]
+  const actual = await readBinaryVersion(binaryPath, binaryName, timeoutMs)
+  if (actual && versionAtLeast(actual, minimum)) return null
+  return `removal pass needs ${binaryName} >= ${minimum} (found ${actual ?? "unknown"})`
 }
 
 // Returns a user-facing reason when the cached binary reports a version other
@@ -320,11 +348,12 @@ function didNotRunComment(reason: string): CheckResult {
 }
 
 async function binaryPreamble(options: {
-  binaryName: string
+  binaryName: CheckerBinaryName
   binaryPath: string | null
   expectedVersion?: string
   cacheVersion: (binaryPath: string) => string | null
   timeoutMs?: number
+  removal?: boolean
 }): Promise<{ binaryPath: string } | { reason: string }> {
   const { binaryPath, binaryName } = options
   if (!binaryPath) {
@@ -345,6 +374,13 @@ async function binaryPreamble(options: {
     debugLog(stale)
     return { reason: stale }
   }
+  if (options.removal) {
+    const blocker = await removalVersionReason(binaryPath, binaryName, options.timeoutMs)
+    if (blocker) {
+      debugLog(blocker)
+      return { reason: blocker }
+    }
+  }
   return { binaryPath }
 }
 
@@ -355,6 +391,7 @@ export async function runCommentChecker(input: HookInput, options: RunOptions = 
     expectedVersion: options.expectedVersion,
     cacheVersion: getCommentCheckerVersionFromCachePath,
     timeoutMs: options.timeoutMs,
+    removal: options.strip === true || options.propose === true,
   })
   if ("reason" in preamble) return didNotRunComment(preamble.reason)
   const { binaryPath } = preamble
@@ -477,6 +514,7 @@ export async function runTestChecker(input: HookInput, options: RunTestOptions =
     expectedVersion: options.expectedVersion,
     cacheVersion: getTestCheckerVersionFromCachePath,
     timeoutMs: options.timeoutMs,
+    removal: options.strip === true || options.propose === true,
   })
   if ("reason" in preamble) return { kind: "did-not-run", reason: preamble.reason }
   const { binaryPath } = preamble

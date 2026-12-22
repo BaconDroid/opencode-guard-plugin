@@ -41,7 +41,7 @@ chmodSync(binaryPath, 0o755)
 // exit-2 paths are deterministic without touching the network. On findings it
 // mirrors the real contract: a human message plus a `<findings>` XML block on
 // stderr and exit 2; on success a message on stderr and exit 0.
-const testVersion = "0.1.0"
+const testVersion = "0.6.0"
 const testCacheBase = join(cacheRoot, "opencode-guard-plugin", "test-checker")
 const testBinaryDir = join(testCacheBase, testVersion)
 const testBinaryPath = join(testBinaryDir, process.platform === "win32" ? "test-checker.exe" : "test-checker")
@@ -863,6 +863,51 @@ test("still warns when the allow marker is out of range", async () => {
   const output = writeOutput("Wrote file successfully.")
 
   await hooks["tool.execute.before"](TOOL_AFTER_INPUT, writeArgs("// explain\nconst a = 1\nconst b = 2\nconst c = 3\n// comment-guard: allow x\n"))
+  await hooks["tool.execute.after"](TOOL_AFTER_INPUT, output)
+
+  expect(output.output).toContain("COMMENT/DOCSTRING DETECTED")
+  expect(await cliInvocations()).toHaveLength(1)
+})
+
+test("covers a comment at the allow window edge and not one line past it", async () => {
+  const hooks = await newSession()
+  const atEdge = writeOutput("Wrote file successfully.")
+
+  await hooks["tool.execute.before"](TOOL_AFTER_INPUT, writeArgs("// comment-guard: allow legacy\nconst a = 1\n// explain\n"))
+  await hooks["tool.execute.after"](TOOL_AFTER_INPUT, atEdge)
+
+  expect(atEdge.output).not.toContain("COMMENT/DOCSTRING DETECTED")
+  expect(await cliInvocations()).toHaveLength(0)
+
+  const pastEdge = writeOutput("Wrote file successfully.")
+  const pastEdgeInput = { ...TOOL_AFTER_INPUT, callID: "call-edge-2" }
+  await hooks["tool.execute.before"](
+    pastEdgeInput,
+    writeArgs("// comment-guard: allow legacy\nconst a = 1\nconst b = 2\n// explain\n"),
+  )
+  await hooks["tool.execute.after"](pastEdgeInput, pastEdge)
+
+  expect(pastEdge.output).toContain("COMMENT/DOCSTRING DETECTED")
+  expect(await cliInvocations()).toHaveLength(1)
+})
+
+test("does not reuse a repeated comment line inside the allow window", async () => {
+  const hooks = await newSession()
+  const output = writeOutput("Wrote file successfully.")
+  const content = [
+    "const start = 1",
+    "// explain",
+    "// comment-guard: allow legacy",
+    "const a = 1",
+    "const b = 2",
+    "const c = 3",
+    "const d = 4",
+    "const e = 5",
+    "// explain",
+    "",
+  ].join("\n")
+
+  await hooks["tool.execute.before"](TOOL_AFTER_INPUT, writeArgs(content))
   await hooks["tool.execute.after"](TOOL_AFTER_INPUT, output)
 
   expect(output.output).toContain("COMMENT/DOCSTRING DETECTED")
