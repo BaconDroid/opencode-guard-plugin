@@ -129,6 +129,83 @@ test("skips the removal pass when the on-disk file already carries a plugin mark
   expect(await Bun.file(argsPath).text()).not.toContain("--strip")
 })
 
+test("still runs the removal pass when the warning budget is spent and auto_fix is on", async () => {
+  const argsPath = join(dir, "budget-strip-args.txt")
+  const scriptPath = join(dir, "fake-comment-checker-budget-strip")
+  writeFileSync(scriptPath, `#!/bin/sh\nprintf '%s\\n' "$*" >> '${argsPath}'\ncat > /dev/null\nprintf '%s' "COMMENT/DOCSTRING DETECTED" >&2\nexit 2\n`)
+  chmodSync(scriptPath, 0o755)
+  const guard = createCommentGuard(
+    () => config({ autoFix: "apply", maxWarningsPerFile: 1, dedupWindowMs: 0 }),
+    { resolvePath: async () => scriptPath },
+  )
+
+  const first = await writeWithComment(guard, "budget-strip", "budget-strip-1")
+  expect(first.output).toContain("COMMENT/DOCSTRING DETECTED")
+  const second = await writeWithComment(guard, "budget-strip", "budget-strip-2")
+  expect(second.output).toBe(BASE)
+
+  const calls = (await Bun.file(argsPath).text()).trim().split("\n")
+  expect(calls).toHaveLength(2)
+  expect(calls.every(line => line.includes("--strip"))).toBe(true)
+})
+
+test("appends only the strip summary when the warning budget is spent and auto_fix is on", async () => {
+  const scriptPath = join(dir, "fake-comment-checker-budget-summary")
+  writeFileSync(
+    scriptPath,
+    `#!/bin/sh\ncat > /dev/null\nprintf '%s\\n' "COMMENT/DOCSTRING DETECTED" "[comment-checker] strip: 1 removed" >&2\nexit 2\n`,
+  )
+  chmodSync(scriptPath, 0o755)
+  const guard = createCommentGuard(
+    () => config({ autoFix: "apply", maxWarningsPerFile: 1, dedupWindowMs: 0 }),
+    { resolvePath: async () => scriptPath },
+  )
+
+  await writeWithComment(guard, "budget-summary", "budget-summary-1")
+  const second = await writeWithComment(guard, "budget-summary", "budget-summary-2")
+  expect(second.output).not.toContain("COMMENT/DOCSTRING DETECTED")
+  expect(second.output).toContain("[comment-checker] strip: 1 removed")
+})
+
+test("gates an edit on the snippet when auto_fix is off and on the file when it is on", async () => {
+  const filePath = join(dir, "existing.ts")
+  writeFileSync(filePath, "// existing comment\nexport const a = 1\n")
+  let calls = 0
+  const run = async (autoFix: "off" | "apply") => {
+    calls = 0
+    const guard = createCommentGuard(
+      () => config({ autoFix, triggerTools: new Set(["edit"]) }),
+      {
+        resolvePath: async () => fakeBinary(0),
+        runCheck: async () => {
+          calls += 1
+          return { hasComments: false, message: "" }
+        },
+      },
+    )
+    const output: Output = { title: "", output: BASE, metadata: {} }
+    const input = { tool: "edit", sessionID: `gate-${autoFix}`, callID: `gate-${autoFix}` }
+    await guard.before(input, { args: { filePath, oldString: "export const a = 1", newString: "export const a = 2" } })
+    await guard.after(input, output)
+    return calls
+  }
+
+  expect(await run("off")).toBe(0)
+  expect(await run("apply")).toBe(1)
+})
+
+test("shows an exit-0 parse-budget skip notice once per session", async () => {
+  const scriptPath = join(dir, "fake-comment-checker-skip")
+  writeFileSync(scriptPath, `#!/bin/sh\ncat > /dev/null\nprintf '%s\\n' '[check-comments] Skipping: Parse budget exceeded' >&2\nexit 0\n`)
+  chmodSync(scriptPath, 0o755)
+  const guard = makeGuard(scriptPath)
+
+  const first = await writeWithComment(guard, "skip-notice", "skip-notice-1")
+  expect(first.output).toContain("Parse budget exceeded")
+  const second = await writeWithComment(guard, "skip-notice", "skip-notice-2")
+  expect(second.output).toBe(BASE)
+})
+
 test("passes the resolved project directory as the hook payload cwd", async () => {
   const seen: string[] = []
   const guard = createCommentGuard(() => config({ directory: "/repo-root" }), {

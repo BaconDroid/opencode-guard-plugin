@@ -1,5 +1,5 @@
 import { test, expect, afterEach, afterAll } from "bun:test"
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import {
@@ -651,4 +651,20 @@ test("directory walk skips node_modules and hidden directories", () => {
   const files = listRepositoryFiles(walkDir, ["."])
   expect(files.some(f => f.includes("real.test.ts"))).toBe(true)
   expect(files.some(f => f.includes("node_modules"))).toBe(false)
+})
+
+test("directory walk skips symlinked files and directories", () => {
+  const walkDir = tempDir("guard-audit-symlink-")
+  const outside = tempDir("guard-audit-outside-")
+  writeFileSync(join(walkDir, "real.test.ts"), "test('x', () => {})\n")
+  writeFileSync(join(outside, "linked.test.ts"), "test('y', () => {})\n")
+  try {
+    symlinkSync(outside, join(walkDir, "linked-dir"), "dir")
+    symlinkSync(join(outside, "linked.test.ts"), join(walkDir, "linked-file.test.ts"))
+  } catch {
+    return
+  }
+  const files = listRepositoryFiles(walkDir, ["."])
+  expect(files.some(f => f.includes("real.test.ts"))).toBe(true)
+  expect(files.some(f => f.includes("linked"))).toBe(false)
 })

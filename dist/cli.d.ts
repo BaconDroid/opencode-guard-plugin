@@ -25,6 +25,7 @@ export declare function startBackgroundInit(): void;
 export declare function getTestCheckerPath(): Promise<string | null>;
 export declare function getTestCheckerPathSync(): string | null;
 export declare function startTestCheckerBackgroundInit(): void;
+export declare function resolveTestCheckerPath(cliPath: string | undefined, syncPath?: () => string | null, resolvePath?: () => Promise<string | null>): Promise<string | null>;
 interface RemovalOptions {
     strip?: boolean;
     propose?: boolean;
@@ -40,6 +41,7 @@ export interface RunOptions extends RemovalOptions {
 export declare function runCommentChecker(input: HookInput, options?: RunOptions): Promise<CheckResult>;
 export declare function parseWithheldNotice(stderr: string): string | undefined;
 export declare function parseCleanupSummary(stderr: string): string | undefined;
+export declare function parseSkippedNotice(stderr: string): string | undefined;
 export interface RunTestOptions extends RemovalOptions {
     cliPath?: string;
     timeoutMs?: number;

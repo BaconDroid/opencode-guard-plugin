@@ -283,6 +283,19 @@ for (const scenario of DID_NOT_RUN_CASES) {
   }, 20_000)
 }
 
+test("surfaces an exit-0 parse-budget skip once per session", async () => {
+  const cliPath = fakeTestChecker(
+    "fake-test-checker-skip",
+    "#!/bin/sh\ncat > /dev/null\nprintf '%s\\n' '[test-checker] Skipping: Parse budget exceeded' >&2\nexit 0\n",
+  )
+  const guard = guardWithChecker(cliPath)
+
+  const first = await writeTestFile(guard, "skip-notice", "skip-first")
+  expect(first.output).toContain("Parse budget exceeded")
+  const second = await writeTestFile(guard, "skip-notice", "skip-second")
+  expect(second.output).toBe("Wrote file successfully.")
+})
+
 test("a stale cached binary reports did-not-run once per session", async () => {
   const cliPath = fakeTestChecker(
     "fake-test-checker-stale-version",

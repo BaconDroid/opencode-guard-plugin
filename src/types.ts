@@ -44,6 +44,8 @@ export interface CheckResult {
   // binary, spawn failure, timeout, or an exit code other than 0/2). When
   // present, no check happened: `hasComments` is false and `message` is empty.
   didNotRun?: { reason: string }
+  // Exit-0 skip notice (for example a parse-budget skip), shown once per session.
+  notice?: string
 }
 
 // One finding as reported by the `test-checker` binary (exit 2, `<findings>`
@@ -65,5 +67,5 @@ export interface TestCheckerFinding {
 //   did-not-run -> no check happened (missing/non-executable binary, spawn
 //                  failure, timeout, unparseable exit-2 output, or another exit code)
 export type TestCheckerResult =
-  | { kind: "findings"; findings: TestCheckerFinding[]; summary?: string; withheld?: string }
+  | { kind: "findings"; findings: TestCheckerFinding[]; summary?: string; withheld?: string; skipped?: string }
   | { kind: "did-not-run"; reason: string }

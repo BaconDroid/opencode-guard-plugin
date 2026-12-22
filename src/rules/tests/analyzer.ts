@@ -62,8 +62,8 @@ function binaryToFindings(
 // The test guard's only detection path: ask the `test-checker` binary about a
 // test, harness or config change. When the binary cannot run or its output is
 // unparseable, the result carries `didNotRun` so the guard can say nothing
-// checked the write. Non-test, non-harness changes, deletes and empty-newText
-// changes are out of the binary's scope and report no findings.
+// checked the write. Non-test, non-harness changes are out of the binary's
+// scope and report no findings.
 export function createTestEngineAnalyzer(
   getConfig: () => TestEngineConfig,
   run: TestCheckerRunner = runTestChecker,
@@ -81,9 +81,7 @@ export function createTestEngineAnalyzer(
       // cannot route a harness file down the test-file analysis path.
       const isHarnessFile = isHarnessPath(change.filePath)
       const isConfigFile = isTestConfigPath(change.filePath)
-      const shouldCheck =
-        (isTestFile || isHarnessFile || isConfigFile) && !change.isDelete && change.newText.trim().length > 0
-      if (!shouldCheck) return {}
+      if (!isTestFile && !isHarnessFile && !isConfigFile) return {}
 
       let outcome: TestCheckerResult | null = null
       try {
@@ -112,11 +110,12 @@ export function createTestEngineAnalyzer(
         const findings = binaryToFindings(outcome.findings, change, config.checks).filter(
           finding => !bypass.fileDisabled && !bypass.covers(finding.line),
         )
+        const notices = [outcome.withheld, outcome.skipped].filter((notice): notice is string => Boolean(notice))
         return {
           findings,
           bypasses: bypass.notes,
           ...(outcome.summary ? { summary: outcome.summary } : {}),
-          ...(outcome.withheld ? { notice: outcome.withheld } : {}),
+          ...(notices.length > 0 ? { notice: notices.join("\n") } : {}),
         }
       }
       if (outcome?.kind === "did-not-run") return { didNotRun: outcome.reason }

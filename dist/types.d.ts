@@ -39,6 +39,7 @@ export interface CheckResult {
     didNotRun?: {
         reason: string;
     };
+    notice?: string;
 }
 export interface TestCheckerFinding {
     file: string;
@@ -52,6 +53,7 @@ export type TestCheckerResult = {
     findings: TestCheckerFinding[];
     summary?: string;
     withheld?: string;
+    skipped?: string;
 } | {
     kind: "did-not-run";
     reason: string;

@@ -144,9 +144,11 @@ test("guard check --diff reports did-not-run when test-checker is unavailable", 
   git(dir, ["add", "."])
   git(dir, ["commit", "-m", "init"])
   writeFileSync(join(dir, "a.test.ts"), "test.only('a', () => {\n  expect(1).toBe(1)\n})\n")
+  const blockedCache = join(dir, "empty-xdg")
+  writeFileSync(blockedCache, "")
 
   const result = runCli(["guard", "check", "--diff"], dir, {
-    XDG_CACHE_HOME: join(dir, "empty-xdg"),
+    XDG_CACHE_HOME: blockedCache,
     TEST_CHECKER_VERSION: "",
   })
   expect(result.exitCode).toBe(0)

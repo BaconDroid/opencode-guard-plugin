@@ -229,6 +229,21 @@ export function startTestCheckerBackgroundInit(): void {
   testCheckerResolver.startBackgroundInit()
 }
 
+export async function resolveTestCheckerPath(
+  cliPath: string | undefined,
+  syncPath: () => string | null = getTestCheckerPathSync,
+  resolvePath: () => Promise<string | null> = getTestCheckerPath,
+): Promise<string | null> {
+  if (cliPath !== undefined) return cliPath
+  const cached = syncPath()
+  if (cached) return cached
+  try {
+    return await resolvePath()
+  } catch {
+    return null
+  }
+}
+
 // The checkers only run a removal pass with `--strip`; `--propose` reports the
 // planned removals instead, and `--strip-policy` is ignored without `--strip`.
 interface RemovalOptions {
@@ -363,7 +378,8 @@ export async function runCommentChecker(input: HookInput, options: RunOptions = 
   debugLog("exit code:", exitCode, "stdout length:", stdout.length, "stderr length:", stderr.length)
 
   if (exitCode === 0) {
-    return { hasComments: false, message: "" }
+    const notice = parseSkippedNotice(stderr)
+    return { hasComments: false, message: "", ...(notice ? { notice } : {}) }
   }
 
   if (exitCode === 2) {
@@ -387,6 +403,20 @@ export function parseCleanupSummary(stderr: string): string | undefined {
   if (index < 0) return undefined
   const summary = stderr.slice(index).trim()
   return summary.length > 0 ? summary : undefined
+}
+
+const ROUTINE_SKIP = /^(?:Non-code|Non-test|No content|Unsupported tool|No file path)\b/
+
+export function parseSkippedNotice(stderr: string): string | undefined {
+  for (const raw of stderr.split("\n")) {
+    const line = raw.trim()
+    const marker = line.indexOf("Skipping:")
+    if (marker < 0) continue
+    const reason = line.slice(marker + "Skipping:".length).trim()
+    if (reason.length === 0 || ROUTINE_SKIP.test(reason)) continue
+    return line
+  }
+  return undefined
 }
 
 export interface RunTestOptions extends RemovalOptions {
@@ -443,9 +473,10 @@ export function parseTestCheckerFindings(stderr: string, fallbackFile?: string):
 //   spawn/ENOENT/timeout/other exit -> did-not-run, so the caller can say so
 //                           instead of reporting a silent "no findings"
 export async function runTestChecker(input: HookInput, options: RunTestOptions = {}): Promise<TestCheckerResult> {
+  const resolvedPath = await resolveTestCheckerPath(options.cliPath)
   const preamble = await binaryPreamble({
     binaryName: "test-checker",
-    binaryPath: options.cliPath ?? getTestCheckerPathSync(),
+    binaryPath: resolvedPath,
     expectedVersion: options.expectedVersion,
     cacheVersion: getTestCheckerVersionFromCachePath,
     timeoutMs: options.timeoutMs,
@@ -484,10 +515,12 @@ export async function runTestChecker(input: HookInput, options: RunTestOptions =
 function findingsResult(findings: TestCheckerFinding[], stderr: string): TestCheckerResult {
   const summary = parseCleanupSummary(stderr)
   const withheld = parseWithheldNotice(stderr)
+  const skipped = parseSkippedNotice(stderr)
   return {
     kind: "findings",
     findings,
     ...(summary ? { summary } : {}),
     ...(withheld ? { withheld } : {}),
+    ...(skipped ? { skipped } : {}),
   }
 }
