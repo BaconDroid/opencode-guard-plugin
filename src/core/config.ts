@@ -33,6 +33,15 @@ export function asStripPolicy(value: unknown): StripPolicy | undefined {
   return undefined
 }
 
+export type MinConfidence = "low" | "medium" | "high"
+
+export function asMinConfidence(value: unknown): MinConfidence | undefined {
+  if (typeof value !== "string") return undefined
+  const normalized = value.trim().toLowerCase()
+  if (normalized === "low" || normalized === "medium" || normalized === "high") return normalized
+  return undefined
+}
+
 export type AutoFix = "off" | "propose" | "apply"
 
 export function asAutoFix(value: unknown): AutoFix | undefined {
@@ -54,6 +63,7 @@ export interface GuardBaseConfig {
   timeoutMs?: number
   autoFix?: AutoFix
   stripPolicy?: StripPolicy
+  minConfidence?: MinConfidence
 }
 
 // Options for an opt-in external command adapter (mutation testing, external

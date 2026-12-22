@@ -123,3 +123,14 @@ test("rejects a non-object options value", () => {
 test("rejects a non-boolean enabled", () => {
   expect(validateTupleOptions({ test_guard: { enabled: "yes" } }).valid).toBe(false)
 })
+
+test("accepts min_confidence on both guards and rejects an unknown level", () => {
+  for (const key of ["comment_guard", "test_guard"]) {
+    for (const value of ["low", "medium", "high", "HIGH"]) {
+      expect(validateTupleOptions({ [key]: { min_confidence: value } }).valid).toBe(true)
+    }
+    const bad = validateTupleOptions({ [key]: { min_confidence: "none" } })
+    expect(bad.valid).toBe(false)
+    expect(bad.errors.join()).toContain("min_confidence")
+  }
+})

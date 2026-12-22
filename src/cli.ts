@@ -15,7 +15,7 @@ import {
 } from "./downloader"
 import { runProcess } from "./core/runner"
 import { createDebugLog } from "./core/debug"
-import type { StripPolicy } from "./core/config"
+import type { MinConfidence, StripPolicy } from "./core/config"
 import { COMMENT_CHECKER_EVENT } from "./constants"
 import type { CheckResult, HookInput, TestCheckerFinding, TestCheckerResult } from "./types"
 
@@ -191,6 +191,7 @@ export interface RunOptions extends RemovalOptions {
   cliPath?: string
   prompt?: string
   timeoutMs?: number
+  minConfidence?: MinConfidence
   // The version the plugin pinned for this binary. Defaults to the version
   // segment of a cache path; binaries resolved elsewhere are not checked.
   expectedVersion?: string
@@ -284,7 +285,7 @@ export async function runCommentChecker(input: HookInput, options: RunOptions = 
   if (options.prompt && options.prompt.trim().length > 0) {
     args.push("--prompt", options.prompt)
   }
-  args.push(...removalArgs(options))
+  args.push(...removalArgs(options), ...minConfidenceArgs(options))
 
   const outcome = await runProcess(args, { stdin: jsonInput, timeoutMs: options.timeoutMs })
   if (outcome === "timeout") {
@@ -312,6 +313,11 @@ export interface RunTestOptions extends RemovalOptions {
   cliPath?: string
   timeoutMs?: number
   expectedVersion?: string
+  minConfidence?: MinConfidence
+}
+
+function minConfidenceArgs(options: { minConfidence?: MinConfidence }): string[] {
+  return options.minConfidence ? ["--min-confidence", options.minConfidence] : []
 }
 
 // Decodes one numeric character reference, guarding against out-of-range code
@@ -415,7 +421,7 @@ export async function runTestChecker(input: HookInput, options: RunTestOptions =
   const jsonInput = JSON.stringify(input)
   debugLog("running test-checker for", input.tool_name, input.tool_input.file_path ?? "", `${jsonInput.length} bytes`)
 
-  const args = [binaryPath, ...removalArgs(options)]
+  const args = [binaryPath, ...removalArgs(options), ...minConfidenceArgs(options)]
   const outcome = await runProcess(args, { stdin: jsonInput, timeoutMs: options.timeoutMs })
   if (outcome === "timeout") {
     debugLog("test-checker abandoned after timeout or stream failure")

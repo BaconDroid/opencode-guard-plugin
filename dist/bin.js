@@ -513,7 +513,7 @@ async function runCommentChecker(input, options = {}) {
   if (options.prompt && options.prompt.trim().length > 0) {
     args.push("--prompt", options.prompt);
   }
-  args.push(...removalArgs(options));
+  args.push(...removalArgs(options), ...minConfidenceArgs(options));
   const outcome = await runProcess(args, { stdin: jsonInput, timeoutMs: options.timeoutMs });
   if (outcome === "timeout") {
     debugLog2("comment-checker abandoned after timeout or stream failure");
@@ -530,6 +530,9 @@ async function runCommentChecker(input, options = {}) {
   debugLog2("unexpected exit code:", exitCode, "stderr:", firstLine(stderr));
   const detail = firstLine(stderr);
   return didNotRunComment(`exited with code ${exitCode}${detail ? `: ${detail}` : ""}`);
+}
+function minConfidenceArgs(options) {
+  return options.minConfidence ? ["--min-confidence", options.minConfidence] : [];
 }
 
 // src/core/analyzer.ts
@@ -2217,6 +2220,17 @@ function runTestRules(ctx) {
 }
 
 // src/rules/tests/analyzer.ts
+var CONFIDENCE_RANK = { low: 0, medium: 1, high: 2 };
+var LOW_RULE_IDS = new Set(ADVISORY_RULES.map((rule) => rule.id));
+function floorRank(floor) {
+  return CONFIDENCE_RANK[(floor ?? "medium").toLowerCase()] ?? 1;
+}
+function passesFloor(confidence, floor) {
+  if (confidence === undefined)
+    return true;
+  const rank = CONFIDENCE_RANK[confidence.trim().toLowerCase()];
+  return rank === undefined || rank >= floorRank(floor);
+}
 var debugLog3 = createDebugLog("test-guard", process.env.TEST_GUARD_DEBUG === "1" || process.env.COMMENT_CHECKER_DEBUG === "1");
 var unknownRuleWarned = new Set;
 function severityFor(checks, ruleId, sessionID) {
@@ -2251,14 +2265,14 @@ function createRuleAnalyzer(getConfig) {
         }
       });
       return {
-        findings: toFindings(result.findings, change.filePath, config.checks, ctx.sessionID),
+        findings: toFindings(result.findings, change.filePath, config.checks, ctx.sessionID, config.minConfidence),
         bypasses: result.bypasses
       };
     }
   };
 }
-function toFindings(findings, filePath, checks, sessionID) {
-  return findings.map((finding) => ({
+function toFindings(findings, filePath, checks, sessionID, minConfidence) {
+  return findings.filter((finding) => passesFloor(LOW_RULE_IDS.has(finding.rule) ? "low" : "high", minConfidence)).map((finding) => ({
     rule: finding.rule,
     filePath,
     line: finding.line,
@@ -2365,7 +2379,8 @@ function runDiffCheck(options) {
       enabled: true,
       testPatterns,
       checks,
-      isTestFile: isTestFileForAnalysis(change.filePath, testPatterns)
+      isTestFile: isTestFileForAnalysis(change.filePath, testPatterns),
+      minConfidence: options.includeAdvisory ? "low" : "medium"
     }));
     const result = runAnalyzer(analyzer, { tool: "", sessionID: "guard-check", change });
     for (const finding of result.findings ?? []) {
@@ -2462,6 +2477,14 @@ function asStripPolicy(value) {
     return normalized;
   return;
 }
+function asMinConfidence(value) {
+  if (typeof value !== "string")
+    return;
+  const normalized = value.trim().toLowerCase();
+  if (normalized === "low" || normalized === "medium" || normalized === "high")
+    return normalized;
+  return;
+}
 function asAutoFix(value) {
   if (typeof value !== "string")
     return;
@@ -2554,7 +2577,10 @@ function validateCommentChecker(record, path, errors) {
   if (record.strip_policy !== undefined && asStripPolicy(record.strip_policy) === undefined) {
     errors.push(`${path}.strip_policy must be one of conservative, balanced, aggressive`);
   }
-  rejectUnknown(record, ["enabled", "custom_prompt", "append_prompt", "max_warnings_per_file", "dedup_window_ms", "timeout_ms", "tools", "paths", "auto_fix", "strip_policy"], path, errors);
+  if (record.min_confidence !== undefined && asMinConfidence(record.min_confidence) === undefined) {
+    errors.push(`${path}.min_confidence must be one of low, medium, high`);
+  }
+  rejectUnknown(record, ["enabled", "custom_prompt", "append_prompt", "max_warnings_per_file", "dedup_window_ms", "timeout_ms", "tools", "paths", "auto_fix", "strip_policy", "min_confidence"], path, errors);
 }
 function validateTestGuard(record, path, errors) {
   if (record.enabled !== undefined && typeof record.enabled !== "boolean")
@@ -2585,6 +2611,9 @@ function validateTestGuard(record, path, errors) {
   }
   if (record.strip_policy !== undefined && asStripPolicy(record.strip_policy) === undefined) {
     errors.push(`${path}.strip_policy must be one of conservative, balanced, aggressive`);
+  }
+  if (record.min_confidence !== undefined && asMinConfidence(record.min_confidence) === undefined) {
+    errors.push(`${path}.min_confidence must be one of low, medium, high`);
   }
   if (record.checks !== undefined) {
     if (!isRecord(record.checks))
@@ -2629,7 +2658,8 @@ function validateTestGuard(record, path, errors) {
     "parser",
     "timeout_ms",
     "auto_fix",
-    "strip_policy"
+    "strip_policy",
+    "min_confidence"
   ], path, errors);
 }
 function validateMutation(record, path, errors) {
@@ -2867,7 +2897,13 @@ function auditTestFile(file, includeAdvisory) {
   });
   const checks = buildRuleChecks(includeAdvisory);
   const isTestFile = file.isTestFile ?? true;
-  const analyzer = createRuleAnalyzer(() => ({ enabled: true, testPatterns: [], checks, isTestFile }));
+  const analyzer = createRuleAnalyzer(() => ({
+    enabled: true,
+    testPatterns: [],
+    checks,
+    isTestFile,
+    minConfidence: includeAdvisory ? "low" : "medium"
+  }));
   const result = runAnalyzer(analyzer, { tool: "", sessionID: "guard-audit", change });
   const findings = [];
   for (const finding of result.findings ?? []) {

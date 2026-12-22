@@ -7,6 +7,7 @@ import {
   asBoolean,
   asCount,
   asEngine,
+  asMinConfidence,
   asPatterns,
   asRecord,
   asString,
@@ -180,6 +181,7 @@ const resolvedCommentConfig: ResolvedCommentConfig = {
   timeoutMs: DEFAULT_CLI_TIMEOUT_MS,
   autoFix: "off",
   stripPolicy: "balanced",
+  minConfidence: "low",
 }
 
 function asOptionalBoolean(value: unknown): boolean | undefined {
@@ -215,7 +217,8 @@ function resolveGuardBase(
   target: GuardBaseConfig,
   envPrefix: string,
   inputs: ResolveInputs,
-  legacyEnvPrefix?: string,
+  legacyEnvPrefix: string | undefined,
+  defaultMinConfidence: "low" | "medium" | "high",
 ): void {
   const legacy = (suffix: string) => (legacyEnvPrefix ? [`${legacyEnvPrefix}_${suffix}`] : [])
   target.enabled =
@@ -257,6 +260,9 @@ function resolveGuardBase(
   target.autoFix = resolveOption(asAutoFix, `${envPrefix}_AUTO_FIX`, "auto_fix", inputs, legacy("AUTO_FIX")) ?? "off"
   target.stripPolicy =
     resolveOption(asStripPolicy, `${envPrefix}_STRIP_POLICY`, "strip_policy", inputs, legacy("STRIP_POLICY")) ?? "balanced"
+  target.minConfidence =
+    resolveOption(asMinConfidence, `${envPrefix}_MIN_CONFIDENCE`, "min_confidence", inputs, legacy("MIN_CONFIDENCE")) ??
+    defaultMinConfidence
 }
 
 function commentConfigContainer(value: unknown): Record<string, unknown> | undefined {
@@ -274,7 +280,7 @@ function resolveConfiguration(config?: unknown): void {
   const fromConfig = commentConfigContainer(config)
   const inputs = { options, config: fromConfig }
 
-  resolveGuardBase(resolvedCommentConfig, "COMMENT_GUARD", inputs, "COMMENT_CHECKER")
+  resolveGuardBase(resolvedCommentConfig, "COMMENT_GUARD", inputs, "COMMENT_CHECKER", "low")
 
   resolvedCommentConfig.paths =
     resolveOption(asPatterns, "COMMENT_GUARD_PATHS", "paths", inputs, ["COMMENT_CHECKER_PATHS"]) ?? []
@@ -291,6 +297,7 @@ const resolvedTestGuard: ResolvedTestGuard = {
   engine: "binary",
   autoFix: "off",
   stripPolicy: "balanced",
+  minConfidence: "medium",
 }
 
 const resolvedMutation: MutationConfig = { enabled: false }
@@ -302,7 +309,7 @@ function resolveTestGuardConfiguration(config?: unknown): void {
   const fromConfig = asRecord(asRecord(config)?.test_guard)
   const inputs = { options, config: fromConfig }
 
-  resolveGuardBase(resolvedTestGuard, "TEST_GUARD", inputs)
+  resolveGuardBase(resolvedTestGuard, "TEST_GUARD", inputs, undefined, "medium")
 
   resolvedTestGuard.testPatterns =
     resolveOption(asPatterns, "TEST_GUARD_TEST_PATTERNS", "test_patterns", inputs) ?? [...DEFAULT_TEST_PATTERNS]

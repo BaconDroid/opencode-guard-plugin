@@ -1,4 +1,4 @@
-import type { StripPolicy } from "./core/config";
+import type { MinConfidence, StripPolicy } from "./core/config";
 import type { CheckResult, HookInput, TestCheckerFinding, TestCheckerResult } from "./types";
 export declare function commentHookInput(options: {
     sessionID: string;
@@ -21,6 +21,7 @@ export interface RunOptions extends RemovalOptions {
     cliPath?: string;
     prompt?: string;
     timeoutMs?: number;
+    minConfidence?: MinConfidence;
     expectedVersion?: string;
 }
 export declare function runCommentChecker(input: HookInput, options?: RunOptions): Promise<CheckResult>;
@@ -28,6 +29,7 @@ export interface RunTestOptions extends RemovalOptions {
     cliPath?: string;
     timeoutMs?: number;
     expectedVersion?: string;
+    minConfidence?: MinConfidence;
 }
 export declare function parseTestCheckerFindings(stderr: string, fallbackFile?: string): TestCheckerFinding[] | null;
 export declare function runTestChecker(input: HookInput, options?: RunTestOptions): Promise<TestCheckerResult>;

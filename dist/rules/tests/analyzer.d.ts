@@ -1,10 +1,11 @@
-import type { AutoFix, Severity, StripPolicy, TestEngine } from "../../core/config";
+import type { AutoFix, MinConfidence, Severity, StripPolicy, TestEngine } from "../../core/config";
 import type { Analyzer, SyncAnalyzer, TestCheckerRunner } from "../../core/analyzer";
 export interface RuleAnalyzerConfig {
     enabled: boolean;
     testPatterns: string[];
     checks: Record<string, Severity>;
     isTestFile?: boolean;
+    minConfidence?: MinConfidence;
 }
 export declare function createRuleAnalyzer(getConfig: () => RuleAnalyzerConfig): SyncAnalyzer;
 export interface TestEngineConfig extends RuleAnalyzerConfig {

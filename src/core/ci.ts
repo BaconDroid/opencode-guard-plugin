@@ -137,6 +137,7 @@ export function runDiffCheck(options: DiffCheckOptions): DiffCheckResult {
       testPatterns,
       checks,
       isTestFile: isTestFileForAnalysis(change.filePath, testPatterns),
+      minConfidence: options.includeAdvisory ? "low" : "medium",
     }))
     const result = runAnalyzer(analyzer, { tool: "", sessionID: "guard-check", change })
     for (const finding of result.findings ?? []) {

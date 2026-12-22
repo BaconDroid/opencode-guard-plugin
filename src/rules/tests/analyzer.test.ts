@@ -304,3 +304,31 @@ test("passes strip options from auto_fix and strip_policy to the runner", async 
   await engine.analyze(ctx(change("it('a', () => {\n  expect(1).toBe(1)\n})\n")))
   expect(seen).toEqual([{ strip: true, propose: false, stripPolicy: "aggressive" }])
 })
+
+test("min_confidence floor filters binary findings: low shows them, medium hides Low", async () => {
+  const lowFinding = { file: "/work/a.test.ts", line: 2, rule: "echo-test", message: "echo test", confidence: "low" }
+  for (const [minConfidence, expected] of [["low", 1], ["medium", 0]] as const) {
+    const engine = createTestEngineAnalyzer(
+      () => ({ ...engineConfig(), minConfidence }),
+      async () => ({ kind: "findings", findings: [lowFinding] }),
+    )
+    const result = await engine.analyze(ctx(change("it('a', () => {\n  expect(1).toBe(1)\n})\n")))
+    expect(result.findings?.length ?? 0).toBe(expected)
+  }
+})
+
+test("min_confidence floor hides advisory in-process rules at medium and shows them at low", () => {
+  const c = change("it('a', () => {\n  expect(x).toBe(1)\n  expect(x).toBe(1)\n})\n")
+  const run = (minConfidence: "low" | "medium") =>
+    runAnalyzer(
+      createRuleAnalyzer(() => ({
+        enabled: true,
+        testPatterns: ["**/*.test.ts"],
+        checks: { ...CHECKS, "redundant-assertion": "warn" },
+        minConfidence,
+      })),
+      ctx(c),
+    )
+  expect(run("low").findings?.some(f => f.rule === "redundant-assertion")).toBe(true)
+  expect(run("medium").findings?.some(f => f.rule === "redundant-assertion")).toBe(false)
+})

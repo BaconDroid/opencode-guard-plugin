@@ -3,6 +3,8 @@ export type TestEngine = "binary" | "regex";
 export declare function asEngine(value: unknown): TestEngine | undefined;
 export type StripPolicy = "conservative" | "balanced" | "aggressive";
 export declare function asStripPolicy(value: unknown): StripPolicy | undefined;
+export type MinConfidence = "low" | "medium" | "high";
+export declare function asMinConfidence(value: unknown): MinConfidence | undefined;
 export type AutoFix = "off" | "propose" | "apply";
 export declare function asAutoFix(value: unknown): AutoFix | undefined;
 export interface GuardBaseConfig {
@@ -15,6 +17,7 @@ export interface GuardBaseConfig {
     timeoutMs?: number;
     autoFix?: AutoFix;
     stripPolicy?: StripPolicy;
+    minConfidence?: MinConfidence;
 }
 export interface CommandAdapterConfig {
     enabled: boolean;

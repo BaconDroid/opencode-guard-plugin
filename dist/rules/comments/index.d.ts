@@ -1,13 +1,14 @@
 import { type RunOptions } from "../../cli";
 import { type Analyzer } from "../../core/analyzer";
 import { type CallMemo } from "../../core/call-memo";
-import type { GuardBaseConfig } from "../../core/config";
+import type { GuardBaseConfig, MinConfidence } from "../../core/config";
 import type { CheckResult, HookInput, ToolGuard } from "../../types";
 export interface ResolvedCommentConfig extends GuardBaseConfig {
     dedupWindowMs: number;
     triggerTools: Set<string>;
     paths: string[];
     timeoutMs: number;
+    minConfidence?: MinConfidence;
 }
 export declare const DEFAULT_COMMENT_CONFIG: ResolvedCommentConfig;
 export type CommentCheckRunner = (input: HookInput, options?: RunOptions) => Promise<CheckResult>;

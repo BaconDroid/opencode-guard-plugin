@@ -1,7 +1,7 @@
 // Zero-dependency validator for the plugin tuple options, used by
 // `guard validate-config`.
 
-import { asAutoFix, asCount, asEngine, asLevel, asPatterns, asString, asStripPolicy, asTools } from "./config"
+import { asAutoFix, asCount, asEngine, asLevel, asMinConfidence, asPatterns, asString, asStripPolicy, asTools } from "./config"
 
 const SEVERITY = ["off", "warn"]
 
@@ -60,7 +60,10 @@ function validateCommentChecker(record: Record<string, unknown>, path: string, e
   if (record.strip_policy !== undefined && asStripPolicy(record.strip_policy) === undefined) {
     errors.push(`${path}.strip_policy must be one of conservative, balanced, aggressive`)
   }
-  rejectUnknown(record, ["enabled", "custom_prompt", "append_prompt", "max_warnings_per_file", "dedup_window_ms", "timeout_ms", "tools", "paths", "auto_fix", "strip_policy"], path, errors)
+  if (record.min_confidence !== undefined && asMinConfidence(record.min_confidence) === undefined) {
+    errors.push(`${path}.min_confidence must be one of low, medium, high`)
+  }
+  rejectUnknown(record, ["enabled", "custom_prompt", "append_prompt", "max_warnings_per_file", "dedup_window_ms", "timeout_ms", "tools", "paths", "auto_fix", "strip_policy", "min_confidence"], path, errors)
 }
 
 function validateTestGuard(record: Record<string, unknown>, path: string, errors: string[]): void {
@@ -91,6 +94,9 @@ function validateTestGuard(record: Record<string, unknown>, path: string, errors
   }
   if (record.strip_policy !== undefined && asStripPolicy(record.strip_policy) === undefined) {
     errors.push(`${path}.strip_policy must be one of conservative, balanced, aggressive`)
+  }
+  if (record.min_confidence !== undefined && asMinConfidence(record.min_confidence) === undefined) {
+    errors.push(`${path}.min_confidence must be one of low, medium, high`)
   }
   if (record.checks !== undefined) {
     if (!isRecord(record.checks)) errors.push(`${path}.checks must be an object`)
@@ -132,6 +138,7 @@ function validateTestGuard(record: Record<string, unknown>, path: string, errors
       "timeout_ms",
       "auto_fix",
       "strip_policy",
+      "min_confidence",
     ],
     path,
     errors,

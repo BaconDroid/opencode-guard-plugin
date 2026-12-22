@@ -80,6 +80,7 @@ Available options (all under `comment_guard`):
 | `paths` | string[] or CSV string | unset | Only check files matching these globs. Unset = every file. |
 | `auto_fix` | `"off"`, `"propose"` or `"apply"` | `"off"` | Off only reports. `propose` runs the checker's removal pass with `--propose` (lists what it would delete, writes nothing). `apply` lets the checker delete what the repo config approves. See [Auto-fix](#auto-fix). |
 | `strip_policy` | `"conservative"`, `"balanced"` or `"aggressive"` | `"balanced"` | Removal tier passed to the checker as `--strip-policy`; no effect while `auto_fix` is `off`. |
+| `min_confidence` | `"low"`, `"medium"` or `"high"` | `"low"` | Confidence floor passed to `comment-checker` as `--min-confidence`: `medium` drops `unnecessary-comment` and other low-tier reasons, `high` keeps only the proven smells. |
 | `timeout_ms` | number | `5000` | How long to wait for the CLI before ignoring it. |
 | `append_prompt` | string | unset | Opt-in text appended after the warning, keeping the default (or `custom_prompt`) message intact. |
 
@@ -109,6 +110,7 @@ Every option can also be set (and overridden) through the environment, which alw
 | `COMMENT_GUARD_PATHS` | `paths` (comma separated) |
 | `COMMENT_GUARD_AUTO_FIX` | `auto_fix` |
 | `COMMENT_GUARD_STRIP_POLICY` | `strip_policy` |
+| `COMMENT_GUARD_MIN_CONFIDENCE` | `min_confidence` |
 | `COMMENT_GUARD_TIMEOUT_MS` | `timeout_ms` |
 | `COMMENT_GUARD_APPEND_PROMPT` | `append_prompt` |
 
@@ -190,8 +192,14 @@ blocks; it rewrites a file only through `auto_fix` (default `off`) and then via
 the test-checker binary (see [Auto-fix](#auto-fix)). All internal guard errors
 are swallowed (fail-open), so the guard can never prevent the agent's action.
 It shares the comment guard's option names and defaults: `enabled`, `tools`,
-`timeout_ms`, `auto_fix`, `strip_policy`, `max_warnings_per_file`,
-`dedup_window_ms`, `custom_prompt`, `append_prompt`.
+`timeout_ms`, `auto_fix`, `strip_policy`, `min_confidence`,
+`max_warnings_per_file`, `dedup_window_ms`, `custom_prompt`,
+`append_prompt`. Its `min_confidence` default is `medium` (the binary's own
+default gate), unlike the comment guard's `low`: `medium` hides low-tier
+findings such as `echo-test`, `source-grep-test`, `test-volume` and a demoted
+`test-removed`; set `min_confidence: "low"` to see them, `"high"` for only the
+proven ones. The in-process rules use the same floor (advisory rules count as
+low, deterministic rules as high).
 
 ### Detection engine
 
@@ -267,10 +275,11 @@ applies to every listed binary id unless that id is configured itself:
 | `expected-from-sut` | `expected-copied-from-actual` | an expectation produced by the code under test copies the actual value |
 | `weakened-config` | `gate-weakened`, `harness-edited` | the regex flagged gate bypasses (`@ts-nocheck`, `--no-verify`, `ruff: noqa`), coverage gates (`fail_under=0`/lowered), and config files; it had no retry or numeric-tolerance pattern |
 
-Findings are also gated by the binary's confidence: `low` is hidden by default,
-matching tc's default `medium` gate, so only `medium`/`high` findings reach the
-tool output (each is shown with its `(confidence: ...)`). The plugin re-applies
-that Low filter in case the binary's gate is lowered.
+Findings are also gated by the configured confidence floor (`min_confidence`,
+default `medium` for this guard): the binary receives `--min-confidence` and the
+plugin applies the same floor to its findings, so only `medium`/`high` findings
+reach the tool output by default (each is shown with its `(confidence: ...)`).
+Set `min_confidence: "low"` to surface the low-tier findings too.
 
 The rule-id check is **advisory, not a required check**. CI runs it with
 `continue-on-error: true` after cloning tc main, so a stale checkout of the
@@ -351,7 +360,7 @@ file-level `// test-guard-disable-file`.
 advisory notes still surface on the next tool call regardless of this filter.
 
 Env vars mirror the comment guard: `TEST_GUARD_ENABLED`,
-`TEST_GUARD_ENGINE`, `TEST_GUARD_STRIP_POLICY`, `TEST_GUARD_AUTO_FIX`, `TEST_GUARD_TIMEOUT_MS`,
+`TEST_GUARD_ENGINE`, `TEST_GUARD_STRIP_POLICY`, `TEST_GUARD_AUTO_FIX`, `TEST_GUARD_MIN_CONFIDENCE`, `TEST_GUARD_TIMEOUT_MS`,
 `TEST_GUARD_TEST_PATTERNS`, `TEST_GUARD_TEST_COMMAND`, `TEST_GUARD_TOOLS`,
 `TEST_GUARD_MAX_WARNINGS_PER_FILE`, `TEST_GUARD_DEDUP_WINDOW_MS`,
 `TEST_GUARD_CUSTOM_PROMPT`,

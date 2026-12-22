@@ -42,6 +42,7 @@ const DEFAULT_TEST_GUARD: ResolvedTestGuard = {
   engine: "binary",
   stripPolicy: "balanced",
   autoFix: "off",
+  minConfidence: "medium",
 }
 
 export type TestGuard = ToolGuard

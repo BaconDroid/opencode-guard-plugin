@@ -58,7 +58,8 @@ product, not just the implementation.
   contribution merges keys instead of overwriting the host's.
 - Both guards are configured the same way: one option name and one default per
   shared concept (`enabled`, `tools`, `timeout_ms`, `auto_fix`, `strip_policy`,
-  `max_warnings_per_file`, `dedup_window_ms`, `custom_prompt`, `append_prompt`),
+  `min_confidence`, `max_warnings_per_file`, `dedup_window_ms`, `custom_prompt`,
+  `append_prompt`),
   resolved by one table instead of one hand-written resolver per guard. Where a
   concept only exists on one guard (the test guard's `engine`, `checks`,
   `mutation`, `parser`, `test_command`), it stays under that guard's own key and

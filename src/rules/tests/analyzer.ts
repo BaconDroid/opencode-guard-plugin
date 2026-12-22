@@ -3,7 +3,7 @@
 // this single path instead of building a RuleContext and calling runTestRules
 // themselves.
 
-import type { AutoFix, Severity, StripPolicy, TestEngine } from "../../core/config"
+import type { AutoFix, MinConfidence, Severity, StripPolicy, TestEngine } from "../../core/config"
 import type { Finding } from "../../core/feedback"
 import type { Analyzer, AnalyzerContext, SyncAnalyzer, TestCheckerRunner } from "../../core/analyzer"
 import { COMMENT_CHECKER_EVENT } from "../../constants"
@@ -13,8 +13,21 @@ import type { HookInput, TestCheckerFinding, TestCheckerResult } from "../../typ
 import { runTestChecker } from "../../cli"
 import { isHarnessPath, isTestConfigPath, isTestFileForAnalysis, isTestPath } from "./patterns"
 import { runTestRules } from "./index"
-import { collectBypasses, testBypass } from "./content"
+import { ADVISORY_RULES, collectBypasses, testBypass } from "./content"
 import { resolveRuleSeverity } from "./rule-ids"
+
+const CONFIDENCE_RANK: Record<string, number> = { low: 0, medium: 1, high: 2 }
+const LOW_RULE_IDS = new Set(ADVISORY_RULES.map(rule => rule.id))
+
+function floorRank(floor: MinConfidence | undefined): number {
+  return CONFIDENCE_RANK[(floor ?? "medium").toLowerCase()] ?? 1
+}
+
+function passesFloor(confidence: string | undefined, floor: MinConfidence | undefined): boolean {
+  if (confidence === undefined) return true
+  const rank = CONFIDENCE_RANK[confidence.trim().toLowerCase()]
+  return rank === undefined || rank >= floorRank(floor)
+}
 
 const debugLog = createDebugLog(
   "test-guard",
@@ -43,6 +56,8 @@ export interface RuleAnalyzerConfig {
   // Audit and CI already selected test files, so they force `isTestFile` true.
   // When unset, the path is matched against `testPatterns`.
   isTestFile?: boolean
+  // Confidence floor; in-process advisory rules count as low, deterministic ones as high.
+  minConfidence?: MinConfidence
 }
 
 // Produces the findings (with their configured severity) and bypasses for one
@@ -68,7 +83,7 @@ export function createRuleAnalyzer(getConfig: () => RuleAnalyzerConfig): SyncAna
         },
       })
       return {
-        findings: toFindings(result.findings, change.filePath, config.checks, ctx.sessionID),
+        findings: toFindings(result.findings, change.filePath, config.checks, ctx.sessionID, config.minConfidence),
         bypasses: result.bypasses,
       }
     },
@@ -80,8 +95,9 @@ function toFindings(
   filePath: string,
   checks: Record<string, Severity>,
   sessionID: string,
+  minConfidence: MinConfidence | undefined,
 ): Finding[] {
-  return findings.map(finding => ({
+  return findings.filter(finding => passesFloor(LOW_RULE_IDS.has(finding.rule) ? "low" : "high", minConfidence)).map(finding => ({
     rule: finding.rule,
     filePath,
     line: finding.line,
@@ -139,21 +155,14 @@ function excerptFromSource(change: ExtractedChange, line: number, fallback: stri
   return stripped.length > 0 ? stripped : fallback
 }
 
-// The test-checker's default gate is `medium`, so Low findings normally never
-// reach the plugin. Filter them again here: if the gate is ever lowered (or a
-// different binary emits Low), OpenCode must match Claude Code's default and
-// keep Low telemetry out of the agent's context.
-function isVisibleBinaryFinding(finding: TestCheckerFinding): boolean {
-  return (finding.confidence ?? "").trim().toLowerCase() !== "low"
-}
-
 function binaryToFindings(
   findings: TestCheckerFinding[],
   change: ExtractedChange,
   checks: Record<string, Severity>,
   sessionID: string,
+  minConfidence: MinConfidence | undefined,
 ): Finding[] {
-  return findings.filter(isVisibleBinaryFinding).map(finding => ({
+  return findings.filter(finding => passesFloor(finding.confidence, minConfidence)).map(finding => ({
     rule: finding.rule,
     filePath: change.filePath,
     line: finding.line,
@@ -220,6 +229,7 @@ export function createTestEngineAnalyzer(
             strip,
             propose: strip && autoFix === "propose",
             stripPolicy: strip ? config.stripPolicy : undefined,
+            minConfidence: config.minConfidence ?? "medium",
           })
         } catch {
           // Fail-open: an engine failure degrades to the regex fallback.
@@ -227,7 +237,7 @@ export function createTestEngineAnalyzer(
         }
         if (outcome?.kind === "findings") {
           const bypass = testBypass(change.newText)
-          const findings = binaryToFindings(outcome.findings, change, config.checks, ctx.sessionID).filter(
+          const findings = binaryToFindings(outcome.findings, change, config.checks, ctx.sessionID, config.minConfidence).filter(
             finding => !bypass.fileDisabled && !bypass.covers(finding.line),
           )
           return { findings, bypasses: bypass.notes }

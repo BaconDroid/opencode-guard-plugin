@@ -530,7 +530,7 @@ async function runCommentChecker(input, options = {}) {
   if (options.prompt && options.prompt.trim().length > 0) {
     args.push("--prompt", options.prompt);
   }
-  args.push(...removalArgs(options));
+  args.push(...removalArgs(options), ...minConfidenceArgs(options));
   const outcome = await runProcess(args, { stdin: jsonInput, timeoutMs: options.timeoutMs });
   if (outcome === "timeout") {
     debugLog2("comment-checker abandoned after timeout or stream failure");
@@ -547,6 +547,9 @@ async function runCommentChecker(input, options = {}) {
   debugLog2("unexpected exit code:", exitCode, "stderr:", firstLine(stderr));
   const detail = firstLine(stderr);
   return didNotRunComment(`exited with code ${exitCode}${detail ? `: ${detail}` : ""}`);
+}
+function minConfidenceArgs(options) {
+  return options.minConfidence ? ["--min-confidence", options.minConfidence] : [];
 }
 function safeCodePoint(codePoint) {
   return Number.isFinite(codePoint) && codePoint >= 0 && codePoint <= 1114111 ? String.fromCodePoint(codePoint) : "\uFFFD";
@@ -609,7 +612,7 @@ async function runTestChecker(input, options = {}) {
   }
   const jsonInput = JSON.stringify(input);
   debugLog2("running test-checker for", input.tool_name, input.tool_input.file_path ?? "", `${jsonInput.length} bytes`);
-  const args = [binaryPath, ...removalArgs(options)];
+  const args = [binaryPath, ...removalArgs(options), ...minConfidenceArgs(options)];
   const outcome = await runProcess(args, { stdin: jsonInput, timeoutMs: options.timeoutMs });
   if (outcome === "timeout") {
     debugLog2("test-checker abandoned after timeout or stream failure");
@@ -646,6 +649,14 @@ function asStripPolicy(value) {
     return;
   const normalized = value.trim().toLowerCase();
   if (normalized === "conservative" || normalized === "balanced" || normalized === "aggressive")
+    return normalized;
+  return;
+}
+function asMinConfidence(value) {
+  if (typeof value !== "string")
+    return;
+  const normalized = value.trim().toLowerCase();
+  if (normalized === "low" || normalized === "medium" || normalized === "high")
     return normalized;
   return;
 }
@@ -2822,6 +2833,17 @@ function runTestRules(ctx) {
 }
 
 // src/rules/tests/analyzer.ts
+var CONFIDENCE_RANK = { low: 0, medium: 1, high: 2 };
+var LOW_RULE_IDS = new Set(ADVISORY_RULES.map((rule) => rule.id));
+function floorRank(floor) {
+  return CONFIDENCE_RANK[(floor ?? "medium").toLowerCase()] ?? 1;
+}
+function passesFloor(confidence, floor) {
+  if (confidence === undefined)
+    return true;
+  const rank = CONFIDENCE_RANK[confidence.trim().toLowerCase()];
+  return rank === undefined || rank >= floorRank(floor);
+}
 var debugLog3 = createDebugLog("test-guard", process.env.TEST_GUARD_DEBUG === "1" || process.env.COMMENT_CHECKER_DEBUG === "1");
 var unknownRuleWarned = new Set;
 function severityFor(checks, ruleId, sessionID) {
@@ -2856,14 +2878,14 @@ function createRuleAnalyzer(getConfig) {
         }
       });
       return {
-        findings: toFindings(result.findings, change.filePath, config.checks, ctx.sessionID),
+        findings: toFindings(result.findings, change.filePath, config.checks, ctx.sessionID, config.minConfidence),
         bypasses: result.bypasses
       };
     }
   };
 }
-function toFindings(findings, filePath, checks, sessionID) {
-  return findings.map((finding) => ({
+function toFindings(findings, filePath, checks, sessionID, minConfidence) {
+  return findings.filter((finding) => passesFloor(LOW_RULE_IDS.has(finding.rule) ? "low" : "high", minConfidence)).map((finding) => ({
     rule: finding.rule,
     filePath,
     line: finding.line,
@@ -2903,11 +2925,8 @@ function excerptFromSource(change, line, fallback) {
   const stripped = stripComments(lines[line - 1] ?? "", change.language).replace(/\s+/g, " ").trim();
   return stripped.length > 0 ? stripped : fallback;
 }
-function isVisibleBinaryFinding(finding) {
-  return (finding.confidence ?? "").trim().toLowerCase() !== "low";
-}
-function binaryToFindings(findings, change, checks, sessionID) {
-  return findings.filter(isVisibleBinaryFinding).map((finding) => ({
+function binaryToFindings(findings, change, checks, sessionID, minConfidence) {
+  return findings.filter((finding) => passesFloor(finding.confidence, minConfidence)).map((finding) => ({
     rule: finding.rule,
     filePath: change.filePath,
     line: finding.line,
@@ -2949,14 +2968,15 @@ function createTestEngineAnalyzer(getConfig, run = runTestChecker) {
           outcome = await run(buildTestCheckerInput(change, ctx, isTestFile && !isHarnessFile && !isConfigFile), {
             strip,
             propose: strip && autoFix === "propose",
-            stripPolicy: strip ? config.stripPolicy : undefined
+            stripPolicy: strip ? config.stripPolicy : undefined,
+            minConfidence: config.minConfidence ?? "medium"
           });
         } catch {
           outcome = null;
         }
         if (outcome?.kind === "findings") {
           const bypass = testBypass(change.newText);
-          const findings = binaryToFindings(outcome.findings, change, config.checks, ctx.sessionID).filter((finding) => !bypass.fileDisabled && !bypass.covers(finding.line));
+          const findings = binaryToFindings(outcome.findings, change, config.checks, ctx.sessionID, config.minConfidence).filter((finding) => !bypass.fileDisabled && !bypass.covers(finding.line));
           return { findings, bypasses: bypass.notes };
         }
         if (outcome?.kind === "did-not-run")
@@ -2981,7 +3001,8 @@ var DEFAULT_TEST_GUARD = {
   maxWarningsPerFile: 0,
   engine: "binary",
   stripPolicy: "balanced",
-  autoFix: "off"
+  autoFix: "off",
+  minConfidence: "medium"
 };
 function createTestGuard(getResolved, deps = {}) {
   const budget = new GuardBudget;
@@ -3571,7 +3592,8 @@ var DEFAULT_COMMENT_CONFIG = {
   paths: [],
   timeoutMs: DEFAULT_CLI_TIMEOUT_MS,
   autoFix: "off",
-  stripPolicy: "balanced"
+  stripPolicy: "balanced",
+  minConfidence: "low"
 };
 function isCheckedPath(filePath, paths) {
   return matchPathFilter(paths, filePath);
@@ -3599,6 +3621,7 @@ function createCommentBinaryAnalyzer(getConfig, run = runCommentChecker, resolve
         cliPath: cliPath ?? undefined,
         prompt: config.customPrompt,
         timeoutMs: config.timeoutMs,
+        minConfidence: config.minConfidence ?? "low",
         strip,
         propose: strip && autoFix === "propose",
         stripPolicy: strip ? config.stripPolicy : undefined
@@ -3956,7 +3979,13 @@ function auditTestFile(file, includeAdvisory) {
   });
   const checks = buildRuleChecks(includeAdvisory);
   const isTestFile = file.isTestFile ?? true;
-  const analyzer = createRuleAnalyzer(() => ({ enabled: true, testPatterns: [], checks, isTestFile }));
+  const analyzer = createRuleAnalyzer(() => ({
+    enabled: true,
+    testPatterns: [],
+    checks,
+    isTestFile,
+    minConfidence: includeAdvisory ? "low" : "medium"
+  }));
   const result = runAnalyzer(analyzer, { tool: "", sessionID: "guard-audit", change });
   const findings = [];
   for (const finding of result.findings ?? []) {
@@ -4654,7 +4683,8 @@ var resolvedCommentConfig = {
   paths: [],
   timeoutMs: DEFAULT_CLI_TIMEOUT_MS,
   autoFix: "off",
-  stripPolicy: "balanced"
+  stripPolicy: "balanced",
+  minConfidence: "low"
 };
 function asOptionalBoolean(value) {
   return value === undefined ? undefined : asBoolean(value, false);
@@ -4670,7 +4700,7 @@ function resolveCommandAdapter(target, envPrefix, inputs) {
   resolveAdapterBase(target, envPrefix, inputs);
   target.command = resolveOption(asString, `${envPrefix}_COMMAND`, "command", inputs);
 }
-function resolveGuardBase(target, envPrefix, inputs, legacyEnvPrefix) {
+function resolveGuardBase(target, envPrefix, inputs, legacyEnvPrefix, defaultMinConfidence) {
   const legacy = (suffix) => legacyEnvPrefix ? [`${legacyEnvPrefix}_${suffix}`] : [];
   target.enabled = resolveOption((value) => value === undefined ? undefined : asBoolean(value, true), `${envPrefix}_ENABLED`, "enabled", inputs, legacy("ENABLED")) ?? true;
   target.customPrompt = resolveOption(asString, `${envPrefix}_CUSTOM_PROMPT`, "custom_prompt", inputs, legacy("CUSTOM_PROMPT"));
@@ -4681,6 +4711,7 @@ function resolveGuardBase(target, envPrefix, inputs, legacyEnvPrefix) {
   target.timeoutMs = resolveOption((value) => asCount(value, 1), `${envPrefix}_TIMEOUT_MS`, "timeout_ms", inputs, legacy("TIMEOUT_MS"));
   target.autoFix = resolveOption(asAutoFix, `${envPrefix}_AUTO_FIX`, "auto_fix", inputs, legacy("AUTO_FIX")) ?? "off";
   target.stripPolicy = resolveOption(asStripPolicy, `${envPrefix}_STRIP_POLICY`, "strip_policy", inputs, legacy("STRIP_POLICY")) ?? "balanced";
+  target.minConfidence = resolveOption(asMinConfidence, `${envPrefix}_MIN_CONFIDENCE`, "min_confidence", inputs, legacy("MIN_CONFIDENCE")) ?? defaultMinConfidence;
 }
 function commentConfigContainer(value) {
   if (!value || typeof value !== "object" || Array.isArray(value))
@@ -4697,7 +4728,7 @@ function resolveConfiguration(config) {
   const options = commentConfigContainer(pluginOptions);
   const fromConfig = commentConfigContainer(config);
   const inputs = { options, config: fromConfig };
-  resolveGuardBase(resolvedCommentConfig, "COMMENT_GUARD", inputs, "COMMENT_CHECKER");
+  resolveGuardBase(resolvedCommentConfig, "COMMENT_GUARD", inputs, "COMMENT_CHECKER", "low");
   resolvedCommentConfig.paths = resolveOption(asPatterns, "COMMENT_GUARD_PATHS", "paths", inputs, ["COMMENT_CHECKER_PATHS"]) ?? [];
   resolvedCommentConfig.timeoutMs ??= DEFAULT_CLI_TIMEOUT_MS;
 }
@@ -4710,7 +4741,8 @@ var resolvedTestGuard = {
   triggerTools: new Set(DEFAULT_TRIGGER_TOOLS),
   engine: "binary",
   autoFix: "off",
-  stripPolicy: "balanced"
+  stripPolicy: "balanced",
+  minConfidence: "medium"
 };
 var resolvedMutation = { enabled: false };
 var resolvedParser = { enabled: false };
@@ -4718,7 +4750,7 @@ function resolveTestGuardConfiguration(config) {
   const options = asRecord(asRecord(pluginOptions)?.test_guard);
   const fromConfig = asRecord(asRecord(config)?.test_guard);
   const inputs = { options, config: fromConfig };
-  resolveGuardBase(resolvedTestGuard, "TEST_GUARD", inputs);
+  resolveGuardBase(resolvedTestGuard, "TEST_GUARD", inputs, undefined, "medium");
   resolvedTestGuard.testPatterns = resolveOption(asPatterns, "TEST_GUARD_TEST_PATTERNS", "test_patterns", inputs) ?? [...DEFAULT_TEST_PATTERNS];
   resolvedTestGuard.testCommand = resolveOption(asString, "TEST_GUARD_TEST_COMMAND", "test_command", inputs) ?? detectTestCommand(projectDirectory);
   resolvedTestGuard.engine = resolveOption(asEngine, "TEST_GUARD_ENGINE", "engine", inputs) ?? "binary";

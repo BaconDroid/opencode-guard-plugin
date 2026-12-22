@@ -234,7 +234,13 @@ export function auditTestFile(file: AuditFile, includeAdvisory: boolean): TestAu
 
   const checks = buildRuleChecks(includeAdvisory)
   const isTestFile = file.isTestFile ?? true
-  const analyzer = createRuleAnalyzer(() => ({ enabled: true, testPatterns: [], checks, isTestFile }))
+  const analyzer = createRuleAnalyzer(() => ({
+    enabled: true,
+    testPatterns: [],
+    checks,
+    isTestFile,
+    minConfidence: includeAdvisory ? "low" : "medium",
+  }))
   const result = runAnalyzer(analyzer, { tool: "", sessionID: "guard-audit", change })
 
   const findings: TestAuditFinding[] = []

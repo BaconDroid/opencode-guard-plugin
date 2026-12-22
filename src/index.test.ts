@@ -334,7 +334,8 @@ test("runs without a prompt when the options have none", async () => {
   await hooks["tool.execute.after"](TOOL_AFTER_INPUT, output)
 
   const calls = await cliInvocations()
-  expect(calls[0]!.args).toEqual([])
+  expect(calls[0]!.args).not.toContain("--prompt")
+  expect(calls[0]!.args).toEqual(["--min-confidence", "low"])
 })
 
 test("stops warning about a file once max_warnings_per_file is reached", async () => {
@@ -621,6 +622,29 @@ test("flat options configure the comment guard only, never the test guard", asyn
 
   expect((await cliInvocations())[0]!.args).toContain("--strip")
   expect(await Bun.file(testArgsPath).text()).not.toContain("--strip")
+})
+
+test("passes min_confidence to the comment checker", async () => {
+  const hooks = await newSession({ comment_guard: { min_confidence: "high" } })
+  const output = writeOutput("Wrote file successfully.")
+
+  await hooks["tool.execute.before"](TOOL_AFTER_INPUT, writeArgs("// explain\n"))
+  await hooks["tool.execute.after"](TOOL_AFTER_INPUT, output)
+
+  const args = (await cliInvocations())[0]!.args
+  expect(args[args.indexOf("--min-confidence") + 1]).toBe("high")
+})
+
+test("passes the default medium min_confidence to the test checker", async () => {
+  const hooks = await newSession({ comment_guard: { tools: ["none"] }, test_guard: {} })
+  const output = writeOutput("Wrote file successfully.")
+
+  await hooks["tool.execute.before"]({ tool: "write", sessionID: "stub-minconf", callID: "stub-minconf" }, {
+    args: { filePath: "/work/a.test.ts", content: FOCUSED_TEST_CONTENT },
+  })
+  await hooks["tool.execute.after"]({ tool: "write", sessionID: "stub-minconf", callID: "stub-minconf" }, output)
+
+  expect(await Bun.file(testArgsPath).text()).toContain("--min-confidence medium")
 })
 
 test("reads max_warnings_per_file from the plugin options", async () => {

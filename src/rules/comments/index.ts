@@ -8,7 +8,7 @@ import { AnalyzerRegistry, type Analyzer } from "../../core/analyzer"
 import { GuardBudget } from "../../core/budget"
 import { applyBypass, bypassMatchers, type Bypass } from "../../core/bypass"
 import { callMemoKey, type CallMemo } from "../../core/call-memo"
-import type { GuardBaseConfig } from "../../core/config"
+import type { GuardBaseConfig, MinConfidence } from "../../core/config"
 import { createDebugLog } from "../../core/debug"
 import { detectLanguage, diffLines, firstString, isCommentLine, readFileIfExists, readString, type ExtractedChange } from "../../core/diff"
 import { appendGuardMessage, didNotRunMessage } from "../../core/feedback"
@@ -62,6 +62,7 @@ export interface ResolvedCommentConfig extends GuardBaseConfig {
   triggerTools: Set<string>
   paths: string[]
   timeoutMs: number
+  minConfidence?: MinConfidence
 }
 
 const COMMENT_RULE = "comment"
@@ -75,6 +76,7 @@ export const DEFAULT_COMMENT_CONFIG: ResolvedCommentConfig = {
   timeoutMs: DEFAULT_CLI_TIMEOUT_MS,
   autoFix: "off",
   stripPolicy: "balanced",
+  minConfidence: "low",
 }
 
 // An empty list means every file; otherwise the file must match one glob.
@@ -121,6 +123,7 @@ export function createCommentBinaryAnalyzer(
         cliPath: cliPath ?? undefined,
         prompt: config.customPrompt,
         timeoutMs: config.timeoutMs,
+        minConfidence: config.minConfidence ?? "low",
         strip,
         propose: strip && autoFix === "propose",
         stripPolicy: strip ? config.stripPolicy : undefined,
