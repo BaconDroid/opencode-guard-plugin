@@ -11,9 +11,9 @@ discourages weakened tests. Both surface their findings in tool output.
 
 This is an independent repository that shares history with upstream
 [`ajoslin/opencode-comments-plugin`](https://github.com/ajoslin/opencode-comments-plugin);
-the two have diverged (the upstream has no test guard, no audit tooling and no
-opt-in analyzers, and the comment guard here derives from the `comment-checker`
-hook in [oh-my-opencode](https://github.com/code-yeongyu/oh-my-opencode)). Review
+the two have diverged (the upstream has no test guard and no audit tooling, and
+the comment guard here derives from the `comment-checker` hook in
+[oh-my-opencode](https://github.com/code-yeongyu/oh-my-opencode)). Review
 upstream by hand and port only convention-following, non-superseded changes:
 
 ```bash
@@ -81,7 +81,7 @@ Available options (all under `comment_guard`):
 | `dedup_window_ms` | number | `30000` | Suppress a repeat warning about the same file within this window. `0` = no dedup. |
 | `tools` | string[] or CSV string | `["write","edit","apply_patch"]` | Which tools trigger the check. |
 | `paths` | string[] or CSV string | unset | Only check files matching these globs. Unset = every file. |
-| `auto_fix` | `"off"`, `"propose"` or `"apply"` | `"off"` | Off only reports. `propose` runs the checker's removal pass with `--propose` and writes nothing (the comment guard prints what it would delete; the test guard's summary is not rendered yet). `apply` lets the checker delete what the repo config approves. See [Auto-fix](#auto-fix). |
+| `auto_fix` | `"off"`, `"propose"` or `"apply"` | `"off"` | Off only reports. `propose` runs the checker's removal pass with `--propose` and writes nothing. `apply` lets the checker delete what the repo config approves. See [Auto-fix](#auto-fix). |
 | `strip_policy` | `"conservative"`, `"balanced"` or `"aggressive"` | `"balanced"` | Removal tier passed to the checker as `--strip-policy`; no effect while `auto_fix` is `off`. |
 | `min_confidence` | `"low"`, `"medium"` or `"high"` | `"low"` | Confidence floor passed to `comment-checker` as `--min-confidence`: `medium` drops `unnecessary-comment` and other low-tier reasons, `high` keeps only the proven smells. |
 | `failure_notice` | `"once"`, `"always"` or `"off"` | `"once"` | How often a checker failure notice (did-not-run, stale binary, withheld notice) is shown per session. |
@@ -102,25 +102,14 @@ Keep the default CLI warning and add your own line to it, for example:
 
 The options may also be given flat, without the `comment_guard` wrapper (`["opencode-guard-plugin", { "tools": ["write"] }]`); both forms are equivalent.
 
-Every option can also be set (and overridden) through the environment, which always wins:
-
-| Env var | Option |
-|---|---|
-| `COMMENT_GUARD_ENABLED` | `enabled` |
-| `COMMENT_GUARD_CUSTOM_PROMPT` | `custom_prompt` |
-| `COMMENT_GUARD_MAX_WARNINGS_PER_FILE` | `max_warnings_per_file` |
-| `COMMENT_GUARD_DEDUP_WINDOW_MS` | `dedup_window_ms` |
-| `COMMENT_GUARD_TOOLS` | `tools` (comma separated) |
-| `COMMENT_GUARD_PATHS` | `paths` (comma separated) |
-| `COMMENT_GUARD_AUTO_FIX` | `auto_fix` |
-| `COMMENT_GUARD_STRIP_POLICY` | `strip_policy` |
-| `COMMENT_GUARD_MIN_CONFIDENCE` | `min_confidence` |
-| `COMMENT_GUARD_FAILURE_NOTICE` | `failure_notice` |
-| `COMMENT_GUARD_TIMEOUT_MS` | `timeout_ms` |
-| `COMMENT_GUARD_APPEND_PROMPT` | `append_prompt` |
-
-The legacy `COMMENT_CHECKER_*` prefix is still read when the `COMMENT_GUARD_*`
-variable is unset. `test_guard` mirrors the same options under `TEST_GUARD_*`.
+Every option can also be set (and overridden) through the environment, which
+always wins. Each shared option accepts `COMMENT_GUARD_<OPTION>` or
+`TEST_GUARD_<OPTION>` in upper snake case (`COMMENT_GUARD_MIN_CONFIDENCE`,
+`TEST_GUARD_TIMEOUT_MS`); `tools`, `paths` and `test_patterns` are
+comma-separated. The comment guard's paths option is `COMMENT_GUARD_PATHS`;
+the test guard also reads `TEST_GUARD_TEST_PATTERNS`, `TEST_GUARD_TEST_COMMAND`
+and `TEST_GUARD_CHECK_<RULE>`. The legacy `COMMENT_CHECKER_*` prefix remains
+accepted for the comment guard when the `COMMENT_GUARD_*` variable is unset.
 
 ## Behavior
 
@@ -253,14 +242,10 @@ resolves it from `PATH`; if that command is not on `PATH` the edit goes
 unchecked and the wrapper stays silent. The plugin never shells out by name, so
 a stale `PATH` cannot change which binary it uses.
 
-Rule ids are a generated contract with the binary. `src/rules/tests/binary-rule-ids.json`
-is rewritten from the test-checker README `## Rules` paragraph by
-`node scripts/generate-rule-ids.mjs`; point `TC_REPO` at a current checkout when
-the default `../test-checker` is stale or absent. Every binary id is enabled at
-`warn` because the binary has already applied its own confidence gate. `npm run
-check:rule-ids` compares the parsed id set and exits non-zero only when an id is
-added, removed or renamed, so a tc bump that leaves the ids intact does not demand
-a contract refresh.
+Rule ids are a generated contract with the `test-checker` binary; its refresh
+and drift commands are in the [Development](#development) table. Every binary id
+is enabled at `warn` because the binary has already applied its own confidence
+gate, and each rule's signal is described in the `test-checker` README.
 
 Legacy config ids from the removed in-process rules keep working through these
 aliases. An explicit legacy override applies to every listed binary id unless
@@ -287,14 +272,10 @@ The rule-id check is **advisory, not a required check**. CI runs it with
 `continue-on-error: true` after cloning tc main, so a stale checkout of the
 test-checker repo cannot block an unrelated PR.
 
-The real-binary contract test is opt-in: set `TC_BINARY` to a local
-test-checker build. The same variable overrides the binary used by `guard cleanup`,
-so point it at an absolute path you trust, e.g.
+The real-binary contract test is opt-in: set `TC_BINARY` to the absolute path
+of a local test-checker build you trust (it also overrides the binary used by
+`guard cleanup`), e.g.
 `TC_BINARY=/path/to/test-checker bun test src/rules/tests/real-binary.test.ts`.
-
-The rule ids are the `test-checker` binary's own contract
-(`src/rules/tests/binary-rule-ids.json`); see the `test-checker` README for each
-rule's signal.
 
 Inline bypass: `// test-guard: allow <reason>` (within +/-2 lines of a finding)
 or file-level `// test-guard-disable-file`; markers are surfaced in a "Test
@@ -366,7 +347,7 @@ auto-detected from `package.json`, `pytest.ini`/`pyproject.toml`, `go.mod`,
 `test_command` option or `TEST_GUARD_TEST_COMMAND`.
 
 ```bash
-opencode-guard-plugin guard check --diff [--base <rev>] [--scope tests|comments|both] [--json] [--include-advisory]
+opencode-guard-plugin guard check [--base <rev>] [--scope tests|comments|both] [--json] [--include-advisory]
 opencode-guard-plugin guard validate-config [config.json]
 opencode-guard-plugin guard audit [--scope comments|tests|both] [--paths a,b] [--json] [--include-advisory]
 opencode-guard-plugin guard cleanup [--propose | --dry-run] [--paths a,b] [--strip-policy <level>]
@@ -378,12 +359,14 @@ comment-guard form (`{ "auto_fix": "propose" }`), or a V2 plugin entry
 (`{ "package": "...", "options": { ... } }`). Unknown top-level keys are
 rejected; a full opencode config is not the input shape.
 
-`--include-advisory` includes advisory-severity rules in `check` and `audit`
-output (they are hidden by default).
+`--include-advisory` lowers the test guard's confidence floor from `medium` to
+`low` in `check` and `audit` output, surfacing low-confidence findings.
 
 `guard check` exits non-zero when the diff trips a rule, so it can gate a PR.
-`--scope` defaults to `tests`; `comments` runs the comment-checker binary over
-the added lines of the changed files, and `both` runs both.
+It always inspects the diff against `--base` (default `HEAD`); the older `--diff`
+flag is still accepted for compatibility and has no effect. `--scope` defaults to
+`tests`; `comments` runs the comment-checker binary over the added lines of the
+changed files, and `both` runs both.
 
 `guard cleanup` walks the repository's test files, runs the test-checker
 `--strip --strip-policy <level>` pass on each, and prints the removed and

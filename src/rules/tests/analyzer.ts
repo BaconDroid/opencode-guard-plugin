@@ -6,10 +6,9 @@ import type { AutoFix, MinConfidence, Severity, StripPolicy } from "../../core/c
 import type { Finding } from "../../core/feedback"
 import type { Analyzer, AnalyzerContext, TestCheckerRunner } from "../../core/analyzer"
 import { applyBypass, bypassMatchers } from "../../core/bypass"
-import { COMMENT_CHECKER_EVENT } from "../../constants"
 import { stripComments, type ExtractedChange } from "../../core/diff"
 import type { HookInput, TestCheckerFinding, TestCheckerResult } from "../../types"
-import { runTestChecker } from "../../cli"
+import { runTestChecker, testCheckerHookInput } from "../../cli"
 import { isHarnessPath, isTestConfigPath, isTestPath } from "./patterns"
 import { resolveRuleSeverity } from "./rule-ids"
 
@@ -49,18 +48,10 @@ function buildTestCheckerInput(change: ExtractedChange, ctx: AnalyzerContext, is
     toolInput.old_string = change.oldText
     toolInput.new_string = change.newText
   }
-  return {
-    session_id: ctx.sessionID,
-    tool_name: toolName,
-    transcript_path: "",
-    cwd,
-    hook_event_name: COMMENT_CHECKER_EVENT,
-    // The plugin already classified the path; the binary honors this so custom
-    // `test_patterns` cannot cause a false negative. Harness paths are not test
-    // files, and the binary only runs its harness rules when this is false.
-    is_test_file: isTestFile,
-    tool_input: toolInput,
-  }
+  // The plugin already classified the path; the binary honors this so custom
+  // `test_patterns` cannot cause a false negative. Harness paths are not test
+  // files, and the binary only runs its harness rules when this is false.
+  return testCheckerHookInput({ sessionID: ctx.sessionID, toolName, cwd, isTestFile, toolInput })
 }
 
 // The excerpt shown to the user: the offending source line (comment-stripped,

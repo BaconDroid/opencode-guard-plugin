@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 // opencode-guard-plugin CLI: CI parity and config validation.
 //
-//   opencode-guard-plugin guard check [--diff] [--base <rev>] [--json] [--include-advisory]
+//   opencode-guard-plugin guard check [--diff (ignored)] [--base <rev>] [--scope tests|comments|both] [--json] [--include-advisory]
 //   opencode-guard-plugin guard validate-config [file]
 //   opencode-guard-plugin guard audit [--scope comments|tests|both] [--paths a,b] [--json]
 //   opencode-guard-plugin guard cleanup [--strip-policy <tier>] [--paths a,b] [--propose|--dry-run]
@@ -10,7 +10,6 @@ import { readFileSync } from "node:fs"
 import { runCommentDiffCheck, runDiffCheck } from "./core/ci"
 import { asStripPolicy } from "./core/config"
 import { validateTupleOptions } from "./core/schema"
-import { detectTestCommand } from "./core/test-command"
 import { runAudit } from "./audit"
 import { runCleanup } from "./cleanup"
 
@@ -36,6 +35,15 @@ function parseArgs(argv: string[]): ParsedArgs {
     }
   }
   return { positionals, flags }
+}
+
+function parseScope(parsed: ParsedArgs, fallback: "tests" | "both"): "comments" | "tests" | "both" | undefined {
+  const scope = (parsed.flags.scope as string | undefined) ?? fallback
+  if (scope === "tests" || scope === "comments" || scope === "both") return scope
+  process.stderr.write(
+    fallback === "tests" ? "--scope must be tests, comments or both\n" : "--scope must be comments, tests or both\n",
+  )
+  return undefined
 }
 
 function validateConfigCommand(path: string | undefined): number {
@@ -66,11 +74,8 @@ function validateConfigCommand(path: string | undefined): number {
 }
 
 async function auditCommand(parsed: ParsedArgs): Promise<number> {
-  const scope = (parsed.flags.scope as string | undefined) ?? "both"
-  if (scope !== "comments" && scope !== "tests" && scope !== "both") {
-    process.stderr.write("--scope must be comments, tests or both\n")
-    return 2
-  }
+  const scope = parseScope(parsed, "both")
+  if (!scope) return 2
   const paths = typeof parsed.flags.paths === "string" ? parsed.flags.paths.split(",").map(p => p.trim()).filter(Boolean) : undefined
   const format = parsed.flags.json ? "json" : "markdown"
   const output = await runAudit({
@@ -82,7 +87,6 @@ async function auditCommand(parsed: ParsedArgs): Promise<number> {
     getConfig: () => ({
       enabled: true,
       testPatterns: [],
-      testCommand: detectTestCommand(process.cwd()),
       checks: {},
       maxWarningsPerFile: 0,
     }),
@@ -117,11 +121,8 @@ async function cleanupCommand(parsed: ParsedArgs): Promise<number> {
 
 async function checkCommand(parsed: ParsedArgs): Promise<number> {
   const base = typeof parsed.flags.base === "string" ? parsed.flags.base : "HEAD"
-  const scope = (parsed.flags.scope as string | undefined) ?? "tests"
-  if (scope !== "tests" && scope !== "comments" && scope !== "both") {
-    process.stderr.write("--scope must be tests, comments or both\n")
-    return 2
-  }
+  const scope = parseScope(parsed, "tests")
+  if (!scope) return 2
   const format = parsed.flags.json ? "json" : "markdown"
   const includeAdvisory = Boolean(parsed.flags["include-advisory"])
 
@@ -149,7 +150,7 @@ function usage(): void {
     [
       "opencode-guard-plugin guard <command>",
       "",
-      "  check [--diff] [--base <rev>] [--scope tests|comments|both] [--json] [--include-advisory]",
+      "  check [--diff (ignored)] [--base <rev>] [--scope tests|comments|both] [--json] [--include-advisory]",
       "  validate-config [file]",
       "  audit [--scope comments|tests|both] [--paths a,b] [--json] [--include-advisory]",
       "  cleanup [--strip-policy conservative|balanced|aggressive] [--paths a,b] [--propose|--dry-run]",

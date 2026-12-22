@@ -12,7 +12,7 @@ cross-repo entries in Block F.
 
 | # | Item | Status |
 |:-:|:-----|:------|
-| A5 | A shared before/after factory is not worth it: lifecycle, memo, budget, bypass, diff, feedback and result-pipeline are already shared, and the remaining difference is each guard's deliberate policy (raw comment output vs structured finding + marker). Revisit only if a third guard appears or D5 forces it. | later |
+| A5 | A shared before/after factory is not worth it: lifecycle, memo, budget, bypass, diff, feedback and result-pipeline are already shared, and the remaining difference is each guard's deliberate policy (raw comment output vs structured finding + marker). Revisit only if a third guard appears. | later |
 
 ## Block B - Analyzers
 
@@ -36,7 +36,7 @@ cross-repo entries in Block F.
 
 | # | Item | Status |
 |:-:|:-----|:------|
-| E4 | A `guard-strip` subcommand for the host `formatter` slot is parked: a formatter runs without the hook's change context, marker gate or tuple opt-in, and comment-checker's strip reads the whole file. Preconditions: fail-closed approvals (F4), F3 markers, an opt-in readable by the CLI, and defined ordering against other formatters. | later |
+| E4 | A `guard-strip` subcommand for the host `formatter` slot is parked: a formatter runs without the hook's change context, marker gate or tuple opt-in, and comment-checker's strip reads the whole file. Preconditions: an opt-in readable by the CLI and defined ordering against other formatters. | later |
 | E5 | Pre-write arg rewriting (`--strip-content`) is parked: it reverses the advisory contract, needs per-tool transforms (`write`/`edit`/`apply_patch`, not just whole-file stdin), and depends on F1 with a capability probe. | later |
 
 ## Block F - Cross-repo prerequisites (binary roadmaps)

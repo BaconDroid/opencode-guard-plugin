@@ -1,4 +1,4 @@
-import { test, expect } from "bun:test"
+import { test, expect, afterEach, afterAll } from "bun:test"
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -18,7 +18,35 @@ import { collectCleanup, createGuardCleanupTool, parseCleanupSummary, renderClea
 
 const emptyTestRun = async () => ({ kind: "findings" as const, findings: [] })
 
+const tempDirs: string[] = []
+
+afterEach(() => {
+  for (const created of tempDirs.splice(0)) rmSync(created, { recursive: true, force: true })
+})
+
+function tempDir(prefix: string): string {
+  const created = mkdtempSync(join(tmpdir(), prefix))
+  tempDirs.push(created)
+  return created
+}
+
+async function withEnv(name: string, value: string, run: () => Promise<void>): Promise<void> {
+  const previous = process.env[name]
+  process.env[name] = value
+  try {
+    await run()
+  } finally {
+    if (previous === undefined) delete process.env[name]
+    else process.env[name] = previous
+  }
+}
+
+function withTCBinary(binary: string, run: () => Promise<void>): Promise<void> {
+  return withEnv("TC_BINARY", binary, run)
+}
+
 const dir = mkdtempSync(join(tmpdir(), "guard-audit-"))
+afterAll(() => rmSync(dir, { recursive: true, force: true }))
 writeFileSync(join(dir, "a.test.ts"), 'test("empty", () => {\n})\n\ntest("taut", () => {\n  expect(true).toBe(true)\n})\n')
 writeFileSync(join(dir, "b.ts"), "export const b = 1\n")
 
@@ -45,7 +73,7 @@ test("listRepositoryFiles matches a glob entry and rejects a path outside the re
 })
 
 test("cleanup skips a test file that carries a guard marker", async () => {
-  const markerDir = mkdtempSync(join(tmpdir(), "guard-cleanup-marker-"))
+  const markerDir = tempDir("guard-cleanup-marker-")
   writeFileSync(join(markerDir, "marked.test.ts"), "// test-guard: allow intentional\ntest('a', () => {\n  expect(1).toBe(1)\n})\n")
   const ran: string[] = []
   const report = await collectCleanup(
@@ -62,7 +90,7 @@ test("cleanup skips a test file that carries a guard marker", async () => {
 })
 
 test("propose warns when the binary rewrote the file anyway", async () => {
-  const proposeDir = mkdtempSync(join(tmpdir(), "guard-cleanup-propose-"))
+  const proposeDir = tempDir("guard-cleanup-propose-")
   const testFile = join(proposeDir, "a.test.ts")
   writeFileSync(testFile, "test('a', () => {\n  expect(1).toBe(1)\n})\n")
   const report = await collectCleanup(
@@ -206,7 +234,7 @@ test("runAudit emits valid json when asked", async () => {
 })
 
 test("audit selects Ruby and Java tests and sends a harness path as non-test", async () => {
-  const d = mkdtempSync(join(tmpdir(), "guard-audit-langs-"))
+  const d = tempDir("guard-audit-langs-")
   mkdirSync(join(d, "pkg"))
   writeFileSync(join(d, "pkg/foo_spec.rb"), "exit 0\n")
   mkdirSync(join(d, "src/test/java"), { recursive: true })
@@ -364,7 +392,7 @@ test("cleanup forwards test files and drops non-test files", async () => {
 })
 
 test("cleanup selects Ruby and Java tests and skips harness files", async () => {
-  const d = mkdtempSync(join(tmpdir(), "guard-cleanup-langs-"))
+  const d = tempDir("guard-cleanup-langs-")
   mkdirSync(join(d, "pkg"))
   writeFileSync(join(d, "pkg/foo_spec.rb"), "it 'sums' do\nend\n")
   mkdirSync(join(d, "src/test/java"), { recursive: true })
@@ -415,31 +443,26 @@ test("cleanup forwards the configured strip policy and defaults to balanced", as
 
 test("the cleanup tool passes the resolved strip policy to the binary run", async () => {
   const policies: string[] = []
-  const previousBinary = process.env.TC_BINARY
-  process.env.TC_BINARY = "/fake/test-checker"
-  const guardTool = createGuardCleanupTool({
-    directory: dir,
-    getConfig: () => ({
-      enabled: true,
-      testPatterns: ["**/*.test.ts"],
-      checks: {},
-      maxWarningsPerFile: 0,
-      stripPolicy: "aggressive",
-    }),
-    deps: {
-      run: async (_input, _binary, _timeout, policy) => {
-        policies.push(policy)
-        return { kind: "output", exitCode: 2, stderr: "[test-checker] cleanup pass: 0 removed, 0 kept awaiting approval." }
+  await withTCBinary("/fake/test-checker", async () => {
+    const guardTool = createGuardCleanupTool({
+      directory: dir,
+      getConfig: () => ({
+        enabled: true,
+        testPatterns: ["**/*.test.ts"],
+        checks: {},
+        maxWarningsPerFile: 0,
+        stripPolicy: "aggressive",
+      }),
+      deps: {
+        run: async (_input, _binary, _timeout, policy) => {
+          policies.push(policy)
+          return { kind: "output", exitCode: 2, stderr: "[test-checker] cleanup pass: 0 removed, 0 kept awaiting approval." }
+        },
       },
-    },
-  })
+    })
 
-  try {
     await guardTool.execute({}, {} as never)
-  } finally {
-    if (previousBinary === undefined) delete process.env.TC_BINARY
-    else process.env.TC_BINARY = previousBinary
-  }
+  })
 
   expect(policies).toEqual(["aggressive"])
 })
@@ -497,114 +520,100 @@ test("cleanup reports a pre-strip binary without failing", async () => {
 })
 
 test("cleanup propose parses proposed items, records unchanged content, and writes nothing", async () => {
-  const d = mkdtempSync(join(tmpdir(), "guard-cleanup-propose-"))
-  try {
-    const testFile = join(d, "a.test.ts")
-    const before = "test('same', () => {\n  expect(1).toBe(1)\n})\n"
-    writeFileSync(testFile, before)
-    let receivedPropose: boolean | undefined
-    const report = await collectCleanup(
-      { directory: d, paths: [d], testPatterns: ["**/*.test.ts"], cliPath: "/fake/test-checker", propose: true },
-      {
-        run: async (_input, _binary, _timeout, _policy, propose) => {
-          receivedPropose = propose
-          return {
-            kind: "output",
-            exitCode: 2,
-            stderr: [
-              "[test-checker] cleanup pass: 1 removed, 0 kept awaiting approval.",
-              "  proposed: same [duplicate-test]",
-            ].join("\n"),
-          }
-        },
+  const d = tempDir("guard-cleanup-propose-")
+  const testFile = join(d, "a.test.ts")
+  const before = "test('same', () => {\n  expect(1).toBe(1)\n})\n"
+  writeFileSync(testFile, before)
+  let receivedPropose: boolean | undefined
+  const report = await collectCleanup(
+    { directory: d, paths: [d], testPatterns: ["**/*.test.ts"], cliPath: "/fake/test-checker", propose: true },
+    {
+      run: async (_input, _binary, _timeout, _policy, propose) => {
+        receivedPropose = propose
+        return {
+          kind: "output",
+          exitCode: 2,
+          stderr: [
+            "[test-checker] cleanup pass: 1 removed, 0 kept awaiting approval.",
+            "  proposed: same [duplicate-test]",
+          ].join("\n"),
+        }
       },
-    )
+    },
+  )
 
-    expect(receivedPropose).toBe(true)
-    expect(report.propose).toBe(true)
-    expect(report.files[0]!.removed).toEqual([{ name: "same", rule: "duplicate-test" }])
-    expect(report.files[0]!.contentChanged).toBe(false)
-    expect(report.files[0]!.warning).toBeUndefined()
-    expect(await Bun.file(testFile).text()).toBe(before)
-    const output = renderCleanup(report)
-    expect(output).toContain("Proposed removing 1 test block(s)")
-    expect(output).toContain("Proposed removals (1)")
-    expect(output).not.toContain("## Warnings")
-  } finally {
-    rmSync(d, { recursive: true, force: true })
-  }
+  expect(receivedPropose).toBe(true)
+  expect(report.propose).toBe(true)
+  expect(report.files[0]!.removed).toEqual([{ name: "same", rule: "duplicate-test" }])
+  expect(report.files[0]!.contentChanged).toBe(false)
+  expect(report.files[0]!.warning).toBeUndefined()
+  expect(await Bun.file(testFile).text()).toBe(before)
+  const output = renderCleanup(report)
+  expect(output).toContain("Proposed removing 1 test block(s)")
+  expect(output).toContain("Proposed removals (1)")
+  expect(output).not.toContain("## Warnings")
 })
 
 test("cleanup warns when the binary reports removals but the file is unchanged", async () => {
-  const d = mkdtempSync(join(tmpdir(), "guard-cleanup-unchanged-"))
-  try {
-    const testFile = join(d, "a.test.ts")
-    const before = "test('same', () => {\n  expect(1).toBe(1)\n})\n"
-    writeFileSync(testFile, before)
-    const report = await collectCleanup(
-      { directory: d, paths: [d], testPatterns: ["**/*.test.ts"], cliPath: "/fake/test-checker" },
-      {
-        run: async () => ({
+  const d = tempDir("guard-cleanup-unchanged-")
+  const testFile = join(d, "a.test.ts")
+  const before = "test('same', () => {\n  expect(1).toBe(1)\n})\n"
+  writeFileSync(testFile, before)
+  const report = await collectCleanup(
+    { directory: d, paths: [d], testPatterns: ["**/*.test.ts"], cliPath: "/fake/test-checker" },
+    {
+      run: async () => ({
+        kind: "output",
+        exitCode: 2,
+        stderr: [
+          "[test-checker] cleanup pass: 1 removed, 0 kept awaiting approval.",
+          "  removed: same [duplicate-test]",
+        ].join("\n"),
+      }),
+    },
+  )
+
+  expect(report.files[0]!.contentChanged).toBe(false)
+  expect(report.files[0]!.warning).toContain("unchanged")
+  const output = renderCleanup(report)
+  expect(output).toContain("## Warnings")
+  expect(output).toContain("warning:")
+  expect(output).toContain("unchanged")
+})
+
+test("cleanup clears the warning when the reported removal changed the file", async () => {
+  const d = tempDir("guard-cleanup-changed-")
+  const testFile = join(d, "a.test.ts")
+  writeFileSync(testFile, "test('same', () => {\n  expect(1).toBe(1)\n})\n")
+  const report = await collectCleanup(
+    { directory: d, paths: [d], testPatterns: ["**/*.test.ts"], cliPath: "/fake/test-checker" },
+    {
+      run: async () => {
+        writeFileSync(testFile, "// cleaned\n")
+        return {
           kind: "output",
           exitCode: 2,
           stderr: [
             "[test-checker] cleanup pass: 1 removed, 0 kept awaiting approval.",
             "  removed: same [duplicate-test]",
           ].join("\n"),
-        }),
+        }
       },
-    )
+    },
+  )
 
-    expect(report.files[0]!.contentChanged).toBe(false)
-    expect(report.files[0]!.warning).toContain("unchanged")
-    const output = renderCleanup(report)
-    expect(output).toContain("## Warnings")
-    expect(output).toContain("warning:")
-    expect(output).toContain("unchanged")
-  } finally {
-    rmSync(d, { recursive: true, force: true })
-  }
-})
-
-test("cleanup clears the warning when the reported removal changed the file", async () => {
-  const d = mkdtempSync(join(tmpdir(), "guard-cleanup-changed-"))
-  try {
-    const testFile = join(d, "a.test.ts")
-    writeFileSync(testFile, "test('same', () => {\n  expect(1).toBe(1)\n})\n")
-    const report = await collectCleanup(
-      { directory: d, paths: [d], testPatterns: ["**/*.test.ts"], cliPath: "/fake/test-checker" },
-      {
-        run: async () => {
-          writeFileSync(testFile, "// cleaned\n")
-          return {
-            kind: "output",
-            exitCode: 2,
-            stderr: [
-              "[test-checker] cleanup pass: 1 removed, 0 kept awaiting approval.",
-              "  removed: same [duplicate-test]",
-            ].join("\n"),
-          }
-        },
-      },
-    )
-
-    expect(report.files[0]!.contentChanged).toBe(true)
-    expect(report.files[0]!.warning).toBeUndefined()
-    expect(renderCleanup(report)).not.toContain("## Warnings")
-  } finally {
-    rmSync(d, { recursive: true, force: true })
-  }
+  expect(report.files[0]!.contentChanged).toBe(true)
+  expect(report.files[0]!.warning).toBeUndefined()
+  expect(renderCleanup(report)).not.toContain("## Warnings")
 })
 
 test("the cleanup tool forwards paths and propose arguments", async () => {
-  const d = mkdtempSync(join(tmpdir(), "guard-cleanup-tool-args-"))
-  const previousBinary = process.env.TC_BINARY
-  try {
-    const testFile = join(d, "a.test.ts")
-    writeFileSync(testFile, "test('a', () => {\n  expect(1).toBe(1)\n})\n")
-    writeFileSync(join(d, "b.test.ts"), "test('b', () => {\n  expect(2).toBe(2)\n})\n")
-    process.env.TC_BINARY = "/fake/test-checker"
-    const calls: Array<{ file: string; propose: boolean }> = []
+  const d = tempDir("guard-cleanup-tool-args-")
+  const testFile = join(d, "a.test.ts")
+  writeFileSync(testFile, "test('a', () => {\n  expect(1).toBe(1)\n})\n")
+  writeFileSync(join(d, "b.test.ts"), "test('b', () => {\n  expect(2).toBe(2)\n})\n")
+  const calls: Array<{ file: string; propose: boolean }> = []
+  await withTCBinary("/fake/test-checker", async () => {
     const guardTool = createGuardCleanupTool({
       directory: d,
       getConfig: () => ({ ...config(), testPatterns: ["**/*.test.ts"] }),
@@ -617,13 +626,9 @@ test("the cleanup tool forwards paths and propose arguments", async () => {
     })
 
     await guardTool.execute({ paths: ["a.test.ts"], propose: true }, {} as never)
+  })
 
-    expect(calls).toEqual([{ file: testFile, propose: true }])
-  } finally {
-    if (previousBinary === undefined) delete process.env.TC_BINARY
-    else process.env.TC_BINARY = previousBinary
-    rmSync(d, { recursive: true, force: true })
-  }
+  expect(calls).toEqual([{ file: testFile, propose: true }])
 })
 
 test("parseCleanupSummary reads proposed lines alongside removed lines", () => {
@@ -637,7 +642,7 @@ test("parseCleanupSummary reads proposed lines alongside removed lines", () => {
 })
 
 test("directory walk skips node_modules and hidden directories", () => {
-  const walkDir = mkdtempSync(join(tmpdir(), "guard-audit-walk-"))
+  const walkDir = tempDir("guard-audit-walk-")
   mkdirSync(join(walkDir, "node_modules"))
   writeFileSync(join(walkDir, "node_modules", "x.test.ts"), "test('x', () => {})\n")
   mkdirSync(join(walkDir, ".git"))

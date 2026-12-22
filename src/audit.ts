@@ -7,13 +7,13 @@
 import { tool } from "@opencode-ai/plugin"
 import { readFileSync, readdirSync, statSync } from "node:fs"
 import { isAbsolute, join, relative, sep } from "node:path"
-import { commentHookInput, getCommentCheckerPath, runCommentChecker, runTestChecker } from "./cli"
-import { COMMENT_CHECKER_EVENT } from "./constants"
+import { commentHookInput, getCommentCheckerPath, runCommentChecker, runTestChecker, testCheckerHookInput } from "./cli"
 import type { TestCheckerRunner } from "./core/analyzer"
 import { detectLanguage, isSupportedLanguage, readFileIfExists, type Language } from "./core/diff"
 import type { ResolvedTestGuard } from "./core/dispatch"
 import { matchesGlob } from "./core/glob"
-import { decodeXml, escapeCell } from "./core/text"
+import { tryResolveConfig } from "./core/guard-lifecycle"
+import { decodeXml, escapeCell, parseXmlAttributes } from "./core/text"
 import { detectTestCommand } from "./core/test-command"
 import {
   PLACEHOLDER_PATTERN,
@@ -22,7 +22,7 @@ import {
   isTestConfigPath,
   isTestFileForAnalysis,
 } from "./rules/tests/patterns"
-import type { HookInput, TestCheckerResult } from "./types"
+import type { TestCheckerResult } from "./types"
 
 const EXCLUDED_DIRS = new Set(["node_modules", ".git", "dist", "build", "vendor", ".cache", "coverage"])
 const SECRET_PATTERNS = [/(?:^|\/)\.env(?:\.|$)/, /\.pem$/, /\.key$/, /(?:^|\/)id_(?:rsa|ed25519)$/, /\.p12$/]
@@ -159,22 +159,12 @@ export interface ParsedComment {
   severity?: string
 }
 
-function parseCommentAttributes(attrText: string): Record<string, string> {
-  const attributes: Record<string, string> = {}
-  const regex = /([A-Za-z_][\w:.-]*)\s*=\s*"([^"]*)"/g
-  let match: RegExpExecArray | null
-  while ((match = regex.exec(attrText)) !== null) {
-    attributes[match[1]!] = decodeXml(match[2]!)
-  }
-  return attributes
-}
-
 export function parseCommentsXml(xml: string): ParsedComment[] {
   const comments: ParsedComment[] = []
   const re = new RegExp(COMMENT_BLOCK.source, "g")
   let match: RegExpExecArray | null
   while ((match = re.exec(xml)) !== null) {
-    const attributes = parseCommentAttributes(match[1]!)
+    const attributes = parseXmlAttributes(match[1]!)
     const line = Number(attributes["line-number"] ?? attributes.number)
     if (!Number.isFinite(line)) continue
     const reason = attributes.reason
@@ -211,15 +201,13 @@ export async function auditTestFile(
 ): Promise<{ findings: TestAuditFinding[]; didNotRun?: string }> {
   const content = readFileIfExists(file.filePath)
   if (content === undefined) return { findings: [] }
-  const input: HookInput = {
-    session_id: "guard-audit",
-    tool_name: "Write",
-    transcript_path: "",
+  const input = testCheckerHookInput({
+    sessionID: "guard-audit",
+    toolName: "Write",
     cwd: deps.directory ?? process.cwd(),
-    hook_event_name: COMMENT_CHECKER_EVENT,
-    is_test_file: file.isTestFile ?? true,
-    tool_input: { file_path: file.filePath, content },
-  }
+    isTestFile: file.isTestFile ?? true,
+    toolInput: { file_path: file.filePath, content },
+  })
   const runTest = deps.runTest ?? runTestChecker
   let outcome: TestCheckerResult
   try {
@@ -390,13 +378,7 @@ export async function runAudit(options: AuditRunOptions, deps: AuditDeps = {}): 
   const scope = options.scope ?? "both"
   const format = options.format ?? "markdown"
   const includeAdvisory = options.includeAdvisory ?? false
-  const config = (() => {
-    try {
-      return options.getConfig()
-    } catch {
-      return undefined
-    }
-  })()
+  const config = tryResolveConfig(options.getConfig)
 
   const testPatterns = config?.testPatterns ?? []
   const skipped: string[] = []

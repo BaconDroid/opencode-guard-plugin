@@ -12,12 +12,11 @@ import { spawnSync } from "node:child_process"
 import { existsSync, readFileSync } from "node:fs"
 import { relative } from "node:path"
 import { isSecretFile, listRepositoryFiles } from "./audit"
-import { getTestCheckerPath } from "./cli"
-import { COMMENT_CHECKER_EVENT } from "./constants"
+import { getTestCheckerPath, testCheckerHookInput } from "./cli"
 import type { StripPolicy } from "./core/config"
 import { detectLanguage, isSupportedLanguage } from "./core/diff"
 import type { ResolvedTestGuard } from "./core/dispatch"
-import { REMOVAL_BLOCKING_MARKERS, textHasBypass } from "./core/guard-lifecycle"
+import { REMOVAL_BLOCKING_MARKERS, textHasBypass, tryResolveConfig } from "./core/guard-lifecycle"
 import { escapeCell } from "./core/text"
 import { runProcess } from "./core/runner"
 import { isHarnessPath, isSelectedTestPath, isTestConfigPath } from "./rules/tests/patterns"
@@ -149,15 +148,13 @@ export function parseCleanupSummary(stderr: string): CleanupStderrSummary {
 // Same payload shape as the live analyzer's `buildTestCheckerInput`: a whole
 // file Write. The binary reads the file on disk as the source of truth.
 function cleanupPayload(filePath: string, cwd: string, content: string): HookInput {
-  return {
-    session_id: "guard-cleanup",
-    tool_name: "Write",
-    transcript_path: "",
+  return testCheckerHookInput({
+    sessionID: "guard-cleanup",
+    toolName: "Write",
     cwd,
-    hook_event_name: COMMENT_CHECKER_EVENT,
-    is_test_file: true,
-    tool_input: { file_path: filePath, content },
-  }
+    isTestFile: true,
+    toolInput: { file_path: filePath, content },
+  })
 }
 
 async function defaultRun(
@@ -406,68 +403,36 @@ export function renderCleanup(report: CleanupReport): string {
   }
 
   if (removed > 0) {
-    lines.push(`## ${report.propose ? "Proposed removals" : "Removed"} (${removed})`)
-    lines.push("")
-    lines.push("| file | test | rule |")
-    lines.push("|---|---|---|")
-    for (const file of report.files) {
-      for (const item of file.removed) {
-        lines.push(`| ${escapeCell(file.display)} | ${escapeCell(item.name)} | ${item.rule} |`)
-      }
-    }
-    lines.push("")
+    appendItemTable(lines, report, report.propose ? "Proposed removals" : "Removed", removed, "removed")
   }
 
   if (kept > 0) {
-    lines.push(`## Kept awaiting approval (${kept})`)
-    lines.push("")
-    lines.push("| file | test | rule |")
-    lines.push("|---|---|---|")
-    for (const file of report.files) {
-      for (const item of file.kept) {
-        lines.push(`| ${escapeCell(file.display)} | ${escapeCell(item.name)} | ${item.rule} |`)
-      }
-    }
-    lines.push("")
+    appendItemTable(lines, report, "Kept awaiting approval", kept, "kept")
     lines.push(
       'Approve a removal with a "remove" entry (`{"glob","reasons","reason"}`, reason at least 12 characters) in the git root\'s `.test-checker.json`, then run the cleanup again. The `rules` key is still accepted as the legacy alias. The binary enforces the approval; the plugin never rewrites an unapproved candidate.',
     )
     lines.push("")
   }
 
-  const notes = report.files.filter(file => file.note)
-  if (notes.length > 0) {
-    lines.push("## Notes")
-    lines.push("")
-    for (const file of notes) lines.push(`- \`${file.display}\`: ${file.note}`)
-    lines.push("")
-  }
-
   const errors = report.files.filter(file => file.error)
-  if (errors.length > 0) {
-    lines.push("## Files that could not be cleaned")
-    lines.push("")
-    for (const file of errors) lines.push(`- \`${file.display}\`: ${file.error}`)
-    lines.push("")
-  }
-
   const noSummary = report.files.filter(file => !file.summary && !file.error)
-  if (noSummary.length > 0) {
-    lines.push("## No cleanup summary")
-    lines.push("")
-    lines.push(
-      "These files got no cleanup summary from the binary, which happens when it predates `--strip`. Nothing was rewritten.",
-    )
-    for (const file of noSummary) lines.push(`- \`${file.display}\``)
-    lines.push("")
-  }
-
-  const warnings = report.files.filter(file => file.warning)
-  if (warnings.length > 0) {
-    lines.push("## Warnings")
-    lines.push("")
-    for (const file of warnings) lines.push(`- \`${file.display}\`: warning: ${file.warning}`)
-    lines.push("")
+  for (const section of [
+    { heading: "Notes", bullets: report.files.filter(file => file.note).map(file => `- \`${file.display}\`: ${file.note}`) },
+    { heading: "Files that could not be cleaned", bullets: errors.map(file => `- \`${file.display}\`: ${file.error}`) },
+    {
+      heading: "No cleanup summary",
+      intro: "These files got no cleanup summary from the binary, which happens when it predates `--strip`. Nothing was rewritten.",
+      bullets: noSummary.map(file => `- \`${file.display}\``),
+    },
+    {
+      heading: "Warnings",
+      bullets: report.files.filter(file => file.warning).map(file => `- \`${file.display}\`: warning: ${file.warning}`),
+    },
+  ]) {
+    if (section.bullets.length === 0) continue
+    lines.push(`## ${section.heading}`, "")
+    if (section.intro) lines.push(section.intro)
+    lines.push(...section.bullets, "")
   }
 
   if (removed === 0 && kept === 0 && errors.length === 0 && noSummary.length === 0) {
@@ -476,6 +441,22 @@ export function renderCleanup(report: CleanupReport): string {
 
   appendSkipped(lines, report.skipped)
   return lines.join("\n")
+}
+
+function appendItemTable(
+  lines: string[],
+  report: CleanupReport,
+  heading: string,
+  count: number,
+  field: "removed" | "kept",
+): void {
+  lines.push(`## ${heading} (${count})`, "", "| file | test | rule |", "|---|---|---|")
+  for (const file of report.files) {
+    for (const item of file[field]) {
+      lines.push(`| ${escapeCell(file.display)} | ${escapeCell(item.name)} | ${item.rule} |`)
+    }
+  }
+  lines.push("")
 }
 
 function appendSkipped(lines: string[], skipped: string[]): void {
@@ -504,13 +485,7 @@ export function createGuardCleanupTool(options: {
     },
     execute: async args => {
       try {
-        const config = (() => {
-          try {
-            return options.getConfig()
-          } catch {
-            return undefined
-          }
-        })()
+        const config = tryResolveConfig(options.getConfig)
         return await runCleanup(
           {
             directory: options.directory,

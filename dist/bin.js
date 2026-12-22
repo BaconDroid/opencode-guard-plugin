@@ -216,32 +216,25 @@ function cleanupStaleCache(version) {
 function cleanupTestCheckerStaleCache(version) {
   cleanupStaleCacheFor(TEST_CHECKER_SPEC, version);
 }
-async function extractTarGz(archivePath, destDir) {
-  debugLog("Extracting tar.gz:", archivePath, "to", destDir);
-  const proc = spawn(["tar", "-xzf", archivePath, "-C", destDir], {
+async function runExtraction(label, args) {
+  const proc = spawn(args, {
     stdout: "pipe",
     stderr: "pipe"
   });
   const exitCode = await proc.exited;
   if (exitCode !== 0) {
     const stderr = await new Response(proc.stderr).text();
-    throw new Error(`tar extraction failed (exit ${exitCode}): ${stderr}`);
+    throw new Error(`${label} extraction failed (exit ${exitCode}): ${stderr}`);
   }
+}
+async function extractTarGz(archivePath, destDir) {
+  debugLog("Extracting tar.gz:", archivePath, "to", destDir);
+  await runExtraction("tar", ["tar", "-xzf", archivePath, "-C", destDir]);
 }
 async function extractZip(archivePath, destDir) {
   debugLog("Extracting zip:", archivePath, "to", destDir);
-  const proc = process.platform === "win32" ? spawn(["powershell", "-command", `Expand-Archive -Path '${archivePath}' -DestinationPath '${destDir}' -Force`], {
-    stdout: "pipe",
-    stderr: "pipe"
-  }) : spawn(["unzip", "-o", archivePath, "-d", destDir], {
-    stdout: "pipe",
-    stderr: "pipe"
-  });
-  const exitCode = await proc.exited;
-  if (exitCode !== 0) {
-    const stderr = await new Response(proc.stderr).text();
-    throw new Error(`zip extraction failed (exit ${exitCode}): ${stderr}`);
-  }
+  const args = process.platform === "win32" ? ["powershell", "-command", `Expand-Archive -Path '${archivePath}' -DestinationPath '${destDir}' -Force`] : ["unzip", "-o", archivePath, "-d", destDir];
+  await runExtraction("zip", args);
 }
 function resolveDownloadVersion(spec, versionOverride) {
   return versionOverride ?? getPinnedVersion(spec) ?? spec.fallbackVersion ?? null;
@@ -330,8 +323,7 @@ async function runProcess(args, options = {}) {
     const proc = spawn2(args, {
       stdin: options.stdin === undefined ? "ignore" : "pipe",
       stdout: "pipe",
-      stderr: "pipe",
-      ...options.env ? { env: { ...process.env, ...options.env } } : {}
+      stderr: "pipe"
     });
     if (options.stdin !== undefined && proc.stdin) {
       proc.stdin.write(options.stdin);
@@ -376,6 +368,15 @@ function decodeXml(value) {
 function escapeCell(value) {
   return value.replace(/\|/g, "\\|").replace(/\n/g, " ").slice(0, TRUNCATED_CELL);
 }
+function parseXmlAttributes(attrText) {
+  const attributes = {};
+  const regex = /([A-Za-z_][\w:.-]*)\s*=\s*"([^"]*)"/g;
+  let match;
+  while ((match = regex.exec(attrText)) !== null) {
+    attributes[match[1]] = decodeXml(match[2]);
+  }
+  return attributes;
+}
 
 // src/cli.ts
 var debugLog2 = createDebugLog("comment-checker:cli", commentDebugEnabled());
@@ -386,6 +387,17 @@ function commentHookInput(options) {
     transcript_path: "",
     cwd: options.cwd,
     hook_event_name: COMMENT_CHECKER_EVENT,
+    tool_input: options.toolInput
+  };
+}
+function testCheckerHookInput(options) {
+  return {
+    session_id: options.sessionID,
+    tool_name: options.toolName,
+    transcript_path: "",
+    cwd: options.cwd,
+    hook_event_name: COMMENT_CHECKER_EVENT,
+    is_test_file: options.isTestFile,
     tool_input: options.toolInput
   };
 }
@@ -583,15 +595,6 @@ function parseCleanupSummary(stderr) {
 }
 function minConfidenceArgs(options) {
   return options.minConfidence ? ["--min-confidence", options.minConfidence] : [];
-}
-function parseXmlAttributes(attrText) {
-  const attributes = {};
-  const regex = /([A-Za-z_][\w:.-]*)\s*=\s*"([^"]*)"/g;
-  let match;
-  while ((match = regex.exec(attrText)) !== null) {
-    attributes[match[1]] = decodeXml(match[2]);
-  }
-  return attributes;
 }
 function parseTestCheckerFindings(stderr, fallbackFile) {
   const findings = [];
@@ -1287,15 +1290,26 @@ function testCheckerPayload(change, directory, isTestFile) {
     toolInput.old_string = change.oldText;
     toolInput.new_string = change.newText;
   }
-  return {
-    session_id: "guard-check",
-    tool_name: toolName,
-    transcript_path: "",
+  return testCheckerHookInput({
+    sessionID: "guard-check",
+    toolName,
     cwd: directory,
-    hook_event_name: COMMENT_CHECKER_EVENT,
-    is_test_file: isTestFile,
-    tool_input: toolInput
-  };
+    isTestFile,
+    toolInput
+  });
+}
+function renderCheckReport(header, didNotRun, body) {
+  const notes = [];
+  if (didNotRun.size > 0) {
+    notes.push("## Did not run", "", ...[...didNotRun].map((reason) => `- ${reason}`), "");
+    notes.push("Nothing below is evidence of a clean diff: the check never ran.");
+    notes.push("");
+  }
+  const fallback = didNotRun.size > 0 ? "No findings, but the check did not run - see Did not run above." : "No findings.";
+  return `${header}
+
+${[...notes, body ?? fallback].filter(Boolean).join(`
+`)}`;
 }
 async function runDiffCheck(options, deps = {}) {
   const directory = options.directory;
@@ -1344,18 +1358,10 @@ async function runDiffCheck(options, deps = {}) {
   if (options.format === "json") {
     return { findings, output: JSON.stringify({ findings, did_not_run: [...didNotRun] }, null, 2) };
   }
-  const header = `# Test guard check (${base})`;
-  const notes = [];
-  if (didNotRun.size > 0) {
-    notes.push("## Did not run", "", ...[...didNotRun].map((reason) => `- ${reason}`), "");
-    notes.push("Nothing below is evidence of a clean diff: the check never ran.");
-    notes.push("");
-  }
-  const body = findings.length > 0 ? formatFindings(findings) : didNotRun.size > 0 ? "No findings, but the check did not run - see Did not run above." : "No findings.";
-  return { findings, output: `${header}
-
-${[...notes, body].filter(Boolean).join(`
-`)}` };
+  return {
+    findings,
+    output: renderCheckReport(`# Test guard check (${base})`, didNotRun, findings.length > 0 ? formatFindings(findings) : undefined)
+  };
 }
 async function defaultCommentCheck(change, directory) {
   const cliPath = await getCommentCheckerPath();
@@ -1393,56 +1399,34 @@ async function runCommentDiffCheck(options, deps = {}) {
       count: entries.length
     };
   }
-  const header = `# Comment guard check (${base})`;
-  const notes = [];
-  if (didNotRun.size > 0) {
-    notes.push("## Did not run", "", ...[...didNotRun].map((reason) => `- ${reason}`), "");
-    notes.push("Nothing below is evidence of a clean diff: the check never ran.");
-    notes.push("");
-  }
-  const body = entries.length === 0 ? didNotRun.size > 0 ? "No findings, but the check did not run - see Did not run above." : "No findings." : entries.map((entry) => `## ${entry.file}
+  return {
+    output: renderCheckReport(`# Comment guard check (${base})`, didNotRun, entries.length > 0 ? entries.map((entry) => `## ${entry.file}
 
 ${entry.message}`).join(`
 
-`);
-  return { output: `${header}
-
-${[...notes, body].filter(Boolean).join(`
-`)}`, count: entries.length };
+`) : undefined),
+    count: entries.length
+  };
 }
 
 // src/core/config.ts
-function asStripPolicy(value) {
+function asEnum(value, allowed) {
   if (typeof value !== "string")
     return;
   const normalized = value.trim().toLowerCase();
-  if (normalized === "conservative" || normalized === "balanced" || normalized === "aggressive")
-    return normalized;
-  return;
+  return allowed.find((entry) => entry === normalized);
+}
+function asStripPolicy(value) {
+  return asEnum(value, ["conservative", "balanced", "aggressive"]);
 }
 function asMinConfidence(value) {
-  if (typeof value !== "string")
-    return;
-  const normalized = value.trim().toLowerCase();
-  if (normalized === "low" || normalized === "medium" || normalized === "high")
-    return normalized;
-  return;
+  return asEnum(value, ["low", "medium", "high"]);
 }
 function asFailureNotice(value) {
-  if (typeof value !== "string")
-    return;
-  const normalized = value.trim().toLowerCase();
-  if (normalized === "once" || normalized === "always" || normalized === "off")
-    return normalized;
-  return;
+  return asEnum(value, ["once", "always", "off"]);
 }
 function asAutoFix(value) {
-  if (typeof value !== "string")
-    return;
-  const normalized = value.trim().toLowerCase();
-  if (normalized === "off" || normalized === "propose" || normalized === "apply")
-    return normalized;
-  return;
+  return asEnum(value, ["off", "propose", "apply"]);
 }
 function asString(value) {
   return typeof value === "string" && value.trim().length > 0 ? value : undefined;
@@ -1451,27 +1435,21 @@ function asCount(value, minimum) {
   const parsed = typeof value === "number" ? value : typeof value === "string" ? Number(value.trim()) : Number.NaN;
   return Number.isFinite(parsed) && parsed >= minimum ? Math.floor(parsed) : undefined;
 }
-function asTools(value) {
+function asList(value, normalize) {
   const entries = Array.isArray(value) ? value : typeof value === "string" ? value.split(",") : undefined;
   if (!entries)
     return;
-  const tools = entries.filter((entry) => typeof entry === "string").map((entry) => entry.trim().toLowerCase()).filter((entry) => entry.length > 0);
-  return tools.length > 0 ? tools : undefined;
+  const list = entries.filter((entry) => typeof entry === "string").map(normalize).filter((entry) => entry.length > 0);
+  return list.length > 0 ? list : undefined;
+}
+function asTools(value) {
+  return asList(value, (entry) => entry.trim().toLowerCase());
 }
 function asPatterns(value) {
-  const entries = Array.isArray(value) ? value : typeof value === "string" ? value.split(",") : undefined;
-  if (!entries)
-    return;
-  const patterns = entries.filter((entry) => typeof entry === "string").map((entry) => entry.trim()).filter((entry) => entry.length > 0);
-  return patterns.length > 0 ? patterns : undefined;
+  return asList(value, (entry) => entry.trim());
 }
 function asLevel(value) {
-  if (typeof value !== "string")
-    return;
-  const normalized = value.trim().toLowerCase();
-  if (normalized === "off" || normalized === "warn")
-    return normalized;
-  return;
+  return asEnum(value, ["off", "warn"]);
 }
 
 // src/core/schema.ts
@@ -1522,75 +1500,85 @@ function validateTupleOptions(value) {
   }
   return { valid: errors.length === 0, errors };
 }
+var OPTION_RULES = {
+  enabled: { invalid: (value) => typeof value !== "boolean", message: "must be a boolean" },
+  custom_prompt: { invalid: (value) => asString(value) === undefined, message: "must be a non-empty string" },
+  append_prompt: { invalid: (value) => asString(value) === undefined, message: "must be a non-empty string" },
+  max_warnings_per_file: { invalid: (value) => asCount(value, 0) === undefined, message: "must be an integer >= 0" },
+  dedup_window_ms: { invalid: (value) => asCount(value, 0) === undefined, message: "must be an integer >= 0" },
+  timeout_ms: { invalid: (value) => asCount(value, 1) === undefined, message: "must be an integer >= 1" },
+  tools: {
+    invalid: (value) => asTools(value) === undefined,
+    message: "must be a string array or a comma separated string"
+  },
+  paths: {
+    invalid: (value) => asPatterns(value) === undefined,
+    message: "must be a string array or a comma separated string"
+  },
+  test_patterns: {
+    invalid: (value) => asPatterns(value) === undefined,
+    message: "must be a string array or a comma separated string"
+  },
+  test_command: {
+    invalid: (value) => value !== null && asString(value) === undefined,
+    message: "must be a string or null"
+  },
+  auto_fix: { invalid: (value) => asAutoFix(value) === undefined, message: "must be one of off, propose, apply" },
+  strip_policy: {
+    invalid: (value) => asStripPolicy(value) === undefined,
+    message: "must be one of conservative, balanced, aggressive"
+  },
+  min_confidence: {
+    invalid: (value) => asMinConfidence(value) === undefined,
+    message: "must be one of low, medium, high"
+  },
+  failure_notice: {
+    invalid: (value) => asFailureNotice(value) === undefined,
+    message: "must be one of once, always, off"
+  }
+};
+var PROMPT_KEYS = ["custom_prompt", "append_prompt"];
+var COMMENT_KEYS = [
+  "enabled",
+  ...PROMPT_KEYS,
+  "max_warnings_per_file",
+  "dedup_window_ms",
+  "timeout_ms",
+  "tools",
+  "paths",
+  "auto_fix",
+  "strip_policy",
+  "min_confidence",
+  "failure_notice"
+];
+var TEST_KEYS = [
+  "enabled",
+  "test_patterns",
+  "test_command",
+  "max_warnings_per_file",
+  "dedup_window_ms",
+  "tools",
+  "timeout_ms",
+  "auto_fix",
+  "strip_policy",
+  "min_confidence",
+  "failure_notice"
+];
+function validateRules(record, path, errors, keys) {
+  for (const key of keys) {
+    if (record[key] === undefined)
+      continue;
+    const rule = OPTION_RULES[key];
+    if (rule.invalid(record[key]))
+      errors.push(`${path}.${key} ${rule.message}`);
+  }
+}
 function validateCommentChecker(record, path, errors) {
-  if (record.enabled !== undefined && typeof record.enabled !== "boolean")
-    errors.push(`${path}.enabled must be a boolean`);
-  for (const key of ["custom_prompt", "append_prompt"]) {
-    if (record[key] !== undefined && asString(record[key]) === undefined)
-      errors.push(`${path}.${key} must be a non-empty string`);
-  }
-  if (record.max_warnings_per_file !== undefined && asCount(record.max_warnings_per_file, 0) === undefined) {
-    errors.push(`${path}.max_warnings_per_file must be an integer >= 0`);
-  }
-  if (record.dedup_window_ms !== undefined && asCount(record.dedup_window_ms, 0) === undefined) {
-    errors.push(`${path}.dedup_window_ms must be an integer >= 0`);
-  }
-  if (record.timeout_ms !== undefined && asCount(record.timeout_ms, 1) === undefined) {
-    errors.push(`${path}.timeout_ms must be an integer >= 1`);
-  }
-  if (record.tools !== undefined && asTools(record.tools) === undefined) {
-    errors.push(`${path}.tools must be a string array or a comma separated string`);
-  }
-  if (record.paths !== undefined && asPatterns(record.paths) === undefined) {
-    errors.push(`${path}.paths must be a string array or a comma separated string`);
-  }
-  if (record.auto_fix !== undefined && asAutoFix(record.auto_fix) === undefined) {
-    errors.push(`${path}.auto_fix must be one of off, propose, apply`);
-  }
-  if (record.strip_policy !== undefined && asStripPolicy(record.strip_policy) === undefined) {
-    errors.push(`${path}.strip_policy must be one of conservative, balanced, aggressive`);
-  }
-  if (record.min_confidence !== undefined && asMinConfidence(record.min_confidence) === undefined) {
-    errors.push(`${path}.min_confidence must be one of low, medium, high`);
-  }
-  if (record.failure_notice !== undefined && asFailureNotice(record.failure_notice) === undefined) {
-    errors.push(`${path}.failure_notice must be one of once, always, off`);
-  }
-  rejectUnknown(record, ["enabled", "custom_prompt", "append_prompt", "max_warnings_per_file", "dedup_window_ms", "timeout_ms", "tools", "paths", "auto_fix", "strip_policy", "min_confidence", "failure_notice"], path, errors);
+  validateRules(record, path, errors, COMMENT_KEYS);
+  rejectUnknown(record, COMMENT_KEYS, path, errors);
 }
 function validateTestGuard(record, path, errors) {
-  if (record.enabled !== undefined && typeof record.enabled !== "boolean")
-    errors.push(`${path}.enabled must be a boolean`);
-  if (record.test_patterns !== undefined && asPatterns(record.test_patterns) === undefined) {
-    errors.push(`${path}.test_patterns must be a string array or a comma separated string`);
-  }
-  if (record.test_command !== undefined && record.test_command !== null && asString(record.test_command) === undefined) {
-    errors.push(`${path}.test_command must be a string or null`);
-  }
-  if (record.max_warnings_per_file !== undefined && asCount(record.max_warnings_per_file, 0) === undefined) {
-    errors.push(`${path}.max_warnings_per_file must be an integer >= 0`);
-  }
-  if (record.dedup_window_ms !== undefined && asCount(record.dedup_window_ms, 0) === undefined) {
-    errors.push(`${path}.dedup_window_ms must be an integer >= 0`);
-  }
-  if (record.tools !== undefined && asTools(record.tools) === undefined) {
-    errors.push(`${path}.tools must be a string array or a comma separated string`);
-  }
-  if (record.timeout_ms !== undefined && asCount(record.timeout_ms, 1) === undefined) {
-    errors.push(`${path}.timeout_ms must be an integer >= 1`);
-  }
-  if (record.auto_fix !== undefined && asAutoFix(record.auto_fix) === undefined) {
-    errors.push(`${path}.auto_fix must be one of off, propose, apply`);
-  }
-  if (record.strip_policy !== undefined && asStripPolicy(record.strip_policy) === undefined) {
-    errors.push(`${path}.strip_policy must be one of conservative, balanced, aggressive`);
-  }
-  if (record.min_confidence !== undefined && asMinConfidence(record.min_confidence) === undefined) {
-    errors.push(`${path}.min_confidence must be one of low, medium, high`);
-  }
-  if (record.failure_notice !== undefined && asFailureNotice(record.failure_notice) === undefined) {
-    errors.push(`${path}.failure_notice must be one of once, always, off`);
-  }
+  validateRules(record, path, errors, TEST_KEYS);
   if (record.checks !== undefined) {
     if (!isRecord(record.checks))
       errors.push(`${path}.checks must be an object`);
@@ -1601,28 +1589,8 @@ function validateTestGuard(record, path, errors) {
       }
     }
   }
-  if (record.custom_prompt !== undefined && asString(record.custom_prompt) === undefined) {
-    errors.push(`${path}.custom_prompt must be a non-empty string`);
-  }
-  if (record.append_prompt !== undefined && asString(record.append_prompt) === undefined) {
-    errors.push(`${path}.append_prompt must be a non-empty string`);
-  }
-  rejectUnknown(record, [
-    "enabled",
-    "test_patterns",
-    "test_command",
-    "checks",
-    "max_warnings_per_file",
-    "dedup_window_ms",
-    "custom_prompt",
-    "append_prompt",
-    "tools",
-    "timeout_ms",
-    "auto_fix",
-    "strip_policy",
-    "min_confidence",
-    "failure_notice"
-  ], path, errors);
+  validateRules(record, path, errors, PROMPT_KEYS);
+  rejectUnknown(record, [...TEST_KEYS, "checks", ...PROMPT_KEYS], path, errors);
 }
 function rejectUnknown(record, known, path, errors) {
   for (const key of Object.keys(record)) {
@@ -1632,6 +1600,40 @@ function rejectUnknown(record, known, path, errors) {
 }
 function isRecord(value) {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+// src/audit.ts
+import { tool } from "@opencode-ai/plugin";
+import { readdirSync as readdirSync2, statSync } from "fs";
+import { isAbsolute as isAbsolute3, join as join4, relative as relative3, sep as sep2 } from "path";
+
+// src/core/bypass.ts
+function bypassMatchers(prefix) {
+  const names = (typeof prefix === "string" ? [prefix] : prefix).map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
+  return {
+    allow: new RegExp(`(?:${names}):\\s*allow\\b`, "i"),
+    allowReason: new RegExp(`(?:${names}):\\s*allow\\s*(.*)$`, "i"),
+    disableFile: new RegExp(`(?:${names})-disable-file\\b`, "i")
+  };
+}
+
+// src/core/guard-lifecycle.ts
+function tryResolveConfig(getter) {
+  try {
+    return getter();
+  } catch {
+    return;
+  }
+}
+var REMOVAL_BLOCKING_MARKERS = bypassMatchers([
+  "comment-guard",
+  "comment-checker",
+  "test-guard",
+  "test-checker"
+]);
+function textHasBypass(text, matchers) {
+  return text.split(`
+`).some((line) => matchers.allow.test(line) || matchers.disableFile.test(line));
 }
 
 // src/core/test-command.ts
@@ -1668,9 +1670,6 @@ function detectTestCommand(directory) {
 }
 
 // src/audit.ts
-import { tool } from "@opencode-ai/plugin";
-import { readdirSync as readdirSync2, statSync } from "fs";
-import { isAbsolute as isAbsolute3, join as join4, relative as relative3, sep as sep2 } from "path";
 var EXCLUDED_DIRS = new Set(["node_modules", ".git", "dist", "build", "vendor", ".cache", "coverage"]);
 var SECRET_PATTERNS = [/(?:^|\/)\.env(?:\.|$)/, /\.pem$/, /\.key$/, /(?:^|\/)id_(?:rsa|ed25519)$/, /\.p12$/];
 var MAX_FILES = 500;
@@ -1761,21 +1760,12 @@ function listRepositoryFiles(directory, paths) {
   return collected;
 }
 var COMMENT_BLOCK = /<comment\s+([^>]*)>([\s\S]*?)<\/comment>/g;
-function parseCommentAttributes(attrText) {
-  const attributes = {};
-  const regex = /([A-Za-z_][\w:.-]*)\s*=\s*"([^"]*)"/g;
-  let match;
-  while ((match = regex.exec(attrText)) !== null) {
-    attributes[match[1]] = decodeXml(match[2]);
-  }
-  return attributes;
-}
 function parseCommentsXml(xml) {
   const comments = [];
   const re = new RegExp(COMMENT_BLOCK.source, "g");
   let match;
   while ((match = re.exec(xml)) !== null) {
-    const attributes = parseCommentAttributes(match[1]);
+    const attributes = parseXmlAttributes(match[1]);
     const line = Number(attributes["line-number"] ?? attributes.number);
     if (!Number.isFinite(line))
       continue;
@@ -1807,15 +1797,13 @@ async function auditTestFile(file, includeAdvisory, deps = {}) {
   const content = readFileIfExists(file.filePath);
   if (content === undefined)
     return { findings: [] };
-  const input = {
-    session_id: "guard-audit",
-    tool_name: "Write",
-    transcript_path: "",
+  const input = testCheckerHookInput({
+    sessionID: "guard-audit",
+    toolName: "Write",
     cwd: deps.directory ?? process.cwd(),
-    hook_event_name: COMMENT_CHECKER_EVENT,
-    is_test_file: file.isTestFile ?? true,
-    tool_input: { file_path: file.filePath, content }
-  };
+    isTestFile: file.isTestFile ?? true,
+    toolInput: { file_path: file.filePath, content }
+  });
   const runTest = deps.runTest ?? runTestChecker;
   let outcome;
   try {
@@ -1944,13 +1932,7 @@ async function runAudit(options, deps = {}) {
   const scope = options.scope ?? "both";
   const format = options.format ?? "markdown";
   const includeAdvisory = options.includeAdvisory ?? false;
-  const config = (() => {
-    try {
-      return options.getConfig();
-    } catch {
-      return;
-    }
-  })();
+  const config = tryResolveConfig(options.getConfig);
   const testPatterns = config?.testPatterns ?? [];
   const skipped = [];
   const files = listRepositoryFiles(options.directory, options.paths);
@@ -2008,30 +1990,6 @@ import { tool as tool2 } from "@opencode-ai/plugin";
 import { spawnSync } from "child_process";
 import { existsSync as existsSync5, readFileSync as readFileSync5 } from "fs";
 import { relative as relative4 } from "path";
-
-// src/core/bypass.ts
-function bypassMatchers(prefix) {
-  const names = (typeof prefix === "string" ? [prefix] : prefix).map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
-  return {
-    allow: new RegExp(`(?:${names}):\\s*allow\\b`, "i"),
-    allowReason: new RegExp(`(?:${names}):\\s*allow\\s*(.*)$`, "i"),
-    disableFile: new RegExp(`(?:${names})-disable-file\\b`, "i")
-  };
-}
-
-// src/core/guard-lifecycle.ts
-var REMOVAL_BLOCKING_MARKERS = bypassMatchers([
-  "comment-guard",
-  "comment-checker",
-  "test-guard",
-  "test-checker"
-]);
-function textHasBypass(text, matchers) {
-  return text.split(`
-`).some((line) => matchers.allow.test(line) || matchers.disableFile.test(line));
-}
-
-// src/cleanup.ts
 var CLEANUP_TIMEOUT_MS = 30000;
 var SUMMARY_MARKER = "[test-checker] cleanup pass";
 var SUMMARY_LINE = /\[test-checker\] cleanup pass(?: \(([a-z]+)\))?:/;
@@ -2071,15 +2029,13 @@ function parseCleanupSummary2(stderr) {
   return { removed, kept, ...note ? { note } : {}, summary, ...policy ? { policy } : {} };
 }
 function cleanupPayload(filePath, cwd, content) {
-  return {
-    session_id: "guard-cleanup",
-    tool_name: "Write",
-    transcript_path: "",
+  return testCheckerHookInput({
+    sessionID: "guard-cleanup",
+    toolName: "Write",
     cwd,
-    hook_event_name: COMMENT_CHECKER_EVENT,
-    is_test_file: true,
-    tool_input: { file_path: filePath, content }
-  };
+    isTestFile: true,
+    toolInput: { file_path: filePath, content }
+  });
 }
 async function defaultRun(input, binaryPath, timeoutMs, policy, propose) {
   if (!existsSync5(binaryPath)) {
@@ -2285,63 +2241,34 @@ function renderCleanup(report) {
     lines.push("");
   }
   if (removed > 0) {
-    lines.push(`## ${report.propose ? "Proposed removals" : "Removed"} (${removed})`);
-    lines.push("");
-    lines.push("| file | test | rule |");
-    lines.push("|---|---|---|");
-    for (const file of report.files) {
-      for (const item of file.removed) {
-        lines.push(`| ${escapeCell(file.display)} | ${escapeCell(item.name)} | ${item.rule} |`);
-      }
-    }
-    lines.push("");
+    appendItemTable(lines, report, report.propose ? "Proposed removals" : "Removed", removed, "removed");
   }
   if (kept > 0) {
-    lines.push(`## Kept awaiting approval (${kept})`);
-    lines.push("");
-    lines.push("| file | test | rule |");
-    lines.push("|---|---|---|");
-    for (const file of report.files) {
-      for (const item of file.kept) {
-        lines.push(`| ${escapeCell(file.display)} | ${escapeCell(item.name)} | ${item.rule} |`);
-      }
-    }
-    lines.push("");
+    appendItemTable(lines, report, "Kept awaiting approval", kept, "kept");
     lines.push('Approve a removal with a "remove" entry (`{"glob","reasons","reason"}`, reason at least 12 characters) in the git root\'s `.test-checker.json`, then run the cleanup again. The `rules` key is still accepted as the legacy alias. The binary enforces the approval; the plugin never rewrites an unapproved candidate.');
     lines.push("");
   }
-  const notes = report.files.filter((file) => file.note);
-  if (notes.length > 0) {
-    lines.push("## Notes");
-    lines.push("");
-    for (const file of notes)
-      lines.push(`- \`${file.display}\`: ${file.note}`);
-    lines.push("");
-  }
   const errors = report.files.filter((file) => file.error);
-  if (errors.length > 0) {
-    lines.push("## Files that could not be cleaned");
-    lines.push("");
-    for (const file of errors)
-      lines.push(`- \`${file.display}\`: ${file.error}`);
-    lines.push("");
-  }
   const noSummary = report.files.filter((file) => !file.summary && !file.error);
-  if (noSummary.length > 0) {
-    lines.push("## No cleanup summary");
-    lines.push("");
-    lines.push("These files got no cleanup summary from the binary, which happens when it predates `--strip`. Nothing was rewritten.");
-    for (const file of noSummary)
-      lines.push(`- \`${file.display}\``);
-    lines.push("");
-  }
-  const warnings = report.files.filter((file) => file.warning);
-  if (warnings.length > 0) {
-    lines.push("## Warnings");
-    lines.push("");
-    for (const file of warnings)
-      lines.push(`- \`${file.display}\`: warning: ${file.warning}`);
-    lines.push("");
+  for (const section of [
+    { heading: "Notes", bullets: report.files.filter((file) => file.note).map((file) => `- \`${file.display}\`: ${file.note}`) },
+    { heading: "Files that could not be cleaned", bullets: errors.map((file) => `- \`${file.display}\`: ${file.error}`) },
+    {
+      heading: "No cleanup summary",
+      intro: "These files got no cleanup summary from the binary, which happens when it predates `--strip`. Nothing was rewritten.",
+      bullets: noSummary.map((file) => `- \`${file.display}\``)
+    },
+    {
+      heading: "Warnings",
+      bullets: report.files.filter((file) => file.warning).map((file) => `- \`${file.display}\`: warning: ${file.warning}`)
+    }
+  ]) {
+    if (section.bullets.length === 0)
+      continue;
+    lines.push(`## ${section.heading}`, "");
+    if (section.intro)
+      lines.push(section.intro);
+    lines.push(...section.bullets, "");
   }
   if (removed === 0 && kept === 0 && errors.length === 0 && noSummary.length === 0) {
     lines.push("No cleanup candidates. Nothing to clean up.");
@@ -2349,6 +2276,15 @@ function renderCleanup(report) {
   appendSkipped(lines, report.skipped);
   return lines.join(`
 `);
+}
+function appendItemTable(lines, report, heading, count, field) {
+  lines.push(`## ${heading} (${count})`, "", "| file | test | rule |", "|---|---|---|");
+  for (const file of report.files) {
+    for (const item of file[field]) {
+      lines.push(`| ${escapeCell(file.display)} | ${escapeCell(item.name)} | ${item.rule} |`);
+    }
+  }
+  lines.push("");
 }
 function appendSkipped(lines, skipped) {
   if (skipped.length === 0)
@@ -2384,6 +2320,15 @@ function parseArgs(argv) {
   }
   return { positionals, flags };
 }
+function parseScope(parsed, fallback) {
+  const scope = parsed.flags.scope ?? fallback;
+  if (scope === "tests" || scope === "comments" || scope === "both")
+    return scope;
+  process.stderr.write(fallback === "tests" ? `--scope must be tests, comments or both
+` : `--scope must be comments, tests or both
+`);
+  return;
+}
 function validateConfigCommand(path) {
   let raw;
   try {
@@ -2415,12 +2360,9 @@ function validateConfigCommand(path) {
   return 1;
 }
 async function auditCommand(parsed) {
-  const scope = parsed.flags.scope ?? "both";
-  if (scope !== "comments" && scope !== "tests" && scope !== "both") {
-    process.stderr.write(`--scope must be comments, tests or both
-`);
+  const scope = parseScope(parsed, "both");
+  if (!scope)
     return 2;
-  }
   const paths = typeof parsed.flags.paths === "string" ? parsed.flags.paths.split(",").map((p) => p.trim()).filter(Boolean) : undefined;
   const format = parsed.flags.json ? "json" : "markdown";
   const output = await runAudit({
@@ -2432,7 +2374,6 @@ async function auditCommand(parsed) {
     getConfig: () => ({
       enabled: true,
       testPatterns: [],
-      testCommand: detectTestCommand(process.cwd()),
       checks: {},
       maxWarningsPerFile: 0
     })
@@ -2465,12 +2406,9 @@ async function cleanupCommand(parsed) {
 }
 async function checkCommand(parsed) {
   const base = typeof parsed.flags.base === "string" ? parsed.flags.base : "HEAD";
-  const scope = parsed.flags.scope ?? "tests";
-  if (scope !== "tests" && scope !== "comments" && scope !== "both") {
-    process.stderr.write(`--scope must be tests, comments or both
-`);
+  const scope = parseScope(parsed, "tests");
+  if (!scope)
     return 2;
-  }
   const format = parsed.flags.json ? "json" : "markdown";
   const includeAdvisory = Boolean(parsed.flags["include-advisory"]);
   const parts = [];
@@ -2497,7 +2435,7 @@ function usage() {
   process.stdout.write([
     "opencode-guard-plugin guard <command>",
     "",
-    "  check [--diff] [--base <rev>] [--scope tests|comments|both] [--json] [--include-advisory]",
+    "  check [--diff (ignored)] [--base <rev>] [--scope tests|comments|both] [--json] [--include-advisory]",
     "  validate-config [file]",
     "  audit [--scope comments|tests|both] [--paths a,b] [--json] [--include-advisory]",
     "  cleanup [--strip-policy conservative|balanced|aggressive] [--paths a,b] [--propose|--dry-run]",

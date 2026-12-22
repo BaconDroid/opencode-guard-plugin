@@ -11,12 +11,16 @@ export function outputFailed(text: string): boolean {
   return text.slice(0, 5).toLowerCase() === "error"
 }
 
-export function resolveGuardConfig<T>(getResolved: () => T, fallback: T): T {
+export function tryResolveConfig<T>(getter: () => T): T | undefined {
   try {
-    return getResolved()
+    return getter()
   } catch {
-    return fallback
+    return undefined
   }
+}
+
+export function resolveGuardConfig<T>(getResolved: () => T, fallback: T): T {
+  return tryResolveConfig(getResolved) ?? fallback
 }
 
 // A notice keyed by session (or session + rule) is emitted once per process.

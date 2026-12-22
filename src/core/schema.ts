@@ -55,73 +55,92 @@ export function validateTupleOptions(value: unknown): ValidationResult {
   return { valid: errors.length === 0, errors }
 }
 
+interface OptionRule {
+  invalid: (value: unknown) => boolean
+  message: string
+}
+
+const OPTION_RULES: Record<string, OptionRule> = {
+  enabled: { invalid: value => typeof value !== "boolean", message: "must be a boolean" },
+  custom_prompt: { invalid: value => asString(value) === undefined, message: "must be a non-empty string" },
+  append_prompt: { invalid: value => asString(value) === undefined, message: "must be a non-empty string" },
+  max_warnings_per_file: { invalid: value => asCount(value, 0) === undefined, message: "must be an integer >= 0" },
+  dedup_window_ms: { invalid: value => asCount(value, 0) === undefined, message: "must be an integer >= 0" },
+  timeout_ms: { invalid: value => asCount(value, 1) === undefined, message: "must be an integer >= 1" },
+  tools: {
+    invalid: value => asTools(value) === undefined,
+    message: "must be a string array or a comma separated string",
+  },
+  paths: {
+    invalid: value => asPatterns(value) === undefined,
+    message: "must be a string array or a comma separated string",
+  },
+  test_patterns: {
+    invalid: value => asPatterns(value) === undefined,
+    message: "must be a string array or a comma separated string",
+  },
+  test_command: {
+    invalid: value => value !== null && asString(value) === undefined,
+    message: "must be a string or null",
+  },
+  auto_fix: { invalid: value => asAutoFix(value) === undefined, message: "must be one of off, propose, apply" },
+  strip_policy: {
+    invalid: value => asStripPolicy(value) === undefined,
+    message: "must be one of conservative, balanced, aggressive",
+  },
+  min_confidence: {
+    invalid: value => asMinConfidence(value) === undefined,
+    message: "must be one of low, medium, high",
+  },
+  failure_notice: {
+    invalid: value => asFailureNotice(value) === undefined,
+    message: "must be one of once, always, off",
+  },
+}
+
+const PROMPT_KEYS = ["custom_prompt", "append_prompt"]
+const COMMENT_KEYS = [
+  "enabled",
+  ...PROMPT_KEYS,
+  "max_warnings_per_file",
+  "dedup_window_ms",
+  "timeout_ms",
+  "tools",
+  "paths",
+  "auto_fix",
+  "strip_policy",
+  "min_confidence",
+  "failure_notice",
+]
+const TEST_KEYS = [
+  "enabled",
+  "test_patterns",
+  "test_command",
+  "max_warnings_per_file",
+  "dedup_window_ms",
+  "tools",
+  "timeout_ms",
+  "auto_fix",
+  "strip_policy",
+  "min_confidence",
+  "failure_notice",
+]
+
+function validateRules(record: Record<string, unknown>, path: string, errors: string[], keys: string[]): void {
+  for (const key of keys) {
+    if (record[key] === undefined) continue
+    const rule = OPTION_RULES[key]!
+    if (rule.invalid(record[key])) errors.push(`${path}.${key} ${rule.message}`)
+  }
+}
+
 function validateCommentChecker(record: Record<string, unknown>, path: string, errors: string[]): void {
-  if (record.enabled !== undefined && typeof record.enabled !== "boolean") errors.push(`${path}.enabled must be a boolean`)
-  for (const key of ["custom_prompt", "append_prompt"]) {
-    if (record[key] !== undefined && asString(record[key]) === undefined) errors.push(`${path}.${key} must be a non-empty string`)
-  }
-  if (record.max_warnings_per_file !== undefined && asCount(record.max_warnings_per_file, 0) === undefined) {
-    errors.push(`${path}.max_warnings_per_file must be an integer >= 0`)
-  }
-  if (record.dedup_window_ms !== undefined && asCount(record.dedup_window_ms, 0) === undefined) {
-    errors.push(`${path}.dedup_window_ms must be an integer >= 0`)
-  }
-  if (record.timeout_ms !== undefined && asCount(record.timeout_ms, 1) === undefined) {
-    errors.push(`${path}.timeout_ms must be an integer >= 1`)
-  }
-  if (record.tools !== undefined && asTools(record.tools) === undefined) {
-    errors.push(`${path}.tools must be a string array or a comma separated string`)
-  }
-  if (record.paths !== undefined && asPatterns(record.paths) === undefined) {
-    errors.push(`${path}.paths must be a string array or a comma separated string`)
-  }
-  if (record.auto_fix !== undefined && asAutoFix(record.auto_fix) === undefined) {
-    errors.push(`${path}.auto_fix must be one of off, propose, apply`)
-  }
-  if (record.strip_policy !== undefined && asStripPolicy(record.strip_policy) === undefined) {
-    errors.push(`${path}.strip_policy must be one of conservative, balanced, aggressive`)
-  }
-  if (record.min_confidence !== undefined && asMinConfidence(record.min_confidence) === undefined) {
-    errors.push(`${path}.min_confidence must be one of low, medium, high`)
-  }
-  if (record.failure_notice !== undefined && asFailureNotice(record.failure_notice) === undefined) {
-    errors.push(`${path}.failure_notice must be one of once, always, off`)
-  }
-  rejectUnknown(record, ["enabled", "custom_prompt", "append_prompt", "max_warnings_per_file", "dedup_window_ms", "timeout_ms", "tools", "paths", "auto_fix", "strip_policy", "min_confidence", "failure_notice"], path, errors)
+  validateRules(record, path, errors, COMMENT_KEYS)
+  rejectUnknown(record, COMMENT_KEYS, path, errors)
 }
 
 function validateTestGuard(record: Record<string, unknown>, path: string, errors: string[]): void {
-  if (record.enabled !== undefined && typeof record.enabled !== "boolean") errors.push(`${path}.enabled must be a boolean`)
-  if (record.test_patterns !== undefined && asPatterns(record.test_patterns) === undefined) {
-    errors.push(`${path}.test_patterns must be a string array or a comma separated string`)
-  }
-  if (record.test_command !== undefined && record.test_command !== null && asString(record.test_command) === undefined) {
-    errors.push(`${path}.test_command must be a string or null`)
-  }
-  if (record.max_warnings_per_file !== undefined && asCount(record.max_warnings_per_file, 0) === undefined) {
-    errors.push(`${path}.max_warnings_per_file must be an integer >= 0`)
-  }
-  if (record.dedup_window_ms !== undefined && asCount(record.dedup_window_ms, 0) === undefined) {
-    errors.push(`${path}.dedup_window_ms must be an integer >= 0`)
-  }
-  if (record.tools !== undefined && asTools(record.tools) === undefined) {
-    errors.push(`${path}.tools must be a string array or a comma separated string`)
-  }
-  if (record.timeout_ms !== undefined && asCount(record.timeout_ms, 1) === undefined) {
-    errors.push(`${path}.timeout_ms must be an integer >= 1`)
-  }
-  if (record.auto_fix !== undefined && asAutoFix(record.auto_fix) === undefined) {
-    errors.push(`${path}.auto_fix must be one of off, propose, apply`)
-  }
-  if (record.strip_policy !== undefined && asStripPolicy(record.strip_policy) === undefined) {
-    errors.push(`${path}.strip_policy must be one of conservative, balanced, aggressive`)
-  }
-  if (record.min_confidence !== undefined && asMinConfidence(record.min_confidence) === undefined) {
-    errors.push(`${path}.min_confidence must be one of low, medium, high`)
-  }
-  if (record.failure_notice !== undefined && asFailureNotice(record.failure_notice) === undefined) {
-    errors.push(`${path}.failure_notice must be one of once, always, off`)
-  }
+  validateRules(record, path, errors, TEST_KEYS)
   if (record.checks !== undefined) {
     if (!isRecord(record.checks)) errors.push(`${path}.checks must be an object`)
     else {
@@ -130,33 +149,8 @@ function validateTestGuard(record: Record<string, unknown>, path: string, errors
       }
     }
   }
-  if (record.custom_prompt !== undefined && asString(record.custom_prompt) === undefined) {
-    errors.push(`${path}.custom_prompt must be a non-empty string`)
-  }
-  if (record.append_prompt !== undefined && asString(record.append_prompt) === undefined) {
-    errors.push(`${path}.append_prompt must be a non-empty string`)
-  }
-  rejectUnknown(
-    record,
-    [
-      "enabled",
-      "test_patterns",
-      "test_command",
-      "checks",
-      "max_warnings_per_file",
-      "dedup_window_ms",
-      "custom_prompt",
-      "append_prompt",
-      "tools",
-      "timeout_ms",
-      "auto_fix",
-      "strip_policy",
-      "min_confidence",
-      "failure_notice",
-    ],
-    path,
-    errors,
-  )
+  validateRules(record, path, errors, PROMPT_KEYS)
+  rejectUnknown(record, [...TEST_KEYS, "checks", ...PROMPT_KEYS], path, errors)
 }
 
 function rejectUnknown(record: Record<string, unknown>, known: string[], path: string, errors: string[]): void {

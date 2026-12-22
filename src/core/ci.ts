@@ -3,8 +3,13 @@
 
 import { existsSync, readFileSync } from "node:fs"
 import { isAbsolute, join, relative } from "node:path"
-import { commentHookInput, getCommentCheckerPath, runCommentChecker, runTestChecker } from "../cli"
-import { COMMENT_CHECKER_EVENT } from "../constants"
+import {
+  commentHookInput,
+  getCommentCheckerPath,
+  runCommentChecker,
+  runTestChecker,
+  testCheckerHookInput,
+} from "../cli"
 import type { TestCheckerRunner } from "./analyzer"
 import { extractChange, isSupportedLanguage, stripComments, type ExtractedChange, type Language } from "./diff"
 import { formatFindings, type Finding } from "./feedback"
@@ -144,15 +149,25 @@ function testCheckerPayload(change: ExtractedChange, directory: string, isTestFi
     toolInput.old_string = change.oldText
     toolInput.new_string = change.newText
   }
-  return {
-    session_id: "guard-check",
-    tool_name: toolName,
-    transcript_path: "",
+  return testCheckerHookInput({
+    sessionID: "guard-check",
+    toolName,
     cwd: directory,
-    hook_event_name: COMMENT_CHECKER_EVENT,
-    is_test_file: isTestFile,
-    tool_input: toolInput,
+    isTestFile,
+    toolInput,
+  })
+}
+
+function renderCheckReport(header: string, didNotRun: Set<string>, body: string | undefined): string {
+  const notes: string[] = []
+  if (didNotRun.size > 0) {
+    notes.push("## Did not run", "", ...[...didNotRun].map(reason => `- ${reason}`), "")
+    notes.push("Nothing below is evidence of a clean diff: the check never ran.")
+    notes.push("")
   }
+  const fallback =
+    didNotRun.size > 0 ? "No findings, but the check did not run - see Did not run above." : "No findings."
+  return `${header}\n\n${[...notes, body ?? fallback].filter(Boolean).join("\n")}`
 }
 
 export async function runDiffCheck(options: DiffCheckOptions, deps: DiffCheckDeps = {}): Promise<DiffCheckResult> {
@@ -208,20 +223,14 @@ export async function runDiffCheck(options: DiffCheckOptions, deps: DiffCheckDep
     return { findings, output: JSON.stringify({ findings, did_not_run: [...didNotRun] }, null, 2) }
   }
 
-  const header = `# Test guard check (${base})`
-  const notes: string[] = []
-  if (didNotRun.size > 0) {
-    notes.push("## Did not run", "", ...[...didNotRun].map(reason => `- ${reason}`), "")
-    notes.push("Nothing below is evidence of a clean diff: the check never ran.")
-    notes.push("")
+  return {
+    findings,
+    output: renderCheckReport(
+      `# Test guard check (${base})`,
+      didNotRun,
+      findings.length > 0 ? formatFindings(findings) : undefined,
+    ),
   }
-  const body =
-    findings.length > 0
-      ? formatFindings(findings)
-      : didNotRun.size > 0
-        ? "No findings, but the check did not run - see Did not run above."
-        : "No findings."
-  return { findings, output: `${header}\n\n${[...notes, body].filter(Boolean).join("\n")}` }
 }
 
 // CI parity for the comment guard: run the comment-checker binary over the
@@ -285,18 +294,12 @@ export async function runCommentDiffCheck(
     }
   }
 
-  const header = `# Comment guard check (${base})`
-  const notes: string[] = []
-  if (didNotRun.size > 0) {
-    notes.push("## Did not run", "", ...[...didNotRun].map(reason => `- ${reason}`), "")
-    notes.push("Nothing below is evidence of a clean diff: the check never ran.")
-    notes.push("")
+  return {
+    output: renderCheckReport(
+      `# Comment guard check (${base})`,
+      didNotRun,
+      entries.length > 0 ? entries.map(entry => `## ${entry.file}\n\n${entry.message}`).join("\n\n") : undefined,
+    ),
+    count: entries.length,
   }
-  const body =
-    entries.length === 0
-      ? didNotRun.size > 0
-        ? "No findings, but the check did not run - see Did not run above."
-        : "No findings."
-      : entries.map(entry => `## ${entry.file}\n\n${entry.message}`).join("\n\n")
-  return { output: `${header}\n\n${[...notes, body].filter(Boolean).join("\n")}`, count: entries.length }
 }

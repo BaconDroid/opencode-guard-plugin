@@ -6,6 +6,13 @@ export declare function commentHookInput(options: {
     cwd: string;
     toolInput: HookInput["tool_input"];
 }): HookInput;
+export declare function testCheckerHookInput(options: {
+    sessionID: string;
+    toolName: string;
+    cwd: string;
+    isTestFile: boolean;
+    toolInput: HookInput["tool_input"];
+}): HookInput;
 export declare function getCommentCheckerPath(): Promise<string | null>;
 export declare function getCommentCheckerPathSync(): string | null;
 export declare function startBackgroundInit(): void;

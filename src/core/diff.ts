@@ -249,89 +249,6 @@ function findCommentIndex(line: string, marker: string): number {
   return -1
 }
 
-// Replaces string-literal characters with spaces while preserving length and
-// newlines, so offsets/line numbers stay valid for structure detection.
-// Rust raw strings (r"...", r#"..."#, br#"..."#) are tracked explicitly: their
-// quotes do not delimit normally, so a JSON fixture inside r#"..."# would
-// otherwise alternate mask/unmask and leak braces into structure detection.
-export function maskStrings(text: string): string {
-  const chars = text.split("")
-  let quote: string | undefined
-  let rawHashes = -1
-  for (let i = 0; i < chars.length; i++) {
-    const char = chars[i]!
-    if (quote) {
-      if (rawHashes >= 0) {
-        if (char === '"') {
-          let hashes = 0
-          while (hashes < rawHashes && chars[i + 1 + hashes] === "#") hashes += 1
-          if (hashes === rawHashes) {
-            for (let k = 0; k <= rawHashes; k++) chars[i + k] = " "
-            i += rawHashes
-            quote = undefined
-            rawHashes = -1
-            continue
-          }
-        }
-        if (char !== "\n") chars[i] = " "
-        continue
-      }
-      if (char === "\\") {
-        chars[i] = " "
-        if (i + 1 < chars.length && chars[i + 1] !== "\n") chars[i + 1] = " "
-        i += 1
-        continue
-      }
-      if (char === quote) {
-        quote = undefined
-        chars[i] = " "
-      } else if (char !== "\n") {
-        chars[i] = " "
-      }
-      continue
-    }
-    if (char === '"' || char === "'" || char === "`") {
-      quote = char
-      chars[i] = " "
-      continue
-    }
-    if (char === "r" || char === "b") {
-      const match = /^(?:b?r)(#*)"/.exec(text.slice(i, i + 14))
-      if (match) {
-        rawHashes = match[1]!.length
-        quote = '"'
-        for (let k = 0; k < match[0].length; k++) chars[i + k] = " "
-        i += match[0].length - 1
-      }
-    }
-  }
-  return chars.join("")
-}
-
-// Blanks out string literals so a pattern that only appears inside a test
-// fixture string (e.g. `'it.only(...)'`) does not trigger a rule.
-export function stripStringLiterals(text: string): string {
-  let out = ""
-  let quote: string | undefined
-  for (let i = 0; i < text.length; i++) {
-    const char = text[i]!
-    if (quote) {
-      if (char === "\\") {
-        i += 1
-        continue
-      }
-      if (char === quote) quote = undefined
-      continue
-    }
-    if (char === '"' || char === "'" || char === "`") {
-      quote = char
-      continue
-    }
-    out += char
-  }
-  return out
-}
-
 export function isCommentLine(line: string, language: Language): boolean {
   const trimmed = line.trim()
   if (trimmed.length === 0) return false
@@ -340,14 +257,6 @@ export function isCommentLine(line: string, language: Language): boolean {
   if (markers.some(marker => trimmed.startsWith(marker))) return true
   if (language === "python" && (trimmed.startsWith('"""') || trimmed.startsWith("'''"))) return true
   return false
-}
-
-// Counts "real" lines: non-blank and not comment-only.
-export function countRealLines(text: string, language: Language): number {
-  return text
-    .split("\n")
-    .map(line => stripComments(line, language))
-    .filter(line => line.trim().length > 0).length
 }
 
 // Returns the first string value among `keys`. `firstString` additionally
