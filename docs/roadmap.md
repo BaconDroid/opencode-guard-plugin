@@ -53,9 +53,9 @@ The plugin cannot do these alone; they land in `comment-checker` and
 | # | Item | Status |
 |:-:|:-----|:------|
 | F1 | `--strip-content`: read the hook payload, write the stripped content to stdout, so a pre-write strip needs no file on disk. | next |
-| F2 | `min_confidence` env fallback and README fix in comment-checker (`--min-confidence` works today, the README says it is ignored). | next |
+| F2 | `COMMENT_CHECKER_MIN_CONFIDENCE` env fallback in comment-checker (the `--min-confidence` flag works and is documented now). | next |
 | F3 | Marker vocabulary shared with the plugin: the plugin already keeps any marked file out of `--strip`; the remaining gap is the binaries themselves honouring `comment-guard` / `test-guard` markers during a direct CLI strip. | next |
 | F4 | Comment judgment: a doc comment is spared only when its text carries contract markup (`@param`, `# Safety`, `Args:` ...); a plain Rust `///` or TS `/** */` doc with no markup still reads as `unnecessary-comment` (`is_public_api_doc`, `filters.rs:523-531`). Sparing exported docs without markup needs AST export visibility. | next |
 | F5 | Comment judgment: `contextualize` runs only for a whole-file `Write` (`api.rs:277-284`); an `Edit`/`MultiEdit` fragment never gets `restates-code:*` or `narrates-control-flow`, so a comment restating code and a contract statement land in the same bucket. Run it against the on-disk file when there is one. | next |
 | F7 | Comment judgment: a multi-line comment block is reported as one `<comment>` per line, so a two-line contract note counts as two findings and inflates the volume reason. Group the block. | later |
-| F8 | Test judgment: `test-removed`/`assertion-removed` are demoted to Low by the >40% refactor threshold (`detector.rs:598-606`), and every Low rule is invisible at the default `medium` gate, so a real deletion reads as clean unless `min_confidence` is lowered. Make the gate visible once A6 lands. | next |
+| F8 | Test judgment: `test-removed`/`assertion-removed` are demoted to Low by the >40% refactor threshold (`detector.rs:598-606`); with the plugin's `min_confidence` now configurable they show at `low`, but a real deletion still reads as clean at the default `medium`. Reconsider the demotion for genuine deletions. | next |
