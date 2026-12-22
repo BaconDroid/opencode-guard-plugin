@@ -23,7 +23,6 @@ export interface Finding {
 export interface FeedbackOptions {
   customPrompt?: string
   appendPrompt?: string
-  maxExcerpt?: number
 }
 
 export const DEFAULT_CUSTOM_PROMPT =
@@ -34,19 +33,19 @@ function truncateExcerpt(excerpt: string, max: number): string {
   return oneLine.length > max ? `${oneLine.slice(0, Math.max(0, max - 1))}…` : oneLine
 }
 
-export function formatFindings(findings: Finding[], maxExcerpt = 80): string {
+export function formatFindings(findings: Finding[]): string {
   return findings
     .map(finding => {
       const location = `${finding.filePath}:${finding.line}`
       const confidence = finding.confidence ? ` (confidence: ${finding.confidence})` : ""
-      return `- [${finding.severity}] ${finding.rule} (${location}): ${finding.message}${confidence}\n  > ${truncateExcerpt(finding.excerpt, maxExcerpt)}`
+      return `- [${finding.severity}] ${finding.rule} (${location}): ${finding.message}${confidence}\n  > ${truncateExcerpt(finding.excerpt, 80)}`
     })
     .join("\n")
 }
 
 export function renderFeedback(findings: Finding[], options: FeedbackOptions = {}): string {
   if (findings.length === 0) return ""
-  const body = formatFindings(findings, options.maxExcerpt)
+  const body = formatFindings(findings)
   const template = options.customPrompt?.includes("{{findings}}")
     ? options.customPrompt
     : DEFAULT_CUSTOM_PROMPT

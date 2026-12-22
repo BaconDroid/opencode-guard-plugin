@@ -374,6 +374,21 @@ function appendSection(lines, heading, bullets, intro) {
     lines.push(intro);
   lines.push(...bullets, "");
 }
+function appendTable(lines, heading, headers, rows) {
+  lines.push(`## ${heading} (${rows.length})`, "");
+  lines.push(`| ${headers.join(" | ")} |`);
+  lines.push(`|${headers.map(() => "---").join("|")}|`);
+  for (const row of rows)
+    lines.push(`| ${row.map(escapeCell).join(" | ")} |`);
+  lines.push("");
+}
+function summaryFrom(text, marker) {
+  const index = text.indexOf(marker);
+  if (index < 0)
+    return;
+  const summary = text.slice(index).trim();
+  return summary.length > 0 ? summary : undefined;
+}
 function safeCodePoint(codePoint) {
   return Number.isFinite(codePoint) && codePoint >= 0 && codePoint <= 1114111 ? String.fromCodePoint(codePoint) : "\uFFFD";
 }
@@ -647,11 +662,7 @@ function parseWithheldNotice(stderr) {
   return line?.trim();
 }
 function parseCleanupSummary(stderr) {
-  const index = stderr.indexOf(CLEANUP_SUMMARY_MARKER);
-  if (index < 0)
-    return;
-  const summary = stderr.slice(index).trim();
-  return summary.length > 0 ? summary : undefined;
+  return summaryFrom(stderr, CLEANUP_SUMMARY_MARKER);
 }
 var ROUTINE_SKIP = /^(?:Non-code|Non-test|No content|Unsupported tool|No file path)\b/;
 function parseSkippedNotice(stderr) {
@@ -1066,12 +1077,12 @@ function truncateExcerpt(excerpt, max) {
   const oneLine = excerpt.replace(/\s+/g, " ").trim();
   return oneLine.length > max ? `${oneLine.slice(0, Math.max(0, max - 1))}\u2026` : oneLine;
 }
-function formatFindings(findings, maxExcerpt = 80) {
+function formatFindings(findings) {
   return findings.map((finding) => {
     const location = `${finding.filePath}:${finding.line}`;
     const confidence = finding.confidence ? ` (confidence: ${finding.confidence})` : "";
     return `- [${finding.severity}] ${finding.rule} (${location}): ${finding.message}${confidence}
-  > ${truncateExcerpt(finding.excerpt, maxExcerpt)}`;
+  > ${truncateExcerpt(finding.excerpt, 80)}`;
   }).join(`
 `);
 }
@@ -1155,11 +1166,6 @@ var HARNESS_PATH_TABLE = {
   filenamePrefixes: PATH_PREDICATE_CONTRACT.harness_filename_prefixes
 };
 var TEST_CONFIG_BASENAMES = [".test-checker.json"];
-var SENSITIVE_HARNESS_PATH_TABLE = {
-  pathSubstrings: PATH_PREDICATE_CONTRACT.sensitive_harness_path_substrings,
-  filenames: PATH_PREDICATE_CONTRACT.sensitive_harness_basenames,
-  filenamePrefixes: PATH_PREDICATE_CONTRACT.sensitive_harness_filename_prefixes
-};
 function normalizePath(filePath) {
   return filePath.replace(/\\/g, "/").toLowerCase();
 }
@@ -1933,24 +1939,21 @@ function renderAudit(report, format = "markdown") {
     lines.push(`Test command: \`${report.testCommand}\``);
   lines.push("");
   if (report.comments.length > 0) {
-    lines.push(`## Comments (${report.comments.length})`);
-    lines.push("");
-    lines.push("| file:line | action | confidence | excerpt |");
-    lines.push("|---|---|---|---|");
-    for (const finding of report.comments) {
-      lines.push(`| ${display(finding.filePath)}:${finding.line} | ${finding.action} | ${finding.confidence} | ${escapeCell(finding.text)} |`);
-    }
-    lines.push("");
+    appendTable(lines, "Comments", ["file:line", "action", "confidence", "excerpt"], report.comments.map((finding) => [
+      `${display(finding.filePath)}:${finding.line}`,
+      finding.action,
+      finding.confidence,
+      finding.text
+    ]));
   }
   if (report.tests.length > 0) {
-    lines.push(`## Tests (${report.tests.length})`);
-    lines.push("");
-    lines.push("| file:line | rule | action | confidence | excerpt |");
-    lines.push("|---|---|---|---|---|");
-    for (const finding of report.tests) {
-      lines.push(`| ${display(finding.filePath)}:${finding.line} | ${finding.rule} | ${finding.action} | ${finding.confidence} | ${escapeCell(finding.text)} |`);
-    }
-    lines.push("");
+    appendTable(lines, "Tests", ["file:line", "rule", "action", "confidence", "excerpt"], report.tests.map((finding) => [
+      `${display(finding.filePath)}:${finding.line}`,
+      finding.rule,
+      finding.action,
+      finding.confidence,
+      finding.text
+    ]));
   }
   appendSection(lines, "Skipped", report.skipped.map((skipped) => `- ${skipped}`));
   appendSection(lines, "Did not run", report.didNotRun.map((reason) => `- ${reason}`));
@@ -2097,7 +2100,7 @@ async function defaultRun(input, binaryPath, timeoutMs, policy, propose) {
 `)[0]?.trim() ?? "";
     return { kind: "did-not-run", reason: `exited with code ${outcome.exitCode}${detail ? `: ${detail}` : ""}` };
   }
-  return { kind: "output", stderr: outcome.stderr, exitCode: outcome.exitCode };
+  return { kind: "output", stderr: outcome.stderr };
 }
 async function resolveBinary(cliPath) {
   if (cliPath)
@@ -2257,10 +2260,10 @@ function renderCleanup(report) {
     lines.push("");
   }
   if (removed > 0) {
-    appendItemTable(lines, report, report.propose ? "Proposed removals" : "Removed", removed, "removed");
+    appendItemTable(lines, report, report.propose ? "Proposed removals" : "Removed", "removed");
   }
   if (kept > 0) {
-    appendItemTable(lines, report, "Kept awaiting approval", kept, "kept");
+    appendItemTable(lines, report, "Kept awaiting approval", "kept");
     lines.push('Approve a removal with a "remove" entry (`{"glob","reasons","reason"}`, reason at least 12 characters) in the git root\'s `.test-checker.json`, then run the cleanup again. The `rules` key is still accepted as the legacy alias. The binary enforces the approval; the plugin never rewrites an unapproved candidate.');
     lines.push("");
   }
@@ -2277,14 +2280,9 @@ function renderCleanup(report) {
   return lines.join(`
 `);
 }
-function appendItemTable(lines, report, heading, count, field) {
-  lines.push(`## ${heading} (${count})`, "", "| file | test | rule |", "|---|---|---|");
-  for (const file of report.files) {
-    for (const item of file[field]) {
-      lines.push(`| ${escapeCell(file.display)} | ${escapeCell(item.name)} | ${item.rule} |`);
-    }
-  }
-  lines.push("");
+function appendItemTable(lines, report, heading, field) {
+  const rows = report.files.flatMap((file) => file[field].map((item) => [file.display, item.name, item.rule]));
+  appendTable(lines, heading, ["file", "test", "rule"], rows);
 }
 function appendSkipped(lines, skipped) {
   if (skipped.length === 0)

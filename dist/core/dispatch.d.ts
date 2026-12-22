@@ -8,6 +8,7 @@ export interface ResolvedTestGuard extends GuardBaseConfig {
     checks: Record<string, Severity>;
     directory?: string;
 }
+export declare const DEFAULT_TEST_GUARD: ResolvedTestGuard;
 export type TestGuard = ToolGuard;
 export interface TestGuardDeps {
     runTestChecker?: TestCheckerRunner;

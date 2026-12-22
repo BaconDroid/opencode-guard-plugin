@@ -16,6 +16,7 @@ import { matchPathFilter } from "../../core/glob"
 import { allowFailureNotice, contentHasBypass, contentHasDisableMarker, extractAfterChanges, outputFailed, REMOVAL_BLOCKING_MARKERS, resolveGuardConfig, SessionOnce } from "../../core/guard-lifecycle"
 import { PendingCallStore, type PendingToolCall } from "../../core/pending"
 import { formatBypassNote, renderAnalyzerResults, renderBypassFooter } from "../../core/result-pipeline"
+import { summaryFrom } from "../../core/text"
 import { isTriggeredTool } from "../../core/triggers"
 import type { CheckResult, HookInput, ToolExecuteInput, ToolExecuteOutput, ToolGuard } from "../../types"
 
@@ -74,24 +75,16 @@ const COMMENT_OPENERS = /\/\/|\/\*|#|--|<!--|\{-|\(\*|=begin|"""|'''/
 const CHECKER_CONFIG_FILE = ".comment-checker.json"
 const COMMENT_STRIP_MARKER = "[comment-checker] strip:"
 
-function basename(filePath: string): string {
-  const index = Math.max(filePath.lastIndexOf("/"), filePath.lastIndexOf("\\"))
-  return index >= 0 ? filePath.slice(index + 1) : filePath
-}
-
 // `fullText` is the whole post-change file when known. `undefined` fails open
 // (spawn) so an unread file is never skipped.
 function mayContainComment(change: ExtractedChange, fullText: string | undefined): boolean {
-  if (basename(change.filePath) === CHECKER_CONFIG_FILE) return true
+  if (change.filePath.split(/[\\/]/).pop() === CHECKER_CONFIG_FILE) return true
   if (change.language === "unknown" || fullText === undefined) return true
   return COMMENT_OPENERS.test(fullText)
 }
 
 function commentStripSummary(message: string): string | undefined {
-  const index = message.indexOf(COMMENT_STRIP_MARKER)
-  if (index < 0) return undefined
-  const summary = message.slice(index).trim()
-  return summary.length > 0 ? summary : undefined
+  return summaryFrom(message, COMMENT_STRIP_MARKER)
 }
 
 export const DEFAULT_COMMENT_CONFIG: ResolvedCommentConfig = {
@@ -105,11 +98,6 @@ export const DEFAULT_COMMENT_CONFIG: ResolvedCommentConfig = {
   stripPolicy: "balanced",
   minConfidence: "low",
   failureNotice: "once",
-}
-
-// An empty list means every file; otherwise the file must match one glob.
-function isCheckedPath(filePath: string, paths: string[]): boolean {
-  return matchPathFilter(paths, filePath)
 }
 
 // Wraps the comment-checker binary as an analyzer. It only produces the raw CLI
@@ -177,19 +165,6 @@ export function createCommentGuard(
   const noticeWarned = new SessionOnce()
   const memo = deps.memo
 
-  function warnDidNotRun(sessionID: string, output: { output: string }, reason: string): void {
-    const mode = resolveGuardConfig(getConfig, DEFAULT_COMMENT_CONFIG).failureNotice ?? "once"
-    if (!allowFailureNotice(mode, didNotRunWarned, sessionID)) return
-    appendGuardMessage(output, didNotRunMessage("comment-checker", reason))
-  }
-
-  function warnNotice(sessionID: string, output: { output: string }, notice: string): void {
-    const mode = resolveGuardConfig(getConfig, DEFAULT_COMMENT_CONFIG).failureNotice ?? "once"
-    if (!allowFailureNotice(mode, noticeWarned, sessionID)) return
-    appendGuardMessage(output, notice)
-  }
-
-
   async function reportComments(
     sessionID: string,
     toolName: string,
@@ -199,7 +174,7 @@ export function createCommentGuard(
     diskText: string | undefined,
   ): Promise<void> {
     try {
-      const { appendPrompt, maxWarningsPerFile, dedupWindowMs, autoFix } = resolveGuardConfig(getConfig, DEFAULT_COMMENT_CONFIG)
+      const { appendPrompt, maxWarningsPerFile, dedupWindowMs, autoFix, failureNotice } = resolveGuardConfig(getConfig, DEFAULT_COMMENT_CONFIG)
       const filePath = toolInput.file_path ?? ""
 
       const diskDisabled = toolName.toLowerCase() !== "write" && contentHasDisableMarker(diskText, MATCHERS)
@@ -224,8 +199,13 @@ export function createCommentGuard(
         args: toolInput as Record<string, unknown>,
         strip: bypass.notes.length === 0 && !contentHasBypass(diskText, REMOVAL_BLOCKING_MARKERS),
       })
-      if (result?.didNotRun !== undefined) warnDidNotRun(sessionID, output, result.didNotRun)
-      if (result?.notice !== undefined) warnNotice(sessionID, output, result.notice)
+      const mode = failureNotice ?? "once"
+      if (result?.didNotRun !== undefined && allowFailureNotice(mode, didNotRunWarned, sessionID)) {
+        appendGuardMessage(output, didNotRunMessage("comment-checker", result.didNotRun))
+      }
+      if (result?.notice !== undefined && allowFailureNotice(mode, noticeWarned, sessionID)) {
+        appendGuardMessage(output, result.notice)
+      }
 
       const message = renderAnalyzerResults(result ? [result] : [], { appendPrompt })
       if (message.length > 0) {
@@ -266,7 +246,7 @@ export function createCommentGuard(
         return
       }
 
-      if (!isCheckedPath(filePath, resolved.paths)) {
+      if (!matchPathFilter(resolved.paths, filePath)) {
         debugLog("path not in comment_checker.paths; skipping:", filePath)
         return
       }
@@ -297,7 +277,7 @@ export function createCommentGuard(
           const key = callMemoKey(input.sessionID, input.callID, toolLower)
           for (const change of changes) {
             if (change.isDelete || change.newText.length === 0) continue
-            if (!isCheckedPath(change.filePath, resolved.paths)) continue
+            if (!matchPathFilter(resolved.paths, change.filePath)) continue
             const diskText = memo ? memo.read(key, change.filePath) : readFileIfExists(change.filePath)
             const gateText = (resolved.autoFix ?? "off") === "off" ? change.newText : diskText
             if (!mayContainComment(change, gateText)) continue

@@ -13,7 +13,7 @@ import { detectLanguage, isSupportedLanguage, readFileIfExists, type Language } 
 import type { ResolvedTestGuard } from "./core/dispatch"
 import { matchesGlob } from "./core/glob"
 import { tryResolveConfig } from "./core/guard-lifecycle"
-import { appendSection, decodeXml, escapeCell, parseXmlAttributes } from "./core/text"
+import { appendSection, appendTable, decodeXml, parseXmlAttributes } from "./core/text"
 import { detectTestCommand } from "./core/test-command"
 import {
   PLACEHOLDER_PATTERN,
@@ -303,27 +303,32 @@ export function renderAudit(report: AuditReport, format: "markdown" | "json" = "
   lines.push("")
 
   if (report.comments.length > 0) {
-    lines.push(`## Comments (${report.comments.length})`)
-    lines.push("")
-    lines.push("| file:line | action | confidence | excerpt |")
-    lines.push("|---|---|---|---|")
-    for (const finding of report.comments) {
-      lines.push(`| ${display(finding.filePath)}:${finding.line} | ${finding.action} | ${finding.confidence} | ${escapeCell(finding.text)} |`)
-    }
-    lines.push("")
+    appendTable(
+      lines,
+      "Comments",
+      ["file:line", "action", "confidence", "excerpt"],
+      report.comments.map(finding => [
+        `${display(finding.filePath)}:${finding.line}`,
+        finding.action,
+        finding.confidence,
+        finding.text,
+      ]),
+    )
   }
 
   if (report.tests.length > 0) {
-    lines.push(`## Tests (${report.tests.length})`)
-    lines.push("")
-    lines.push("| file:line | rule | action | confidence | excerpt |")
-    lines.push("|---|---|---|---|---|")
-    for (const finding of report.tests) {
-      lines.push(
-        `| ${display(finding.filePath)}:${finding.line} | ${finding.rule} | ${finding.action} | ${finding.confidence} | ${escapeCell(finding.text)} |`,
-      )
-    }
-    lines.push("")
+    appendTable(
+      lines,
+      "Tests",
+      ["file:line", "rule", "action", "confidence", "excerpt"],
+      report.tests.map(finding => [
+        `${display(finding.filePath)}:${finding.line}`,
+        finding.rule,
+        finding.action,
+        finding.confidence,
+        finding.text,
+      ]),
+    )
   }
 
   appendSection(

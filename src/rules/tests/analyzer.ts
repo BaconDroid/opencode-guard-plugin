@@ -14,10 +14,6 @@ import { resolveRuleSeverity } from "./rule-ids"
 
 const BYPASS_MATCHERS = bypassMatchers("test-guard")
 
-function severityFor(checks: Record<string, Severity>, ruleId: string): Severity {
-  return resolveRuleSeverity(checks, ruleId).severity
-}
-
 export interface TestEngineConfig {
   enabled: boolean
   testPatterns: string[]
@@ -53,7 +49,7 @@ function binaryToFindings(
     filePath: change.filePath,
     line: finding.line,
     message: finding.message,
-    severity: severityFor(checks, finding.rule),
+    severity: resolveRuleSeverity(checks, finding.rule).severity,
     excerpt: excerptFromSource(change, finding.line, finding.message),
     ...(finding.confidence ? { confidence: finding.confidence } : {}),
   }))

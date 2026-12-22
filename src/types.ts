@@ -34,7 +34,6 @@ export interface HookInput {
     new_string?: string
     edits?: Array<{ old_string: string; new_string: string }>
   }
-  tool_response?: unknown
 }
 
 export interface CheckResult {

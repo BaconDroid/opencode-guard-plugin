@@ -31,7 +31,6 @@ export interface HookInput {
             new_string: string;
         }>;
     };
-    tool_response?: unknown;
 }
 export interface CheckResult {
     hasComments: boolean;

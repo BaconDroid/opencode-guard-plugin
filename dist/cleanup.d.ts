@@ -38,7 +38,6 @@ export interface CleanupReport {
 export type CleanupRun = {
     kind: "output";
     stderr: string;
-    exitCode: number;
 } | {
     kind: "did-not-run";
     reason: string;

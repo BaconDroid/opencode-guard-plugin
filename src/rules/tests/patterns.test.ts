@@ -1,7 +1,6 @@
 import { test, expect } from "bun:test"
 import {
   HARNESS_PATH_TABLE,
-  SENSITIVE_HARNESS_PATH_TABLE,
   TEST_PATH_TABLE,
   isHarnessPath,
   isSelectedTestPath,
@@ -111,7 +110,6 @@ test("the exported tables are the predicate's source of truth", () => {
   expect(TEST_PATH_TABLE.filenameInfixes).toContain("_spec.")
   expect(matchesTestPathTable("specs/x.ts", TEST_PATH_TABLE)).toBe(true)
   expect(HARNESS_PATH_TABLE.filenamePrefixes).toContain("vitest.config")
-  expect(SENSITIVE_HARNESS_PATH_TABLE.filenames).toContain("conftest.py")
 })
 
 test("harness wins over a test path in the shared gate", () => {
