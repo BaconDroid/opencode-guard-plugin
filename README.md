@@ -198,7 +198,7 @@ mirroring how the comment guard uses the `comment-checker` binary. The binary is
 resolved from the latest GitHub release of `BaconDroid/test-checker` (checked at
 most once a day), cached under
 `~/.cache/opencode-guard-plugin/test-checker/<version>/`, and downloaded on
-demand. It is AST-grade (tree-sitter) for Python, JS/TS, Rust and Go.
+demand. It is AST-grade (tree-sitter) for every language the bundled `test-checker` build parses (35, see [Languages](https://github.com/BaconDroid/test-checker#languages)); a language without a test-body query reports no body-based findings.
 
 If the binary is unavailable (offline, unsupported platform, timeout or a
 download failure), the guard reports a did-not-run notice (`failure_notice`
