@@ -395,8 +395,8 @@ takes only the proven tier, `balanced` adds the audited heuristics, and
 `mirror-implementation-test`.
 
 The flag needs a `test-checker` build that implements `--strip-policy`; 0.5.0 is
-the first release that does (the current release is 0.6.0, and comment-checker is
-0.11.0). A build without it drops the unknown argument and
+the first release that does (the current release is 0.7.0, and comment-checker is
+0.12.0). A build without it drops the unknown argument and
 removes every approved candidate, which is `aggressive` but not a narrower tier;
 the cleanup report names that case instead of letting it pass as the configured
 level. The binary echoes the level it applied, so a missing or different level

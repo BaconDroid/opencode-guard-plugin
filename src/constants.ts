@@ -12,7 +12,7 @@ export const DEFAULT_DEDUP_WINDOW_MS = 30_000
 
 export const COMMENT_CHECKER_BINARY_NAME = process.platform === "win32" ? "comment-checker.exe" : "comment-checker"
 
-export const COMMENT_CHECKER_FALLBACK_VERSION = "0.11.0"
+export const COMMENT_CHECKER_FALLBACK_VERSION = "0.12.0"
 
 // Older comment-checker strips unconditionally and older test-checker predates --strip-policy/--propose.
 export const REMOVAL_MIN_VERSIONS = {

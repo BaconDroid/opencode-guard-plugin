@@ -38,7 +38,7 @@ function commentDebugEnabled() {
 var COMMENT_CHECKER_EVENT = "PostToolUse";
 var DEFAULT_CLI_TIMEOUT_MS = 5000;
 var COMMENT_CHECKER_BINARY_NAME = process.platform === "win32" ? "comment-checker.exe" : "comment-checker";
-var COMMENT_CHECKER_FALLBACK_VERSION = "0.11.0";
+var COMMENT_CHECKER_FALLBACK_VERSION = "0.12.0";
 var REMOVAL_MIN_VERSIONS = {
   "comment-checker": "0.11.0",
   "test-checker": "0.5.0"
