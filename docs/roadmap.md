@@ -47,6 +47,3 @@ The plugin cannot do these alone; they land in `comment-checker` and
 | # | Item | Status |
 |:-:|:-----|:------|
 | F1 | `--strip-content`: read the hook payload, write the stripped content to stdout. Only needed if E5 is chosen; the edit/patch contract needs defining first. | later |
-| F8 | Comment judgment: a doc comment is spared only when its text carries contract markup (`@param`, `# Safety`, `Args:` ...); a plain Rust `///` or TS `/** */` doc with no markup still reads as `unnecessary-comment` (`is_public_api_doc`, `comment-checker/src/filters.rs:489-496`). Sparing exported docs without markup needs AST export visibility. | next |
-| F9 | Comment judgment: consecutive line-comment lines are reported one `<comment>` each, which inflates the volume reason; block comments are already one node and `///` blocks are grouped. Group consecutive line comments. | later |
-| F11 | Release alignment: keep the plugin fallback version and README release notes in step with the latest binary release. Done for 0.11.0 / 0.6.0; the next binary release carries a version check in `scripts/generate-*.mjs` (fail when `COMMENT_CHECKER_FALLBACK_VERSION` < latest tag) if it is automated later. | done |
