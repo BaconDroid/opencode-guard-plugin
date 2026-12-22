@@ -2115,7 +2115,7 @@ var ADVISORY_RULES = [
 // src/rules/tests/binary-rule-ids.json
 var binary_rule_ids_default = {
   source: "BaconDroid/test-checker",
-  ref: "9c983972581f68160fa84d44580ad706b667df3b",
+  ref: "16acd2af3bac53150e68a8460a3f70e532c03caa",
   rules: [
     "skip-added",
     "focus-added",
@@ -2138,7 +2138,6 @@ var binary_rule_ids_default = {
     "tolerance-broadened",
     "conditional-assertion",
     "retry-added",
-    "agent-memo-test",
     "allow-added",
     "allow-invalid",
     "config-edited",
@@ -2221,7 +2220,26 @@ function runTestRules(ctx) {
 
 // src/rules/tests/analyzer.ts
 var CONFIDENCE_RANK = { low: 0, medium: 1, high: 2 };
-var LOW_RULE_IDS = new Set(ADVISORY_RULES.map((rule) => rule.id));
+var RULE_CONFIDENCE = {
+  "protected-paths": "medium",
+  "skip-focus-added": "high",
+  "tautological-assertion": "high",
+  "swallowed-error": "high",
+  "gutted-test": "high",
+  "empty-test": "high",
+  "unknown-test": "medium",
+  "matcher-loosened": "medium",
+  "duplicate-test": "medium",
+  "forced-success": "medium",
+  "mock-of-sut": "medium",
+  "over-mocking": "medium",
+  "assertion-roulette": "medium",
+  "weakened-config": "medium",
+  "redundant-assertion": "medium",
+  "tests-not-run": "medium",
+  "expected-from-sut": "medium",
+  "negative-control-unrelated": "medium"
+};
 function floorRank(floor) {
   return CONFIDENCE_RANK[(floor ?? "medium").toLowerCase()] ?? 1;
 }
@@ -2272,7 +2290,7 @@ function createRuleAnalyzer(getConfig) {
   };
 }
 function toFindings(findings, filePath, checks, sessionID, minConfidence) {
-  return findings.filter((finding) => passesFloor(LOW_RULE_IDS.has(finding.rule) ? "low" : "high", minConfidence)).map((finding) => ({
+  return findings.filter((finding) => passesFloor(RULE_CONFIDENCE[finding.rule] ?? "medium", minConfidence)).map((finding) => ({
     rule: finding.rule,
     filePath,
     line: finding.line,

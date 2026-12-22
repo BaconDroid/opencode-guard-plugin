@@ -33,7 +33,6 @@ const AUTHORITATIVE_RULE_IDS = [
   "tolerance-broadened",
   "conditional-assertion",
   "retry-added",
-  "agent-memo-test",
   "allow-added",
   "allow-invalid",
   "config-edited",
@@ -47,7 +46,7 @@ const AUTHORITATIVE_RULE_IDS = [
   "mirror-implementation-test",
 ] as const
 
-const EXPECTED_REF = "9c983972581f68160fa84d44580ad706b667df3b"
+const EXPECTED_REF = "16acd2af3bac53150e68a8460a3f70e532c03caa"
 
 function parseRulesParagraph(markdown: string): string[] {
   const heading = /^##\s+Rules\s*$/m.exec(markdown)

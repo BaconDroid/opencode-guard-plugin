@@ -78,7 +78,7 @@ Available options (all under `comment_guard`):
 | `dedup_window_ms` | number | `30000` | Suppress a repeat warning about the same file within this window. `0` = no dedup. |
 | `tools` | string[] or CSV string | `["write","edit","apply_patch"]` | Which tools trigger the check. |
 | `paths` | string[] or CSV string | unset | Only check files matching these globs. Unset = every file. |
-| `auto_fix` | `"off"`, `"propose"` or `"apply"` | `"off"` | Off only reports. `propose` runs the checker's removal pass with `--propose` (lists what it would delete, writes nothing). `apply` lets the checker delete what the repo config approves. See [Auto-fix](#auto-fix). |
+| `auto_fix` | `"off"`, `"propose"` or `"apply"` | `"off"` | Off only reports. `propose` runs the checker's removal pass with `--propose` and writes nothing (the comment guard prints what it would delete; the test guard's summary is not rendered yet). `apply` lets the checker delete what the repo config approves. See [Auto-fix](#auto-fix). |
 | `strip_policy` | `"conservative"`, `"balanced"` or `"aggressive"` | `"balanced"` | Removal tier passed to the checker as `--strip-policy`; no effect while `auto_fix` is `off`. |
 | `min_confidence` | `"low"`, `"medium"` or `"high"` | `"low"` | Confidence floor passed to `comment-checker` as `--min-confidence`: `medium` drops `unnecessary-comment` and other low-tier reasons, `high` keeps only the proven smells. |
 | `timeout_ms` | number | `5000` | How long to wait for the CLI before ignoring it. |
@@ -198,8 +198,9 @@ It shares the comment guard's option names and defaults: `enabled`, `tools`,
 default gate), unlike the comment guard's `low`: `medium` hides low-tier
 findings such as `echo-test`, `source-grep-test`, `test-volume` and a demoted
 `test-removed`; set `min_confidence: "low"` to see them, `"high"` for only the
-proven ones. The in-process rules use the same floor (advisory rules count as
-low, deterministic rules as high).
+proven ones. The in-process rules carry a per-rule confidence aligned with the
+binary tier of the same finding (for example `over-mocking` counts as medium,
+`forced-success` as medium); an unknown rule counts as medium.
 
 ### Detection engine
 

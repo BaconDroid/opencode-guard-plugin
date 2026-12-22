@@ -71,15 +71,6 @@ export class GuardBudget {
     return true
   }
 
-  // True when the per-file cap is reached, so a caller can skip work that
-  // could not be reported anyway. Zero means unlimited.
-  fileCapReached(sessionID: string, filePath: string, now = Date.now()): boolean {
-    if (this.maxWarningsPerFile <= 0) return false
-    this.cleanup(now)
-    const counter = this.perFile.get(this.fileKey(sessionID, filePath))
-    return counter !== undefined && counter.count >= this.maxWarningsPerFile
-  }
-
   // Records an emit: opens the dedup window and, when capped, increments the
   // per-file counter.
   record(sessionID: string, ruleID: string, filePath: string, now = Date.now()): void {

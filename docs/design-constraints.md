@@ -13,8 +13,9 @@ product, not just the implementation.
   checker binary's `--strip` pass and never writes a file itself. Only items the
   repo's own checker config approves (`remove` entries in `.comment-checker.json`
   / `.test-checker.json`) may be deleted; the plugin tuple selects the mode and
-  the policy tier, never the approvals. `auto_fix: "propose"` lists what
-  `--strip` would remove and writes nothing.
+  the policy tier, never the approvals. `auto_fix: "propose"` passes
+  `--propose` and writes nothing; the comment guard reports the proposal, the
+  test guard's summary is still dropped (roadmap E1).
 - Fail-open everywhere: an internal guard error is swallowed and logged, so a
   guard defect cannot prevent the agent's action. This is a quality guard, not a
   security guard.

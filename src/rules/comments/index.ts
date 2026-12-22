@@ -10,7 +10,7 @@ import { applyBypass, bypassMatchers, type Bypass } from "../../core/bypass"
 import { callMemoKey, type CallMemo } from "../../core/call-memo"
 import type { GuardBaseConfig, MinConfidence } from "../../core/config"
 import { createDebugLog } from "../../core/debug"
-import { detectLanguage, diffLines, firstString, isCommentLine, readFileIfExists, readString, stripComments, type ExtractedChange, type Language } from "../../core/diff"
+import { detectLanguage, diffLines, firstString, isCommentLine, readFileIfExists, readString, type ExtractedChange } from "../../core/diff"
 import { appendGuardMessage, didNotRunMessage } from "../../core/feedback"
 import { matchPathFilter } from "../../core/glob"
 import { extractAfterChanges, fileHasBypass, fileHasDisableMarker, outputFailed, REMOVAL_BLOCKING_MARKERS, resolveGuardConfig, SessionOnce } from "../../core/guard-lifecycle"
@@ -67,16 +67,23 @@ export interface ResolvedCommentConfig extends GuardBaseConfig {
 
 const COMMENT_RULE = "comment"
 
-// Cheap prefilter: a change whose added lines carry no comment token has
-// nothing the comment-checker binary could flag, so the spawn is skipped.
-function lineMayHaveComment(line: string, language: Language): boolean {
-  if (isCommentLine(line, language)) return true
-  if (line.includes("/*") || line.includes("*/")) return true
-  return stripComments(line, language) !== line
+// Every comment opener any shipped grammar (including injected script/style
+// regions) recognizes. A file whose whole text contains none of these cannot
+// yield a comment node, so the spawn is skipped; anything else spawns.
+const COMMENT_OPENERS = ["//", "/*", "#", "--", "<!--", "{-", "(*", "=begin", "\"\"\"", "'''"]
+const CHECKER_CONFIG_FILE = ".comment-checker.json"
+
+function basename(filePath: string): string {
+  const index = Math.max(filePath.lastIndexOf("/"), filePath.lastIndexOf("\\"))
+  return index >= 0 ? filePath.slice(index + 1) : filePath
 }
 
-function hasAddedComment(change: ExtractedChange): boolean {
-  return change.addedLines.some(line => lineMayHaveComment(line, change.language))
+// `fullText` is the whole post-change file when known. `undefined` fails open
+// (spawn) so an unread file is never skipped.
+function mayContainComment(change: ExtractedChange, fullText: string | undefined): boolean {
+  if (basename(change.filePath) === CHECKER_CONFIG_FILE) return true
+  if (change.language === "unknown" || fullText === undefined) return true
+  return COMMENT_OPENERS.some(token => fullText.includes(token))
 }
 
 export const DEFAULT_COMMENT_CONFIG: ResolvedCommentConfig = {
@@ -273,7 +280,7 @@ export function createCommentGuard(
           for (const change of changes) {
             if (change.isDelete || change.newText.length === 0) continue
             if (!isCheckedPath(change.filePath, resolved.paths)) continue
-            if (!hasAddedComment(change)) continue
+            if (!mayContainComment(change, readFileIfExists(change.filePath))) continue
             await reportComments(input.sessionID, APPLY_PATCH_TOOL_NAME, {
               file_path: change.filePath,
               old_string: change.oldText,
@@ -300,8 +307,9 @@ export function createCommentGuard(
       if (!change) return
 
       const filePath = firstString(pendingCall.args, "filePath", "file_path", "path") ?? ""
-      if (!hasAddedComment(change)) {
-        debugLog("no new comment lines in the change; skipping")
+      const fullText = toolLower === "write" ? change.newText : readFileIfExists(change.filePath)
+      if (!mayContainComment(change, fullText)) {
+        debugLog("no comment token in the file; skipping")
         return
       }
 

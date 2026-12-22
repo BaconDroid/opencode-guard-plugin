@@ -317,9 +317,9 @@ test("min_confidence floor filters binary findings: low shows them, medium hides
   }
 })
 
-test("min_confidence floor hides advisory in-process rules at medium and shows them at low", () => {
+test("in-process rule confidence follows the binary tiers: medium shows over-mocking, high drops it", () => {
   const c = change("it('a', () => {\n  expect(x).toBe(1)\n  expect(x).toBe(1)\n})\n")
-  const run = (minConfidence: "low" | "medium") =>
+  const run = (minConfidence: "low" | "medium" | "high") =>
     runAnalyzer(
       createRuleAnalyzer(() => ({
         enabled: true,
@@ -330,5 +330,7 @@ test("min_confidence floor hides advisory in-process rules at medium and shows t
       ctx(c),
     )
   expect(run("low").findings?.some(f => f.rule === "redundant-assertion")).toBe(true)
-  expect(run("medium").findings?.some(f => f.rule === "redundant-assertion")).toBe(false)
+  expect(run("medium").findings?.some(f => f.rule === "redundant-assertion")).toBe(true)
+  expect(run("high").findings?.some(f => f.rule === "redundant-assertion")).toBe(false)
+  expect(run("high").findings?.some(f => f.rule === "skip-focus-added")).toBe(false)
 })

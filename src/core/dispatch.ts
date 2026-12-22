@@ -130,7 +130,6 @@ export function createTestGuard(
         let didNotRun: string | undefined
         let fallbackUsed = false
         for (const change of changes) {
-          if (budget.fileCapReached(input.sessionID, change.filePath)) continue
           const results = await registry.run("after", {
             tool: input.tool,
             sessionID: input.sessionID,

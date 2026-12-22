@@ -13,11 +13,34 @@ import type { HookInput, TestCheckerFinding, TestCheckerResult } from "../../typ
 import { runTestChecker } from "../../cli"
 import { isHarnessPath, isTestConfigPath, isTestFileForAnalysis, isTestPath } from "./patterns"
 import { runTestRules } from "./index"
-import { ADVISORY_RULES, collectBypasses, testBypass } from "./content"
+import { collectBypasses, testBypass } from "./content"
 import { resolveRuleSeverity } from "./rule-ids"
 
 const CONFIDENCE_RANK: Record<string, number> = { low: 0, medium: 1, high: 2 }
-const LOW_RULE_IDS = new Set(ADVISORY_RULES.map(rule => rule.id))
+
+// In-process confidence per regex rule, aligned with the tier test-checker
+// assigns to the matching binary rule so the floor gives the same verdict
+// online and on the regex fallback. Unknown rules count as medium.
+const RULE_CONFIDENCE: Record<string, "low" | "medium" | "high"> = {
+  "protected-paths": "medium",
+  "skip-focus-added": "high",
+  "tautological-assertion": "high",
+  "swallowed-error": "high",
+  "gutted-test": "high",
+  "empty-test": "high",
+  "unknown-test": "medium",
+  "matcher-loosened": "medium",
+  "duplicate-test": "medium",
+  "forced-success": "medium",
+  "mock-of-sut": "medium",
+  "over-mocking": "medium",
+  "assertion-roulette": "medium",
+  "weakened-config": "medium",
+  "redundant-assertion": "medium",
+  "tests-not-run": "medium",
+  "expected-from-sut": "medium",
+  "negative-control-unrelated": "medium",
+}
 
 function floorRank(floor: MinConfidence | undefined): number {
   return CONFIDENCE_RANK[(floor ?? "medium").toLowerCase()] ?? 1
@@ -97,7 +120,7 @@ function toFindings(
   sessionID: string,
   minConfidence: MinConfidence | undefined,
 ): Finding[] {
-  return findings.filter(finding => passesFloor(LOW_RULE_IDS.has(finding.rule) ? "low" : "high", minConfidence)).map(finding => ({
+  return findings.filter(finding => passesFloor(RULE_CONFIDENCE[finding.rule] ?? "medium", minConfidence)).map(finding => ({
     rule: finding.rule,
     filePath,
     line: finding.line,

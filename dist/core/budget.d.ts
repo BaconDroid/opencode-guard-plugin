@@ -16,7 +16,6 @@ export declare class GuardBudget {
     private fileKey;
     cleanup(now?: number): void;
     shouldEmit(sessionID: string, ruleID: string, filePath: string, now?: number): boolean;
-    fileCapReached(sessionID: string, filePath: string, now?: number): boolean;
     record(sessionID: string, ruleID: string, filePath: string, now?: number): void;
     touch(sessionID: string, now?: number): void;
 }

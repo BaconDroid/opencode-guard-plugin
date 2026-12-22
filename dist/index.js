@@ -1414,13 +1414,6 @@ class GuardBudget {
     }
     return true;
   }
-  fileCapReached(sessionID, filePath, now = Date.now()) {
-    if (this.maxWarningsPerFile <= 0)
-      return false;
-    this.cleanup(now);
-    const counter = this.perFile.get(this.fileKey(sessionID, filePath));
-    return counter !== undefined && counter.count >= this.maxWarningsPerFile;
-  }
   record(sessionID, ruleID, filePath, now = Date.now()) {
     this.seen.set(this.key(sessionID, ruleID, filePath), now);
     if (this.maxWarningsPerFile <= 0)
@@ -2735,7 +2728,7 @@ var ADVISORY_RULES = [
 // src/rules/tests/binary-rule-ids.json
 var binary_rule_ids_default = {
   source: "BaconDroid/test-checker",
-  ref: "9c983972581f68160fa84d44580ad706b667df3b",
+  ref: "16acd2af3bac53150e68a8460a3f70e532c03caa",
   rules: [
     "skip-added",
     "focus-added",
@@ -2758,7 +2751,6 @@ var binary_rule_ids_default = {
     "tolerance-broadened",
     "conditional-assertion",
     "retry-added",
-    "agent-memo-test",
     "allow-added",
     "allow-invalid",
     "config-edited",
@@ -2841,7 +2833,26 @@ function runTestRules(ctx) {
 
 // src/rules/tests/analyzer.ts
 var CONFIDENCE_RANK = { low: 0, medium: 1, high: 2 };
-var LOW_RULE_IDS = new Set(ADVISORY_RULES.map((rule) => rule.id));
+var RULE_CONFIDENCE = {
+  "protected-paths": "medium",
+  "skip-focus-added": "high",
+  "tautological-assertion": "high",
+  "swallowed-error": "high",
+  "gutted-test": "high",
+  "empty-test": "high",
+  "unknown-test": "medium",
+  "matcher-loosened": "medium",
+  "duplicate-test": "medium",
+  "forced-success": "medium",
+  "mock-of-sut": "medium",
+  "over-mocking": "medium",
+  "assertion-roulette": "medium",
+  "weakened-config": "medium",
+  "redundant-assertion": "medium",
+  "tests-not-run": "medium",
+  "expected-from-sut": "medium",
+  "negative-control-unrelated": "medium"
+};
 function floorRank(floor) {
   return CONFIDENCE_RANK[(floor ?? "medium").toLowerCase()] ?? 1;
 }
@@ -2892,7 +2903,7 @@ function createRuleAnalyzer(getConfig) {
   };
 }
 function toFindings(findings, filePath, checks, sessionID, minConfidence) {
-  return findings.filter((finding) => passesFloor(LOW_RULE_IDS.has(finding.rule) ? "low" : "high", minConfidence)).map((finding) => ({
+  return findings.filter((finding) => passesFloor(RULE_CONFIDENCE[finding.rule] ?? "medium", minConfidence)).map((finding) => ({
     rule: finding.rule,
     filePath,
     line: finding.line,
@@ -3076,8 +3087,6 @@ function createTestGuard(getResolved, deps = {}) {
         let didNotRun;
         let fallbackUsed = false;
         for (const change of changes) {
-          if (budget.fileCapReached(input.sessionID, change.filePath))
-            continue;
           const results = await registry.run("after", {
             tool: input.tool,
             sessionID: input.sessionID,
@@ -3593,15 +3602,18 @@ function commentBypassFooter(filePath, notes) {
   return renderBypassFooter("Comment guard bypass recorded", notes.map((note) => formatBypassNote(filePath, note)));
 }
 var COMMENT_RULE = "comment";
-function lineMayHaveComment(line, language) {
-  if (isCommentLine(line, language))
-    return true;
-  if (line.includes("/*") || line.includes("*/"))
-    return true;
-  return stripComments(line, language) !== line;
+var COMMENT_OPENERS = ["//", "/*", "#", "--", "<!--", "{-", "(*", "=begin", '"""', "'''"];
+var CHECKER_CONFIG_FILE = ".comment-checker.json";
+function basename(filePath) {
+  const index = Math.max(filePath.lastIndexOf("/"), filePath.lastIndexOf("\\"));
+  return index >= 0 ? filePath.slice(index + 1) : filePath;
 }
-function hasAddedComment(change) {
-  return change.addedLines.some((line) => lineMayHaveComment(line, change.language));
+function mayContainComment(change, fullText) {
+  if (basename(change.filePath) === CHECKER_CONFIG_FILE)
+    return true;
+  if (change.language === "unknown" || fullText === undefined)
+    return true;
+  return COMMENT_OPENERS.some((token) => fullText.includes(token));
 }
 var DEFAULT_COMMENT_CONFIG = {
   enabled: false,
@@ -3752,7 +3764,7 @@ function createCommentGuard(getConfig, deps = {}) {
               continue;
             if (!isCheckedPath(change.filePath, resolved.paths))
               continue;
-            if (!hasAddedComment(change))
+            if (!mayContainComment(change, readFileIfExists(change.filePath)))
               continue;
             await reportComments(input.sessionID, APPLY_PATCH_TOOL_NAME, {
               file_path: change.filePath,
@@ -3777,8 +3789,9 @@ function createCommentGuard(getConfig, deps = {}) {
       if (!change)
         return;
       const filePath = firstString(pendingCall.args, "filePath", "file_path", "path") ?? "";
-      if (!hasAddedComment(change)) {
-        debugLog7("no new comment lines in the change; skipping");
+      const fullText = toolLower === "write" ? change.newText : readFileIfExists(change.filePath);
+      if (!mayContainComment(change, fullText)) {
+        debugLog7("no comment token in the file; skipping");
         return;
       }
       await reportComments(input.sessionID, toolLower.charAt(0).toUpperCase() + toolLower.slice(1), {

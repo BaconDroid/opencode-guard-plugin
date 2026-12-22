@@ -279,13 +279,16 @@ test("keeps the output untouched when the CLI reports no comments", async () => 
   expect(await cliInvocations()).toHaveLength(1)
 })
 
-test("skips the comment-checker spawn when an edit adds no comment line", async () => {
+test("skips the comment-checker spawn when the edited file holds no comment opener", async () => {
+  const editDir = mkdtempSync(join(tmpdir(), "no-comment-edit-"))
+  const filePath = join(editDir, "file.ts")
+  writeFileSync(filePath, "const a = 2\n")
   const hooks = await newSession()
   const output = writeOutput("Edited file successfully.")
 
   await hooks["tool.execute.before"](
     { tool: "edit", sessionID: "no-comment-edit", callID: "no-comment-edit" },
-    editArgs("/tmp/file.ts", "const a = 1\n", "const a = 2\n"),
+    editArgs(filePath, "const a = 1\n", "const a = 2\n"),
   )
   await hooks["tool.execute.after"]({ tool: "edit", sessionID: "no-comment-edit", callID: "no-comment-edit" }, output)
 
@@ -293,15 +296,44 @@ test("skips the comment-checker spawn when an edit adds no comment line", async 
   expect(await cliInvocations()).toHaveLength(0)
 })
 
-test("still spawns the comment checker for an edit that adds a trailing comment", async () => {
+test("still spawns the comment checker when the edited file carries a comment opener", async () => {
+  const editDir = mkdtempSync(join(tmpdir(), "trailing-edit-"))
+  const filePath = join(editDir, "file.rs")
+  writeFileSync(filePath, "pub fn f<'a>(s: &'a str) -> &'a str { s } // keep tied\n")
   const hooks = await newSession()
   const output = writeOutput("Edited file successfully.")
 
   await hooks["tool.execute.before"](
     { tool: "edit", sessionID: "trailing-edit", callID: "trailing-edit" },
-    editArgs("/tmp/file.ts", "const a = 1\n", "const a = 2 // explain\n"),
+    editArgs(filePath, "const a = 1\n", "pub fn f<'a>(s: &'a str) -> &'a str { s } // keep tied\n"),
   )
   await hooks["tool.execute.after"]({ tool: "edit", sessionID: "trailing-edit", callID: "trailing-edit" }, output)
+
+  expect(await cliInvocations()).toHaveLength(1)
+})
+
+test("spawns the comment checker for a .comment-checker.json edit with no comment token", async () => {
+  const configDir = mkdtempSync(join(tmpdir(), "config-edit-"))
+  const filePath = join(configDir, ".comment-checker.json")
+  writeFileSync(filePath, '{"allow":[{"glob":"src/foo.ts","reasons":["unnecessary-comment"],"reason":"legacy notes"}]}\n')
+  const hooks = await newSession()
+  const output = writeOutput("Wrote file successfully.")
+
+  await hooks["tool.execute.before"](TOOL_AFTER_INPUT, writeArgsAt(filePath, '{"allow":[]}\n'))
+  await hooks["tool.execute.after"](TOOL_AFTER_INPUT, output)
+
+  expect(await cliInvocations()).toHaveLength(1)
+})
+
+test("spawns the comment checker for an Elm block comment the raw token scan recognizes", async () => {
+  const elmDir = mkdtempSync(join(tmpdir(), "elm-edit-"))
+  const filePath = join(elmDir, "Main.elm")
+  writeFileSync(filePath, "{- module docs -}\nmodule Main exposing (..)\n")
+  const hooks = await newSession()
+  const output = writeOutput("Wrote file successfully.")
+
+  await hooks["tool.execute.before"](TOOL_AFTER_INPUT, writeArgsAt(filePath, "{- module docs -}\nmodule Main exposing (..)\n"))
+  await hooks["tool.execute.after"](TOOL_AFTER_INPUT, output)
 
   expect(await cliInvocations()).toHaveLength(1)
 })

@@ -52,13 +52,3 @@ test("scopes the dedup by session and rule", () => {
   expect(budget.shouldEmit("s1", "r2", "f", t0)).toBe(true)
 })
 
-test("reports the per-file cap before a caller spawns its engine", () => {
-  const budget = new GuardBudget({ dedupWindowMs: 0, maxWarningsPerFile: 1 })
-  const t0 = 1_000_000
-  expect(budget.fileCapReached("s", "f", t0)).toBe(false)
-  budget.record("s", "r", "f", t0)
-  expect(budget.fileCapReached("s", "f", t0)).toBe(true)
-  expect(budget.fileCapReached("s", "other", t0)).toBe(false)
-  budget.setMaxWarningsPerFile(0)
-  expect(budget.fileCapReached("s", "f", t0)).toBe(false)
-})
