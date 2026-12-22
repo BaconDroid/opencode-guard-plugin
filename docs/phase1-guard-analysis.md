@@ -63,3 +63,28 @@ Net source line delta from the pass-1 base: plugin 5 462 -> 5 242 prod lines, co
 - Dropping the prose-word-list regression rows in comment-checker tests: still armor.
 - `rules` alias key in `remove` entries: legacy config compatibility.
 - F8/F9/F10 in the plugin roadmap remain binary product choices.
+
+## Round 3 (post-Phase-2 base, 2026-12-22)
+
+Re-analysis after the Phase 2 batch, PRs #143 (plugin), #96 (comment-checker), #134
+(test-checker). Findings: no dead code left after F8/F9/F10/P2-7/P2-12; candidates were
+small test-fixture dedup, docs accuracy and a few unused tables/fields.
+
+- plugin: dropped the unused `SENSITIVE_HARNESS_PATH_TABLE` local table (the generated
+  `path-predicates.json` and the contract are untouched), shared `appendTable` and
+  `summaryFrom` in `core/text.ts`, seeded resolved configs from defaults, inlined the
+  comment-guard warn helpers and one-use wrappers, dropped unused `CleanupRun.exitCode`,
+  `maxExcerpt` and `tool_response`; README/design-constraints/roadmap accuracy.
+- comment-checker: `run_checker_with_env` shared by the test runners, `approve_removals`
+  reused, metrics doc corrected.
+- test-checker: `prepare_strip_case`, `by_rule`, `detect_json`, `run_low_case` test helpers;
+  single-pass config build in `filters.rs`; Withheld/perf-profile/CONCEPTS docs refreshed.
+
+Line counts after round 3: plugin 5 280 prod TS + 5 366 test TS; comment-checker 3 881 src +
+3 839 tests; test-checker 9 826 src + 6 044 tests. Validation: plugin typecheck, 344 tests
+(348 incl. skips), build, rule-id and path-predicate contracts; both binaries fmt/clippy/
+tests; `parity/check.py` OK.
+
+Nothing else surfaced on this base: rejected micro inlines (<8 lines), net-zero module
+merges, test-only exports that are kept intentionally, and cross-repo helper moves (net 0
+lines, parity wave).
