@@ -7,16 +7,14 @@
 import { tool } from "@opencode-ai/plugin"
 import { readFileSync, readdirSync, statSync } from "node:fs"
 import { isAbsolute, join, relative, sep } from "node:path"
-import { commentHookInput, getCommentCheckerPath, runCommentChecker } from "./cli"
-import { runAnalyzer } from "./core/analyzer"
-import { detectLanguage, extractChange, isSupportedLanguage, readFileIfExists, type Language } from "./core/diff"
+import { commentHookInput, getCommentCheckerPath, runCommentChecker, runTestChecker } from "./cli"
+import { COMMENT_CHECKER_EVENT } from "./constants"
+import type { TestCheckerRunner } from "./core/analyzer"
+import { detectLanguage, isSupportedLanguage, readFileIfExists, type Language } from "./core/diff"
 import type { ResolvedTestGuard } from "./core/dispatch"
 import { matchesGlob } from "./core/glob"
 import { decodeXml, escapeCell } from "./core/text"
-import { createRuleAnalyzer } from "./rules/tests/analyzer"
-import { buildRuleChecks } from "./rules/tests"
 import { detectTestCommand } from "./core/test-command"
-import { findCrossFileDuplicates } from "./rules/tests/content"
 import {
   PLACEHOLDER_PATTERN,
   isHarnessPath,
@@ -24,6 +22,7 @@ import {
   isTestConfigPath,
   isTestFileForAnalysis,
 } from "./rules/tests/patterns"
+import type { HookInput, TestCheckerResult } from "./types"
 
 const EXCLUDED_DIRS = new Set(["node_modules", ".git", "dist", "build", "vendor", ".cache", "coverage"])
 const SECRET_PATTERNS = [/(?:^|\/)\.env(?:\.|$)/, /\.pem$/, /\.key$/, /(?:^|\/)id_(?:rsa|ed25519)$/, /\.p12$/]
@@ -201,74 +200,61 @@ export function classifyComment(comment: { text: string; reason?: string; severi
   return { action: "remove", confidence: "low" }
 }
 
-const TEST_ACTION: Record<string, CommentFinding["action"]> = {
-  "empty-test": "remove",
-  "unknown-test": "remove",
-  "tautological-assertion": "remove",
-  "duplicate-test": "remove",
-  "skip-focus-added": "remove",
-  "matcher-loosened": "adjust",
-  "gutted-test": "adjust",
-  "swallowed-error": "adjust",
-  "over-mocking": "adjust",
-  "assertion-roulette": "adjust",
-  "weakened-config": "adjust",
-}
-
-const TEST_CONFIDENCE: Record<string, CommentFinding["confidence"]> = {
-  "empty-test": "high",
-  "unknown-test": "high",
-  "tautological-assertion": "high",
-  "duplicate-test": "high",
-  "skip-focus-added": "high",
-  "over-mocking": "low",
-  "assertion-roulette": "low",
-}
-
 function validExcerpt(text: string): boolean {
   return text.trim().length > 0 && !PLACEHOLDER_PATTERN.test(text.trim())
 }
 
-export function auditTestFile(file: AuditFile, includeAdvisory: boolean): TestAuditFinding[] {
+export async function auditTestFile(
+  file: AuditFile,
+  includeAdvisory: boolean,
+  deps: TestAuditDeps = {},
+): Promise<{ findings: TestAuditFinding[]; didNotRun?: string }> {
   const content = readFileIfExists(file.filePath)
-  if (content === undefined) return []
-  const change = extractChange({
-    filePath: file.filePath,
-    oldText: "",
-    newText: content,
-    isNew: true,
-    isDelete: false,
-  })
-
-  const checks = buildRuleChecks(includeAdvisory)
-  const isTestFile = file.isTestFile ?? true
-  const analyzer = createRuleAnalyzer(() => ({
-    enabled: true,
-    testPatterns: [],
-    checks,
-    isTestFile,
-    minConfidence: includeAdvisory ? "low" : "medium",
-  }))
-  const result = runAnalyzer(analyzer, { tool: "", sessionID: "guard-audit", change })
+  if (content === undefined) return { findings: [] }
+  const input: HookInput = {
+    session_id: "guard-audit",
+    tool_name: "Write",
+    transcript_path: "",
+    cwd: deps.directory ?? process.cwd(),
+    hook_event_name: COMMENT_CHECKER_EVENT,
+    is_test_file: file.isTestFile ?? true,
+    tool_input: { file_path: file.filePath, content },
+  }
+  const runTest = deps.runTest ?? runTestChecker
+  let outcome: TestCheckerResult
+  try {
+    outcome = await runTest(input, { minConfidence: includeAdvisory ? "low" : "medium" })
+  } catch (error) {
+    return { findings: [], didNotRun: error instanceof Error ? error.message : "test-checker failed" }
+  }
+  if (outcome.kind === "did-not-run") return { findings: [], didNotRun: outcome.reason }
 
   const findings: TestAuditFinding[] = []
-  for (const finding of result.findings ?? []) {
-    if (!validExcerpt(finding.excerpt)) continue
+  for (const finding of outcome.findings) {
+    if (!validExcerpt(finding.message)) continue
+    const confidence = finding.confidence === "high" || finding.confidence === "low" ? finding.confidence : "medium"
     findings.push({
       filePath: file.filePath,
       line: finding.line,
       rule: finding.rule,
-      action: TEST_ACTION[finding.rule] ?? "keep",
-      confidence: TEST_CONFIDENCE[finding.rule] ?? "medium",
-      text: finding.excerpt,
+      action: confidence === "high" ? "remove" : "adjust",
+      confidence,
+      text: finding.message,
     })
   }
-  return findings
+  return { findings }
 }
 
 export interface CommentAuditDeps {
   runCheck?: (filePath: string, content: string) => Promise<CheckOutcome>
 }
+
+export interface TestAuditDeps {
+  directory?: string
+  runTest?: TestCheckerRunner
+}
+
+export interface AuditDeps extends CommentAuditDeps, TestAuditDeps {}
 
 // A check run, or the reason it did not happen. Collapsing both into an empty list would report
 // a missing binary as a clean file, which is the silent pass both CONCEPTS.md files forbid.
@@ -400,7 +386,7 @@ export interface AuditRunOptions {
   getConfig: () => ResolvedTestGuard
 }
 
-export async function runAudit(options: AuditRunOptions, deps: CommentAuditDeps = {}): Promise<string> {
+export async function runAudit(options: AuditRunOptions, deps: AuditDeps = {}): Promise<string> {
   const scope = options.scope ?? "both"
   const format = options.format ?? "markdown"
   const includeAdvisory = options.includeAdvisory ?? false
@@ -441,30 +427,15 @@ export async function runAudit(options: AuditRunOptions, deps: CommentAuditDeps 
         if (outcome.didNotRun) didNotRun.add(`${file.display}: ${outcome.didNotRun}`)
       }
       if (scope === "tests" || scope === "both") {
-        tests.push(...auditTestFile(file, includeAdvisory))
+        const outcome = await auditTestFile(file, includeAdvisory, {
+          directory: options.directory,
+          ...(deps.runTest ? { runTest: deps.runTest } : {}),
+        })
+        tests.push(...outcome.findings)
+        if (outcome.didNotRun) didNotRun.add(`${file.display}: ${outcome.didNotRun}`)
       }
     } catch {
       skipped.push(`${file.display} (unparsable)`)
-    }
-  }
-
-  // Cross-file duplicates need the whole file set, so they are added after the
-  // per-file pass (the live hook cannot see other files).
-  if (scope === "tests" || scope === "both") {
-    const fileTexts = audited
-      .filter(file => isTestFileForAnalysis(file.filePath, testPatterns))
-      .map(file => ({ filePath: file.filePath, text: readFileIfExists(file.filePath) ?? "", language: file.language }))
-      .filter(entry => entry.text.length > 0)
-    for (const duplicate of findCrossFileDuplicates(fileTexts)) {
-      if (!validExcerpt(duplicate.excerpt)) continue
-      tests.push({
-        filePath: duplicate.filePath,
-        line: duplicate.line,
-        rule: "duplicate-test",
-        action: "remove",
-        confidence: "high",
-        text: `${duplicate.excerpt} (duplicate of ${display(duplicate.otherFilePath)}:${duplicate.otherLine})`,
-      })
     }
   }
 
@@ -486,7 +457,7 @@ export async function runAudit(options: AuditRunOptions, deps: CommentAuditDeps 
 export function createGuardAuditTool(options: {
   directory: string
   getConfig: () => ResolvedTestGuard
-  deps?: CommentAuditDeps
+  deps?: AuditDeps
 }) {
   return tool({
     description:

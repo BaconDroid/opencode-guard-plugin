@@ -1,111 +1,217 @@
 import { test, expect } from "bun:test"
-import { runAnalyzer } from "../../core/analyzer"
+import type { TestCheckerRunner } from "../../core/analyzer"
 import { extractChange } from "../../core/diff"
 import type { HookInput } from "../../types"
-import { createRuleAnalyzer, createTestEngineAnalyzer, type RuleAnalyzerConfig } from "./analyzer"
+import { createTestEngineAnalyzer, type TestEngineConfig } from "./analyzer"
 import { isHarnessPath } from "./patterns"
 
-const CHECKS = { "skip-focus-added": "warn" as const, "empty-test": "warn" as const }
+const FOCUSED = "it.only('a', () => {\n  expect(1).toBe(1)\n})\n"
+const FINDING: { file: string; line: number; rule: string; message: string; confidence: string } = {
+  file: "/work/a.test.ts",
+  line: 2,
+  rule: "skip-focus-added",
+  message: "Focused test added.",
+  confidence: "high",
+}
 
 function change(content: string, filePath = "/work/a.test.ts") {
   return extractChange({ filePath, oldText: "", newText: content, isNew: true, isDelete: false })
 }
 
-function analyzer(config: Partial<RuleAnalyzerConfig> = {}) {
-  return createRuleAnalyzer(() => ({
-    enabled: true,
-    testPatterns: ["**/*.test.ts"],
-    checks: CHECKS,
-    ...config,
-  }))
-}
-
-const ctx = (c: ReturnType<typeof change>) => ({ tool: "write", sessionID: "s", change: c, directory: "/work" })
-
-test("produces findings with their configured severity", () => {
-  const result = runAnalyzer(analyzer(), ctx(change("it.only('a', () => {\n  expect(1).toBe(1)\n})\n")))
-  expect(result.findings?.some(finding => finding.rule === "skip-focus-added" && finding.severity === "warn")).toBe(true)
-})
-
-test("honors the isTestFile override", () => {
-  const result = runAnalyzer(analyzer({ isTestFile: false }), ctx(change("it.only('a', () => {})\n")))
-  expect(result.findings ?? []).toEqual([])
-})
-
-test("a disabled analyzer yields an empty result", () => {
-  expect(runAnalyzer(analyzer({ enabled: false }), ctx(change("it.only('a', () => {})\n")))).toEqual({})
-})
-
-test("is fail-open when there is no change", () => {
-  expect(runAnalyzer(analyzer(), { tool: "write", sessionID: "s", directory: "/work" })).toEqual({})
-})
-
-// --- binary engine (default) with regex fallback ---
-
-function engineConfig(overrides: Partial<Parameters<typeof createTestEngineAnalyzer>[0] extends () => infer T ? T : never> = {}) {
+function engineConfig(overrides: Partial<TestEngineConfig> = {}): TestEngineConfig {
   return {
     enabled: true,
     testPatterns: ["**/*.test.ts"],
-    checks: CHECKS,
-    engine: "binary" as const,
+    checks: { "skip-focus-added": "warn" },
     ...overrides,
   }
 }
 
-test("engine binary uses the binary findings when it succeeds", async () => {
-  const engine = createTestEngineAnalyzer(
-    () => engineConfig(),
-    async () => ({ kind: "findings", findings: [{ file: "/work/a.test.ts", line: 2, rule: "skip-focus-added", message: "Focused test added." }] }),
-  )
+function analyzer(overrides: Partial<TestEngineConfig> = {}, run: TestCheckerRunner = async () => ({ kind: "findings", findings: [] })) {
+  return createTestEngineAnalyzer(() => engineConfig(overrides), run)
+}
 
-  const result = await engine.analyze(ctx(change("it('a', () => {\n  expect(1).toBe(1)\n})\n")))
-  expect(result.findings?.some(finding => finding.rule === "skip-focus-added" && finding.severity === "warn")).toBe(true)
+const ctx = (c: ReturnType<typeof change>) => ({ tool: "write", sessionID: "s", change: c })
+
+test("produces binary findings with their configured severity and source excerpt", async () => {
+  const engine = analyzer({}, async () => ({ kind: "findings", findings: [FINDING] }))
+  const result = await engine.analyze(ctx(change("// header\nit.only('a', () => {}) // focused\n")))
+
+  expect(result.findings).toEqual([
+    {
+      rule: "skip-focus-added",
+      filePath: "/work/a.test.ts",
+      line: 2,
+      message: "Focused test added.",
+      severity: "warn",
+      excerpt: "it.only('a', () => {})",
+      confidence: "high",
+    },
+  ])
 })
 
-test("engine binary falls back to the regex rules when the binary is unavailable", async () => {
-  const engine = createTestEngineAnalyzer(() => engineConfig(), async () => ({ kind: "fallback" }))
-
-  const result = await engine.analyze(ctx(change("it.only('a', () => {\n  expect(1).toBe(1)\n})\n")))
-  expect(result.findings?.some(finding => finding.rule === "skip-focus-added")).toBe(true)
-  expect(result.didNotRun).toBe("test-checker output could not be parsed; used the in-process regex rules")
+test("falls back to the binary message when the source line is unavailable", async () => {
+  const engine = analyzer({}, async () => ({
+    kind: "findings",
+    findings: [{ ...FINDING, line: 99 }],
+  }))
+  const result = await engine.analyze(ctx(change(FOCUSED)))
+  expect(result.findings?.[0]?.excerpt).toBe("Focused test added.")
 })
 
-test("engine binary announces a thrown runner instead of falling back silently", async () => {
-  const engine = createTestEngineAnalyzer(() => engineConfig(), async () => {
+test("reports the analyzer disabled when configured off", () => {
+  expect(analyzer({ enabled: false }).isEnabled()).toBe(false)
+})
+
+test("returns an empty result when there is no change", async () => {
+  expect(await analyzer().analyze({ tool: "write", sessionID: "s" })).toEqual({})
+})
+
+test("does not invoke the binary for a non-test change, delete or empty newText", async () => {
+  let called = false
+  const engine = analyzer({}, async () => {
+    called = true
+    return { kind: "findings", findings: [FINDING] }
+  })
+  const deleted = extractChange({
+    filePath: "/work/a.test.ts",
+    oldText: FOCUSED,
+    newText: "",
+    isNew: false,
+    isDelete: true,
+  })
+
+  expect(await engine.analyze(ctx(change("const a = 1\n", "/work/plain.ts")))).toEqual({})
+  expect(await engine.analyze(ctx(deleted))).toEqual({})
+  expect(called).toBe(false)
+})
+
+test("honors the isTestFile override", async () => {
+  let called = false
+  const engine = analyzer({ isTestFile: false }, async () => {
+    called = true
+    return { kind: "findings", findings: [FINDING] }
+  })
+  expect(await engine.analyze(ctx(change(FOCUSED)))).toEqual({})
+  expect(called).toBe(false)
+})
+
+test("forwards the harness and suppression config with is_test_file false", async () => {
+  const payloads: HookInput[] = []
+  const run: TestCheckerRunner = async input => {
+    payloads.push(input)
+    return { kind: "findings", findings: [] }
+  }
+  const engine = analyzer({}, run)
+
+  await engine.analyze(ctx(change("run: bun test\n", "/work/.github/workflows/ci.yml")))
+  await engine.analyze(ctx(change('{"ignore": []}\n', "/work/.test-checker.json")))
+  await engine.analyze(ctx(change(FOCUSED)))
+
+  expect(payloads[0]?.tool_name).toBe("Write")
+  expect(payloads[0]?.is_test_file).toBe(false)
+  expect(payloads[0]?.tool_input.file_path).toBe("/work/.github/workflows/ci.yml")
+  expect(payloads[0]?.tool_input.content).toBe("run: bun test\n")
+  expect(payloads[1]?.is_test_file).toBe(false)
+  expect(payloads[1]?.tool_input.file_path).toBe("/work/.test-checker.json")
+  expect(payloads[2]?.is_test_file).toBe(true)
+})
+
+test("harness wins for a path that is both test and harness", async () => {
+  const payloads: HookInput[] = []
+  const engine = analyzer({ testPatterns: [] }, async input => {
+    payloads.push(input)
+    return { kind: "findings", findings: [] }
+  })
+
+  await engine.analyze(ctx(change("exit 0\n", "/work/tests/conftest.py")))
+  await engine.analyze(ctx(change("exit 0\n", "/work/tests/app_test.py")))
+
+  expect(payloads[0]?.is_test_file).toBe(false)
+  expect(payloads[1]?.is_test_file).toBe(true)
+})
+
+test("reports did-not-run without findings when the binary did not run", async () => {
+  const engine = analyzer({ checks: { "protected-paths": "warn" } }, async () => ({
+    kind: "did-not-run",
+    reason: "binary not found",
+  }))
+  const result = await engine.analyze(ctx(change(FOCUSED)))
+  expect(result).toEqual({ didNotRun: "binary not found" })
+})
+
+test("reports did-not-run when the runner throws", async () => {
+  const engine = analyzer({}, async () => {
     throw new Error("spawn failed")
   })
-
-  const result = await engine.analyze(ctx(change("it.only('a', () => {\n  expect(1).toBe(1)\n})\n")))
-
-  expect(result.findings?.some(finding => finding.rule === "skip-focus-added")).toBe(true)
-  expect(result.didNotRun).toBe("test-checker could not be run; used the in-process regex rules")
+  const result = await engine.analyze(ctx(change(FOCUSED)))
+  expect(result).toEqual({ didNotRun: "test-checker could not be run" })
 })
 
-test("engine regex never invokes the binary", async () => {
-  let called = false
-  const engine = createTestEngineAnalyzer(() => engineConfig({ engine: "regex" }), async () => {
-    called = true
+test("surfaces bypass markers and filters findings they cover", async () => {
+  const engine = analyzer({}, async () => ({ kind: "findings", findings: [FINDING] }))
+
+  const allow = await engine.analyze(
+    ctx(change("// test-guard: allow intentional\nit.only('a', () => {})\n")),
+  )
+  expect(allow.findings).toEqual([])
+  expect(allow.bypasses?.some(bypass => bypass.kind === "allow")).toBe(true)
+
+  const disabled = await engine.analyze(
+    ctx(change("// test-guard-disable-file\nit.only('a', () => {})\n")),
+  )
+  expect(disabled.findings).toEqual([])
+  expect(disabled.bypasses?.some(bypass => bypass.kind === "disable-file")).toBe(true)
+})
+
+test("passes strip options and timeout from the test guard options to the runner", async () => {
+  const seen: Array<{ strip?: boolean; propose?: boolean; stripPolicy?: string; timeoutMs?: number }> = []
+  const engine = analyzer(
+    { autoFix: "apply", stripPolicy: "aggressive", timeoutMs: 2500 },
+    async (_input, options) => {
+      seen.push({
+        strip: options?.strip,
+        propose: options?.propose,
+        stripPolicy: options?.stripPolicy,
+        timeoutMs: options?.timeoutMs,
+      })
+      return { kind: "findings", findings: [] }
+    },
+  )
+  await engine.analyze(ctx(change(FOCUSED)))
+  expect(seen).toEqual([{ strip: true, propose: false, stripPolicy: "aggressive", timeoutMs: 2500 }])
+})
+
+test("trusts the binary for its confidence floor on binary findings", async () => {
+  const lowFinding = { file: "/work/a.test.ts", line: 2, rule: "echo-test", message: "echo test", confidence: "low" }
+  for (const minConfidence of ["low", "medium"] as const) {
+    const engine = analyzer({ minConfidence }, async () => ({ kind: "findings", findings: [lowFinding] }))
+    const result = await engine.analyze(ctx(change(FOCUSED)))
+    expect(result.findings?.length ?? 0).toBe(1)
+  }
+})
+
+test("surfaces the cleanup summary and withheld notice from the binary outcome", async () => {
+  const engine = analyzer({}, async () => ({
+    kind: "findings",
+    findings: [],
+    summary: "[test-checker] cleanup pass (balanced): 0 proposed, 1 kept awaiting approval.",
+    withheld: "[test-checker] Withheld: 1 finding(s) withheld",
+  }))
+  const result = await engine.analyze(ctx(change(FOCUSED)))
+  expect(result.summary).toContain("cleanup pass")
+  expect(result.notice).toContain("Withheld")
+})
+
+test("passes the resolved project directory as the test-checker payload cwd", async () => {
+  const seen: string[] = []
+  const engine = analyzer({ directory: "/repo-root" }, async input => {
+    seen.push(input.cwd)
     return { kind: "findings", findings: [] }
   })
-
-  const result = await engine.analyze(ctx(change("it.only('a', () => {\n  expect(1).toBe(1)\n})\n")))
-  expect(called).toBe(false)
-  expect(result.findings?.some(finding => finding.rule === "skip-focus-added")).toBe(true)
+  await engine.analyze(ctx(change(FOCUSED)))
+  expect(seen).toEqual(["/repo-root"])
 })
-
-test("engine binary does not invoke the binary for a non-test change", async () => {
-  let called = false
-  const engine = createTestEngineAnalyzer(() => engineConfig(), async () => {
-    called = true
-    return { kind: "findings", findings: [] }
-  })
-
-  const result = await engine.analyze(ctx(change("const a = 1\n", "/work/plain.ts")))
-  expect(called).toBe(false)
-  expect(result.findings ?? []).toEqual([])
-})
-
-// --- harness/config forwarding ---
 
 test("isHarnessPath matches the binary's harness paths", () => {
   for (const path of [
@@ -121,217 +227,4 @@ test("isHarnessPath matches the binary's harness paths", () => {
   }
   expect(isHarnessPath("src/app.py")).toBe(false)
   expect(isHarnessPath("src/app.test.ts")).toBe(false)
-})
-
-test("the regex analyzer applies harness-wins to a path that is both", () => {
-  const analyze = createRuleAnalyzer(() => ({
-    enabled: true,
-    testPatterns: [],
-    checks: { "forced-success": "warn" },
-  }))
-
-  const harness = runAnalyzer(analyze, ctx(change("exit 0\n", "/work/tests/conftest.py")))
-  const testFile = runAnalyzer(analyze, ctx(change("exit 0\n", "/work/tests/app_test.py")))
-
-  expect(harness.findings ?? []).toEqual([])
-  expect(testFile.findings?.some(finding => finding.rule === "forced-success")).toBe(true)
-})
-
-test("engine binary forwards a harness path with is_test_file false", async () => {
-  let payload: HookInput | undefined
-  const engine = createTestEngineAnalyzer(
-    () => engineConfig(),
-    async input => {
-      payload = input
-      return { kind: "findings", findings: [] }
-    },
-  )
-
-  await engine.analyze(ctx(change("run: bun test\n", "/work/.github/workflows/ci.yml")))
-
-  expect(payload?.tool_name).toBe("Write")
-  expect(payload?.is_test_file).toBe(false)
-  expect(payload?.tool_input.file_path).toBe("/work/.github/workflows/ci.yml")
-  expect(payload?.tool_input.content).toBe("run: bun test\n")
-})
-
-test("engine binary forwards the suppression config with is_test_file false", async () => {
-  let payload: HookInput | undefined
-  const engine = createTestEngineAnalyzer(
-    () => engineConfig(),
-    async input => {
-      payload = input
-      return { kind: "findings", findings: [] }
-    },
-  )
-
-  await engine.analyze(ctx(change('{"ignore": []}\n', "/work/.test-checker.json")))
-
-  expect(payload?.is_test_file).toBe(false)
-  expect(payload?.tool_input.file_path).toBe("/work/.test-checker.json")
-})
-
-test("engine binary still marks a test path as a test file", async () => {
-  let payload: HookInput | undefined
-  const engine = createTestEngineAnalyzer(
-    () => engineConfig(),
-    async input => {
-      payload = input
-      return { kind: "findings", findings: [] }
-    },
-  )
-
-  await engine.analyze(ctx(change("it('a', () => {})\n")))
-
-  expect(payload?.tool_name).toBe("Write")
-  expect(payload?.is_test_file).toBe(true)
-})
-
-test("engine binary reports did-not-run and still falls back to the regex rules", async () => {
-  const engine = createTestEngineAnalyzer(
-    () => engineConfig(),
-    async () => ({ kind: "did-not-run", reason: "exited with code 1" }),
-  )
-
-  const result = await engine.analyze(ctx(change("it.only('a', () => {\n  expect(1).toBe(1)\n})\n")))
-  expect(result.didNotRun).toBe("exited with code 1")
-  expect(result.findings?.some(finding => finding.rule === "skip-focus-added")).toBe(true)
-})
-
-test("did-not-run suppresses the fallback protected-paths finding for the same change", async () => {
-  const engine = createTestEngineAnalyzer(
-    () => engineConfig({ checks: { "protected-paths": "warn" } }),
-    async () => ({ kind: "did-not-run", reason: "binary not found" }),
-  )
-  const edited = extractChange({
-    filePath: "/work/a.test.ts",
-    oldText: "it('a', () => {\n  expect(1).toBe(1)\n})\n",
-    newText: "it('a', () => {\n  expect(2).toBe(2)\n})\n",
-    isNew: false,
-    isDelete: false,
-  })
-
-  const result = await engine.analyze(ctx(edited))
-
-  expect(result.didNotRun).toBe("binary not found")
-  expect(result.findings?.some(finding => finding.rule === "protected-paths")).toBe(false)
-})
-
-// --- review fixes ---
-
-test("engine binary falls back to regex for a delete without consulting the binary", async () => {
-  let called = false
-  const engine = createTestEngineAnalyzer(
-    () => engineConfig({ checks: { "protected-paths": "warn" } }),
-    async () => {
-      called = true
-      return { kind: "findings", findings: [] }
-    },
-  )
-
-  const deleted = extractChange({
-    filePath: "/work/a.test.ts",
-    oldText: "it('a', () => {})\n",
-    newText: "",
-    isNew: false,
-    isDelete: true,
-  })
-  const result = await engine.analyze(ctx(deleted))
-
-  expect(called).toBe(false)
-  expect(result.findings?.some(finding => finding.rule === "protected-paths")).toBe(true)
-})
-
-test("engine binary derives the excerpt from the source line, not the message", async () => {
-  const engine = createTestEngineAnalyzer(
-    () => engineConfig(),
-    async () => ({ kind: "findings", findings: [{ file: "/work/a.test.ts", line: 2, rule: "skip-focus-added", message: "Focused test added." }] }),
-  )
-
-  const result = await engine.analyze(ctx(change("// header\nit.only('a', () => {}) // focused\n")))
-  const finding = result.findings?.find(item => item.rule === "skip-focus-added")
-
-  expect(finding?.message).toBe("Focused test added.")
-  expect(finding?.excerpt).toBe("it.only('a', () => {})")
-})
-
-test("engine binary falls back to the message when the source line is unavailable", async () => {
-  const engine = createTestEngineAnalyzer(
-    () => engineConfig(),
-    async () => ({ kind: "findings", findings: [{ file: "/work/a.test.ts", line: 99, rule: "skip-focus-added", message: "Focused test added." }] }),
-  )
-
-  const result = await engine.analyze(ctx(change("it.only('a', () => {})\n")))
-  expect(result.findings?.find(item => item.rule === "skip-focus-added")?.excerpt).toBe("Focused test added.")
-})
-
-test("engine binary surfaces the file's bypass markers", async () => {
-  const engine = createTestEngineAnalyzer(
-    () => engineConfig(),
-    async () => ({ kind: "findings", findings: [{ file: "/work/a.test.ts", line: 2, rule: "skip-focus-added", message: "Focused test added." }] }),
-  )
-
-  const result = await engine.analyze(ctx(change("// test-guard: allow intentional\nit.only('a', () => {})\n")))
-  expect(result.bypasses?.some(bypass => bypass.kind === "allow")).toBe(true)
-})
-
-test("passes strip options and timeout from the test guard options to the runner", async () => {
-  const seen: Array<{ strip?: boolean; propose?: boolean; stripPolicy?: string; timeoutMs?: number }> = []
-  const engine = createTestEngineAnalyzer(
-    () => ({ ...engineConfig(), autoFix: "apply" as const, stripPolicy: "aggressive" as const, timeoutMs: 2500 }),
-    async (_input, options) => {
-      seen.push({
-        strip: options?.strip,
-        propose: options?.propose,
-        stripPolicy: options?.stripPolicy,
-        timeoutMs: options?.timeoutMs,
-      })
-      return { kind: "findings", findings: [] }
-    },
-  )
-  await engine.analyze(ctx(change("it('a', () => {\n  expect(1).toBe(1)\n})\n")))
-  expect(seen).toEqual([{ strip: true, propose: false, stripPolicy: "aggressive", timeoutMs: 2500 }])
-})
-
-test("trusts the binary for its confidence floor on binary findings", async () => {
-  const lowFinding = { file: "/work/a.test.ts", line: 2, rule: "echo-test", message: "echo test", confidence: "low" }
-  for (const minConfidence of ["low", "medium"] as const) {
-    const engine = createTestEngineAnalyzer(
-      () => ({ ...engineConfig(), minConfidence }),
-      async () => ({ kind: "findings", findings: [lowFinding] }),
-    )
-    const result = await engine.analyze(ctx(change("it('a', () => {\n  expect(1).toBe(1)\n})\n")))
-    expect(result.findings?.length ?? 0).toBe(1)
-  }
-})
-
-test("in-process rule confidence follows the binary tiers: medium shows over-mocking, high drops it", () => {
-  const c = change("it('a', () => {\n  expect(x).toBe(1)\n  expect(x).toBe(1)\n})\n")
-  const run = (minConfidence: "low" | "medium" | "high") =>
-    runAnalyzer(
-      createRuleAnalyzer(() => ({
-        enabled: true,
-        testPatterns: ["**/*.test.ts"],
-        checks: { ...CHECKS, "redundant-assertion": "warn" },
-        minConfidence,
-      })),
-      ctx(c),
-    )
-  expect(run("low").findings?.some(f => f.rule === "redundant-assertion")).toBe(true)
-  expect(run("medium").findings?.some(f => f.rule === "redundant-assertion")).toBe(true)
-  expect(run("high").findings?.some(f => f.rule === "redundant-assertion")).toBe(false)
-  expect(run("high").findings?.some(f => f.rule === "skip-focus-added")).toBe(false)
-})
-
-test("passes the resolved project directory as the test-checker payload cwd", async () => {
-  const seen: string[] = []
-  const engine = createTestEngineAnalyzer(
-    () => ({ ...engineConfig(), directory: "/repo-root" }),
-    async input => {
-      seen.push(input.cwd)
-      return { kind: "findings", findings: [] }
-    },
-  )
-  await engine.analyze(ctx(change("it('a', () => {\n  expect(1).toBe(1)\n})\n")))
-  expect(seen).toEqual(["/repo-root"])
 })

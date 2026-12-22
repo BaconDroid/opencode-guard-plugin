@@ -3,7 +3,7 @@
 // Set TC_BINARY to a test-checker build:
 //   TC_BINARY=/path/to/test-checker bun test src/rules/tests/real-binary.test.ts
 //
-// The guard is the same before/after path the plugin hook uses; only the engine
+// The guard is the same before/after path the plugin hook uses; only the binary
 // runner is pinned to the local binary instead of the cache/download resolver.
 import { test, expect } from "bun:test"
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
@@ -13,7 +13,7 @@ import { createTestGuard, type ResolvedTestGuard } from "../../core/dispatch"
 import { runTestChecker } from "../../cli"
 import type { HookInput } from "../../types"
 import binaryRuleIds from "./binary-rule-ids.json"
-import { buildRuleChecks } from "./index"
+import { buildRuleChecks } from "./rule-ids"
 import { DEFAULT_TEST_PATTERNS } from "./patterns"
 
 const tcBinary = process.env.TC_BINARY
@@ -104,11 +104,10 @@ function config(): ResolvedTestGuard {
     enabled: true,
     testPatterns: [...DEFAULT_TEST_PATTERNS],
     testCommand: null,
-    checks: buildRuleChecks(false),
+    checks: buildRuleChecks(),
     maxWarningsPerFile: 0,
     dedupWindowMs: 0,
     triggerTools: new Set(["write", "edit"]),
-    engine: "binary",
   }
 }
 

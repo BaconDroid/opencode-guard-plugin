@@ -53,8 +53,6 @@ export type TestCheckerResult = {
     summary?: string;
     withheld?: string;
 } | {
-    kind: "fallback";
-} | {
     kind: "did-not-run";
     reason: string;
 };

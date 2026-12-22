@@ -1,121 +1,32 @@
-// Adapter that exposes the deterministic test rules as an analyzer. Dispatch
-// (the live hook), the audit and the CI check all evaluate a change through
-// this single path instead of building a RuleContext and calling runTestRules
-// themselves.
+// Adapter that exposes the `test-checker` binary as an analyzer. Dispatch (the
+// live hook), the audit and the CI check all evaluate a change through the
+// binary instead of running in-process rules.
 
-import type { AutoFix, MinConfidence, Severity, StripPolicy, TestEngine } from "../../core/config"
+import type { AutoFix, MinConfidence, Severity, StripPolicy } from "../../core/config"
 import type { Finding } from "../../core/feedback"
-import type { Analyzer, AnalyzerContext, SyncAnalyzer, TestCheckerRunner } from "../../core/analyzer"
+import type { Analyzer, AnalyzerContext, TestCheckerRunner } from "../../core/analyzer"
+import { applyBypass, bypassMatchers } from "../../core/bypass"
 import { COMMENT_CHECKER_EVENT } from "../../constants"
 import { stripComments, type ExtractedChange } from "../../core/diff"
 import type { HookInput, TestCheckerFinding, TestCheckerResult } from "../../types"
 import { runTestChecker } from "../../cli"
-import { isHarnessPath, isTestConfigPath, isTestFileForAnalysis, isTestPath } from "./patterns"
-import { runTestRules } from "./index"
-import { collectBypasses, testBypass } from "./content"
+import { isHarnessPath, isTestConfigPath, isTestPath } from "./patterns"
 import { resolveRuleSeverity } from "./rule-ids"
 
-const CONFIDENCE_RANK: Record<string, number> = { low: 0, medium: 1, high: 2 }
-
-// In-process confidence per regex rule, aligned with the tier test-checker
-// assigns to the matching binary rule so the floor gives the same verdict
-// online and on the regex fallback. Unknown rules count as medium.
-const RULE_CONFIDENCE: Record<string, "low" | "medium" | "high"> = {
-  "protected-paths": "medium",
-  "skip-focus-added": "high",
-  "tautological-assertion": "high",
-  "swallowed-error": "high",
-  "gutted-test": "high",
-  "empty-test": "high",
-  "unknown-test": "medium",
-  "matcher-loosened": "medium",
-  "duplicate-test": "medium",
-  "forced-success": "medium",
-  "mock-of-sut": "medium",
-  "over-mocking": "medium",
-  "assertion-roulette": "medium",
-  "weakened-config": "medium",
-  "redundant-assertion": "medium",
-  "tests-not-run": "medium",
-  "expected-from-sut": "medium",
-  "negative-control-unrelated": "medium",
-}
-
-function floorRank(floor: MinConfidence | undefined): number {
-  return CONFIDENCE_RANK[(floor ?? "medium").toLowerCase()] ?? 1
-}
-
-function passesFloor(confidence: string | undefined, floor: MinConfidence | undefined): boolean {
-  if (confidence === undefined) return true
-  const rank = CONFIDENCE_RANK[confidence.trim().toLowerCase()]
-  return rank === undefined || rank >= floorRank(floor)
-}
+const BYPASS_MATCHERS = bypassMatchers("test-guard")
 
 function severityFor(checks: Record<string, Severity>, ruleId: string): Severity {
   return resolveRuleSeverity(checks, ruleId).severity
 }
 
-export interface RuleAnalyzerConfig {
+export interface TestEngineConfig {
   enabled: boolean
   testPatterns: string[]
   checks: Record<string, Severity>
   // Audit and CI already selected test files, so they force `isTestFile` true.
   // When unset, the path is matched against `testPatterns`.
   isTestFile?: boolean
-  // Confidence floor; in-process advisory rules count as low, deterministic ones as high.
   minConfidence?: MinConfidence
-}
-
-// Produces the findings (with their configured severity) and bypasses for one
-// change. Consumers keep ownership of the budget, severity overrides, grouping
-// and rendering.
-export function createRuleAnalyzer(getConfig: () => RuleAnalyzerConfig): SyncAnalyzer {
-  return {
-    id: "test-rules",
-    trigger: "after",
-    isEnabled: () => getConfig().enabled,
-    analyze: ctx => {
-      const change = ctx.change
-      if (!change) return {}
-      const config = getConfig()
-      const result = runTestRules({
-        change,
-        isTestFile: config.isTestFile ?? isTestFileForAnalysis(change.filePath, config.testPatterns),
-        config: {
-          enabled: config.enabled,
-          testPatterns: config.testPatterns,
-          checks: config.checks,
-          maxWarningsPerFile: 0,
-        },
-      })
-      return {
-        findings: toFindings(result.findings, change.filePath, config.checks, ctx.sessionID, config.minConfidence),
-        bypasses: result.bypasses,
-      }
-    },
-  }
-}
-
-function toFindings(
-  findings: Array<{ rule: string; line: number; message: string; excerpt: string }>,
-  filePath: string,
-  checks: Record<string, Severity>,
-  sessionID: string,
-  minConfidence: MinConfidence | undefined,
-): Finding[] {
-  return findings.filter(finding => passesFloor(RULE_CONFIDENCE[finding.rule] ?? "medium", minConfidence)).map(finding => ({
-    rule: finding.rule,
-    filePath,
-    line: finding.line,
-    message: finding.message,
-    severity: severityFor(checks, finding.rule),
-    excerpt: finding.excerpt,
-  }))
-}
-
-export interface TestEngineConfig extends RuleAnalyzerConfig {
-  // Detection engine: the downloaded binary (default) or the regex rules.
-  engine?: TestEngine
   autoFix?: AutoFix
   stripPolicy?: StripPolicy
   directory?: string
@@ -167,8 +78,6 @@ function binaryToFindings(
   findings: TestCheckerFinding[],
   change: ExtractedChange,
   checks: Record<string, Severity>,
-  sessionID: string,
-  minConfidence: MinConfidence | undefined,
 ): Finding[] {
   return findings.map(finding => ({
     rule: finding.rule,
@@ -181,19 +90,15 @@ function binaryToFindings(
   }))
 }
 
-// The test guard's default engine. For a test change or a harness/config change
-// it first asks the `test-checker` binary; its findings are authoritative. When
-// the binary cannot run, the change still falls back to the in-process regex
-// rules so detection works offline, and the result carries `didNotRun` so the
-// guard can say the binary checked nothing. A `fallback` outcome (exit 2 with
-// unparseable stderr) uses the regex rules silently, as before. Non-test,
-// non-harness changes, deletes and empty-newText changes always use the regex
-// rules (the binary would silently clear them).
+// The test guard's only detection path: ask the `test-checker` binary about a
+// test, harness or config change. When the binary cannot run or its output is
+// unparseable, the result carries `didNotRun` so the guard can say nothing
+// checked the write. Non-test, non-harness changes, deletes and empty-newText
+// changes are out of the binary's scope and report no findings.
 export function createTestEngineAnalyzer(
   getConfig: () => TestEngineConfig,
   run: TestCheckerRunner = runTestChecker,
 ): Analyzer {
-  const rules = createRuleAnalyzer(getConfig)
   return {
     id: "test-engine",
     trigger: "after",
@@ -209,64 +114,42 @@ export function createTestEngineAnalyzer(
       // cannot route a harness file down the test-file analysis path.
       const isHarnessFile = isHarnessPath(change.filePath)
       const isConfigFile = isTestConfigPath(change.filePath)
-      const useBinary =
-        (config.engine ?? "binary") === "binary" &&
-        (isTestFile || isHarnessFile || isConfigFile) &&
-        !change.isDelete &&
-        change.newText.trim().length > 0
+      const shouldCheck =
+        (isTestFile || isHarnessFile || isConfigFile) && !change.isDelete && change.newText.trim().length > 0
+      if (!shouldCheck) return {}
 
-      if (useBinary) {
-        const fallbackWithNotice = (reason: string) => {
-          // The fallback still runs so detection works offline, but
-          // `protected-paths` fires for every edit of an existing test file and
-          // would bury the notice under a second, unrelated message. Suppress
-          // it only for this change when the binary could not be used.
-          const fallback = rules.analyze(ctx)
-          return {
-            ...fallback,
-            findings: (fallback.findings ?? []).filter(finding => finding.rule !== "protected-paths"),
-            didNotRun: reason,
-            fallbackUsed: true,
-          }
-        }
-        let outcome: TestCheckerResult | null = null
-        try {
-          const autoFix = config.autoFix ?? "off"
-          const strip = autoFix !== "off" && ctx.strip !== false
-          outcome = await run(
-            buildTestCheckerInput(change, ctx, isTestFile && !isHarnessFile && !isConfigFile, config.directory ?? process.cwd()),
-            {
+      let outcome: TestCheckerResult | null = null
+      try {
+        const autoFix = config.autoFix ?? "off"
+        const strip = autoFix !== "off" && ctx.strip !== false
+        outcome = await run(
+          buildTestCheckerInput(change, ctx, isTestFile && !isHarnessFile && !isConfigFile, config.directory ?? process.cwd()),
+          {
             strip,
             propose: strip && autoFix === "propose",
             stripPolicy: strip ? config.stripPolicy : undefined,
-              minConfidence: config.minConfidence ?? "medium",
-              timeoutMs: config.timeoutMs,
-            },
-          )
-        } catch {
-          // Fail-open: an engine failure degrades to the regex fallback.
-          outcome = null
-        }
-        if (outcome?.kind === "findings") {
-          const bypass = testBypass(change.newText)
-          const findings = binaryToFindings(outcome.findings, change, config.checks, ctx.sessionID, config.minConfidence).filter(
-            finding => !bypass.fileDisabled && !bypass.covers(finding.line),
-          )
-          return {
-            findings,
-            bypasses: bypass.notes,
-            ...(outcome.summary ? { summary: outcome.summary } : {}),
-            ...(outcome.withheld ? { notice: outcome.withheld } : {}),
-          }
-        }
-        if (outcome?.kind === "did-not-run") return fallbackWithNotice(outcome.reason)
-        if (outcome?.kind === "fallback") {
-          return fallbackWithNotice("test-checker output could not be parsed; used the in-process regex rules")
-        }
-        return fallbackWithNotice("test-checker could not be run; used the in-process regex rules")
+            minConfidence: config.minConfidence ?? "medium",
+            timeoutMs: config.timeoutMs,
+          },
+        )
+      } catch {
+        // Fail-open: a binary failure reports did-not-run and checks nothing.
+        outcome = null
       }
-
-      return rules.analyze(ctx)
+      if (outcome?.kind === "findings") {
+        const bypass = applyBypass(change.newText, BYPASS_MATCHERS)
+        const findings = binaryToFindings(outcome.findings, change, config.checks).filter(
+          finding => !bypass.fileDisabled && !bypass.covers(finding.line),
+        )
+        return {
+          findings,
+          bypasses: bypass.notes,
+          ...(outcome.summary ? { summary: outcome.summary } : {}),
+          ...(outcome.withheld ? { notice: outcome.withheld } : {}),
+        }
+      }
+      if (outcome?.kind === "did-not-run") return { didNotRun: outcome.reason }
+      return { didNotRun: "test-checker could not be run" }
     },
   }
 }

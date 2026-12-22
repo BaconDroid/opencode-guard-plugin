@@ -1,6 +1,6 @@
 // Comment guard: runs the comment-checker binary on added lines and appends
 // its warning to the tool output, with opt-in bypass markers. Extracted from
-// `index.ts` so the test guard can reuse the engine.
+// `index.ts` so the test guard can reuse the shared modules.
 
 import { APPLY_PATCH_TOOL_NAME, DEFAULT_CLI_TIMEOUT_MS, DEFAULT_DEDUP_WINDOW_MS } from "../../constants"
 import { commentHookInput, getCommentCheckerPath, runCommentChecker, type RunOptions } from "../../cli"
@@ -122,7 +122,7 @@ export function createCommentBinaryAnalyzer(
     analyze: async ctx => {
       const config = getConfig()
       const cliPath = await resolvePath()
-      if (!cliPath) debugLog("comment-checker path not resolved; the engine will report did-not-run")
+      if (!cliPath) debugLog("comment-checker path not resolved; the guard will report did-not-run")
 
       const hookInput = commentHookInput({
         sessionID: ctx.sessionID,

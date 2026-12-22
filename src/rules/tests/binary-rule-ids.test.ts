@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import binaryRuleIds from "./binary-rule-ids.json"
-import { buildRuleChecks } from "./index"
+import { buildRuleChecks } from "./rule-ids"
 import { LEGACY_RULE_ALIASES, resolveRuleSeverity } from "./rule-ids"
 import { resolveRuleConfig } from "../../core/config"
 
@@ -77,12 +77,11 @@ test("the contract contains every authoritative tc rule id", () => {
   expect([...binaryRuleIds.rules].sort()).toEqual([...AUTHORITATIVE_RULE_IDS].sort())
 })
 
-test("buildRuleChecks enables every binary id at warn (advisory off or on)", () => {
-  for (const includeAdvisory of [false, true]) {
-    const checks = buildRuleChecks(includeAdvisory)
-    for (const id of AUTHORITATIVE_RULE_IDS) {
-      expect(checks[id]).toBe("warn")
-    }
+test("buildRuleChecks enables every binary id at warn", () => {
+  const checks = buildRuleChecks()
+  expect(Object.keys(checks).sort()).toEqual([...binaryRuleIds.rules].sort())
+  for (const id of AUTHORITATIVE_RULE_IDS) {
+    expect(checks[id]).toBe("warn")
   }
 })
 
@@ -91,18 +90,10 @@ test.skipIf(!hasReadme)("the generated JSON matches the tc README `## Rules` par
   expect([...readmeIds].sort()).toEqual([...binaryRuleIds.rules].sort())
 })
 
-test("plugin-only advisory ids stay off; binary ids never do", () => {
-  const checks = buildRuleChecks(false)
-  for (const pluginOnly of [
-    "assertion-roulette",
-    "redundant-assertion",
-    "tests-not-run",
-    "negative-control-unrelated",
-  ]) {
-    expect(checks[pluginOnly]).toBe("off")
-  }
-  for (const binaryId of binaryRuleIds.rules) {
-    expect(checks[binaryId]).toBe("warn")
+test("buildRuleChecks keeps legacy in-process ids out of the default schema", () => {
+  const checks = buildRuleChecks()
+  for (const legacyId of ["protected-paths", "skip-focus-added", "empty-test", "unknown-test"]) {
+    expect(checks[legacyId]).toBeUndefined()
   }
 })
 
@@ -126,7 +117,7 @@ test("every alias target is a real id in the generated tc contract", () => {
 })
 
 test("every legacy config override reaches every alias target for off, warn and invalid error", () => {
-  const schema = buildRuleChecks(false)
+  const schema = buildRuleChecks()
   for (const [legacy, targets] of Object.entries(LEGACY_RULE_ALIASES)) {
     for (const level of ["off", "warn"] as const) {
       const checks = resolveRuleConfig(schema, {
@@ -151,7 +142,7 @@ test("every legacy config override reaches every alias target for off, warn and 
 })
 
 test("the corrected empty-test and weakened-config mappings hit only their real signals", () => {
-  const schema = buildRuleChecks(false)
+  const schema = buildRuleChecks()
 
   const empty = resolveRuleConfig(schema, {
     envPrefix: "TEST_GUARD_",
@@ -169,13 +160,13 @@ test("the corrected empty-test and weakened-config mappings hit only their real 
   })
   expect(weakened["gate-weakened"]).toBe("off")
   expect(weakened["harness-edited"]).toBe("off")
-  // No numeric tolerance or retry signal in the old regex rule.
+  // No numeric tolerance or retry signal in the old in-process rule.
   expect(weakened["tolerance-broadened"]).toBe("warn")
   expect(weakened["retry-added"]).toBe("warn")
 })
 
 test("an explicit current-id setting wins over a legacy alias", () => {
-  const schema = buildRuleChecks(false)
+  const schema = buildRuleChecks()
   const explicit = resolveRuleConfig(schema, {
     envPrefix: "TEST_GUARD_",
     options: { checks: { "skip-focus-added": "off", "focus-added": "warn" } },

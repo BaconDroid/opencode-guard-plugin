@@ -77,12 +77,12 @@ test("rejects an unknown test_guard key", () => {
   expect(result.errors.join()).toContain("nope")
 })
 
-test("accepts the test_guard.engine values and rejects an unknown one", () => {
-  expect(validateTupleOptions({ test_guard: { engine: "binary" } }).valid).toBe(true)
-  expect(validateTupleOptions({ test_guard: { engine: "regex" } }).valid).toBe(true)
-  expect(validateTupleOptions({ test_guard: { engine: "BINARY" } }).valid).toBe(true)
-  expect(validateTupleOptions({ test_guard: { engine: "ast" } }).valid).toBe(false)
-  expect(validateTupleOptions({ test_guard: { engine: 3 } }).valid).toBe(false)
+test("rejects the removed test_guard.engine option", () => {
+  for (const value of ["binary", "regex", "BINARY", "ast", 3]) {
+    const result = validateTupleOptions({ test_guard: { engine: value } })
+    expect(result.valid).toBe(false)
+    expect(result.errors.join()).toContain("engine")
+  }
 })
 
 test("accepts the strip_policy tiers and rejects an unknown one", () => {

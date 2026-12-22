@@ -29,9 +29,9 @@ product, not just the implementation.
 ## Detection
 
 - The comment guard delegates detection to the `comment-checker` binary; the
-  test guard defaults to the `test-checker` binary and falls back to the
-  in-process regex rules. The shared layer orchestrates analyzers; the engines
-  stay distinct.
+  test guard delegates detection to the `test-checker` binary, which is
+  mandatory: a missing, stale or failing binary reports did-not-run and checks
+  nothing. The shared layer orchestrates analyzers; the binaries stay distinct.
 - Comment output is the binary's message appended raw, with no `Finding` model
   and no idempotent marker. Test findings are structured and carry the marker.
   This asymmetry is each guard's output contract.
@@ -43,8 +43,8 @@ product, not just the implementation.
   audit/CI pass cancels a moved test instead of counting it as deleted. A strip
   pass is whole-file: the binaries analyse the on-disk file, so approved
   pre-existing items in that file can be removed as well.
-- Cross-file duplicate detection stays in the audit and CI paths; the live hook
-  is per file.
+- Cross-file duplicate detection is the `test-checker` binary's job; the plugin
+  stays per file.
 
 ## Configuration
 
@@ -62,7 +62,7 @@ product, not just the implementation.
   `min_confidence`, `failure_notice`, `max_warnings_per_file`,
   `dedup_window_ms`, `custom_prompt`, `append_prompt`),
   resolved by one table instead of one hand-written resolver per guard. Where a
-  concept only exists on one guard (the test guard's `engine`, `checks`,
+  concept only exists on one guard (the test guard's `checks`,
   `test_command`), it stays under that guard's own key and
   is documented as an exception. Flat top-level options configure the comment
   guard only; the test guard reads its nested `test_guard` object.
@@ -81,8 +81,8 @@ product, not just the implementation.
   the test guard, raw for the comment guard) and never replaces existing output.
 - Tool arguments are accepted in their normalized forms: `filePath` / `path` /
   `file_path` and `patchText` / `patch`.
-- Every rule factory is wrapped (`try`/`catch` to `null`) so one broken rule
-  cannot take down the plugin.
+- Every checker invocation is fail-open so one broken check cannot take down
+  the plugin.
 - The guards are written against the V1 hook contract (`createHooks`). The
   exported `Plugin.define` setup adapter translates V2 host events into that
   contract; it does not reimplement a guard.
@@ -94,8 +94,8 @@ product, not just the implementation.
 - Shared: config resolution, diff and pre-image reads, budget, bypass markers,
   runner, glob, schema and
   `validate-config`, the `Finding` model, and the output append.
-- Never shared: comment feedback through the `Finding` model or marker, comment
-  detection through regex, a bundled parser, a model call of any kind, Java support.
+- Never shared: comment feedback through the `Finding` model or marker, a model
+  call of any kind, Java support.
 
 ## Engineering
 

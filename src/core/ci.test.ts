@@ -22,27 +22,80 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true })
 })
 
-test("flags a focused test introduced by the diff", () => {
+test("flags a focused test introduced by the diff", async () => {
   writeFileSync(join(dir, "a.test.ts"), "test('a', () => {\n  expect(1).toBe(1)\n})\n")
   git(["add", "."])
   git(["commit", "-m", "init"])
   writeFileSync(join(dir, "a.test.ts"), "test.only('a', () => {\n  expect(1).toBe(1)\n})\n")
 
-  const result = runDiffCheck({ directory: dir, base: "HEAD" })
-  expect(result.findings.map(f => f.rule)).toContain("skip-focus-added")
+  const result = await runDiffCheck(
+    { directory: dir, base: "HEAD" },
+    {
+      runTest: async input => ({
+        kind: "findings",
+        findings: (input.tool_input.new_string ?? "").includes("test.only")
+          ? [{ file: input.tool_input.file_path ?? "", line: 1, rule: "focus-added", message: "Focused test added.", confidence: "high" }]
+          : [],
+      }),
+    },
+  )
+  expect(result.findings.map(f => f.rule)).toContain("focus-added")
 })
 
-test("is silent on an unrelated change", () => {
+test("sends Write for new files and Edit for existing files with the confidence gate", async () => {
+  writeFileSync(join(dir, "a.test.ts"), "test('a', () => {\n  expect(1).toBe(1)\n})\n")
+  git(["add", "."])
+  git(["commit", "-m", "init"])
+  writeFileSync(join(dir, "a.test.ts"), "test.only('a', () => {\n  expect(1).toBe(1)\n})\n")
+  writeFileSync(join(dir, "b.test.ts"), "test('b', () => {\n  expect(2).toBe(2)\n})\n")
+
+  const payloads: Array<{ tool: string; file: string; isTestFile?: boolean; cwd: string; minConfidence?: string }> = []
+  await runDiffCheck(
+    { directory: dir, base: "HEAD" },
+    {
+      runTest: async (input, options) => {
+        payloads.push({
+          tool: input.tool_name,
+          file: input.tool_input.file_path ?? "",
+          isTestFile: input.is_test_file,
+          cwd: input.cwd,
+          minConfidence: options?.minConfidence,
+        })
+        return { kind: "findings", findings: [] }
+      },
+    },
+  )
+
+  expect(payloads).toContainEqual({
+    tool: "Edit",
+    file: join(dir, "a.test.ts"),
+    isTestFile: true,
+    cwd: dir,
+    minConfidence: "medium",
+  })
+  expect(payloads).toContainEqual({
+    tool: "Write",
+    file: join(dir, "b.test.ts"),
+    isTestFile: true,
+    cwd: dir,
+    minConfidence: "medium",
+  })
+})
+
+test("is silent on an unrelated change", async () => {
   writeFileSync(join(dir, "a.test.ts"), "test('a', () => {\n  expect(1).toBe(1)\n})\n")
   git(["add", "."])
   git(["commit", "-m", "init"])
   writeFileSync(join(dir, "b.test.ts"), "test('b', () => {\n  expect(2).toBe(2)\n})\n")
 
-  const result = runDiffCheck({ directory: dir, base: "HEAD" })
+  const result = await runDiffCheck(
+    { directory: dir, base: "HEAD" },
+    { runTest: async () => ({ kind: "findings", findings: [] }) },
+  )
   expect(result.findings).toHaveLength(0)
 })
 
-test("suppresses gutted-test when the assertions move to another file", () => {
+test("suppresses gutted-test when the assertions move to another file", async () => {
   writeFileSync(
     join(dir, "a.test.ts"),
     "test('a', () => {\n  expect(a).toBe(1)\n  expect(b).toBe(2)\n  expect(c).toBe(3)\n})\n",
@@ -54,7 +107,17 @@ test("suppresses gutted-test when the assertions move to another file", () => {
   writeFileSync(join(dir, "a.test.ts"), "test('a', () => {\n  expect(a).toBe(1)\n})\n")
   writeFileSync(join(dir, "b.test.ts"), "test('b', () => {\n  expect(x).toBe(0)\n  expect(b).toBe(2)\n  expect(c).toBe(3)\n})\n")
 
-  const result = runDiffCheck({ directory: dir, base: "HEAD" })
+  const result = await runDiffCheck(
+    { directory: dir, base: "HEAD" },
+    {
+      runTest: async input => ({
+        kind: "findings",
+        findings: (input.tool_input.file_path ?? "").endsWith("a.test.ts")
+          ? [{ file: input.tool_input.file_path ?? "", line: 1, rule: "gutted-test", message: "All assertions removed.", confidence: "high" }]
+          : [],
+      }),
+    },
+  )
   expect(result.findings.map(f => f.rule)).not.toContain("gutted-test")
 })
 
@@ -77,15 +140,49 @@ test("selects Ruby, Java and harness paths the shared gate covers", () => {
   expect(paths.some(path => path.endsWith("app.py"))).toBe(false)
 })
 
-test("json output is parseable", () => {
+test("json output is parseable", async () => {
   writeFileSync(join(dir, "a.test.ts"), "test('a', () => {\n  expect(1).toBe(1)\n})\n")
   git(["add", "."])
   git(["commit", "-m", "init"])
   writeFileSync(join(dir, "a.test.ts"), "test.skip('a', () => {\n  expect(1).toBe(1)\n})\n")
 
-  const result = runDiffCheck({ directory: dir, base: "HEAD", format: "json" })
-  const parsed = JSON.parse(result.output) as { findings: unknown[] }
+  const result = await runDiffCheck(
+    { directory: dir, base: "HEAD", format: "json" },
+    {
+      runTest: async input => ({
+        kind: "findings",
+        findings: [{ file: input.tool_input.file_path ?? "", line: 1, rule: "skip-added", message: "Skipped test added.", confidence: "high" }],
+      }),
+    },
+  )
+  const parsed = JSON.parse(result.output) as { findings: unknown[]; did_not_run: string[] }
   expect(parsed.findings.length).toBeGreaterThan(0)
+  expect(parsed.did_not_run).toEqual([])
+})
+
+test("runDiffCheck reports a checker that did not run instead of a clean diff", async () => {
+  writeFileSync(join(dir, "a.test.ts"), "test('a', () => {\n  expect(1).toBe(1)\n})\n")
+  git(["add", "."])
+  git(["commit", "-m", "init"])
+  writeFileSync(join(dir, "a.test.ts"), "test.only('a', () => {\n  expect(1).toBe(1)\n})\n")
+
+  const result = await runDiffCheck(
+    { directory: dir, base: "HEAD" },
+    { runTest: async () => ({ kind: "did-not-run", reason: "binary not found" }) },
+  )
+  expect(result.findings).toHaveLength(0)
+  expect(result.output).toContain("## Did not run")
+  expect(result.output).toContain("binary not found")
+  expect(result.output).toContain("the check never ran")
+  expect(result.output).not.toContain("No findings.")
+
+  const json = await runDiffCheck(
+    { directory: dir, base: "HEAD", format: "json" },
+    { runTest: async () => ({ kind: "did-not-run", reason: "binary not found" }) },
+  )
+  const parsed = JSON.parse(json.output) as { findings: unknown[]; did_not_run: string[] }
+  expect(parsed.findings).toHaveLength(0)
+  expect(parsed.did_not_run.join()).toContain("binary not found")
 })
 
 test("runCommentDiffCheck reports the comments the checker returns", async () => {

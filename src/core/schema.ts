@@ -1,7 +1,7 @@
 // Zero-dependency validator for the plugin tuple options, used by
 // `guard validate-config`.
 
-import { asAutoFix, asCount, asEngine, asFailureNotice, asLevel, asMinConfidence, asPatterns, asString, asStripPolicy, asTools } from "./config"
+import { asAutoFix, asCount, asFailureNotice, asLevel, asMinConfidence, asPatterns, asString, asStripPolicy, asTools } from "./config"
 
 const SEVERITY = ["off", "warn"]
 
@@ -107,9 +107,6 @@ function validateTestGuard(record: Record<string, unknown>, path: string, errors
   if (record.tools !== undefined && asTools(record.tools) === undefined) {
     errors.push(`${path}.tools must be a string array or a comma separated string`)
   }
-  if (record.engine !== undefined && asEngine(record.engine) === undefined) {
-    errors.push(`${path}.engine must be one of binary, regex`)
-  }
   if (record.timeout_ms !== undefined && asCount(record.timeout_ms, 1) === undefined) {
     errors.push(`${path}.timeout_ms must be an integer >= 1`)
   }
@@ -151,7 +148,6 @@ function validateTestGuard(record: Record<string, unknown>, path: string, errors
       "custom_prompt",
       "append_prompt",
       "tools",
-      "engine",
       "timeout_ms",
       "auto_fix",
       "strip_policy",

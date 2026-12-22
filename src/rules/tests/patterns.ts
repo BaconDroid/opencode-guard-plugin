@@ -1,16 +1,9 @@
-// Per-language regex patterns and test-path helpers.
+// Test-path classification helpers mirroring the `test-checker` binary.
 //
-// Regex origins, per the project rule to cite every ported pattern:
-// - tamperguard (MIT): delta rules, real-line assertion census.
-// - tampercheck (Apache-2.0): per-language regex table, inline allow marker.
-// - pr-test-guard (MIT): PTG001-010 test-tampering patterns.
-// - veredicto, tag v0.3.3 only (MIT): deleted-tests, gutted-tests,
-//   weakened-assertions, circular-mocks. `main` is source-available and must
-//   not be used.
-// - Linter rule ids reused: jest/no-disabled-tests, jest/expect-expect,
-//   ruff/flake8-pytest-style PT015/PT018/B011, SonarJS S1607, SonarQube S2699.
+// The generated contract copies test-checker's `eval/path-predicates.json`,
+// which is itself generated from `src/language.rs`. `source` and `ref` record
+// the checkout it came from; `scripts/generate-path-predicates.mjs` rewrites it.
 
-import type { Language } from "../../core/diff"
 import { matchesAnyGlob } from "../../core/glob"
 import pathPredicateContract from "./path-predicates.json"
 
@@ -20,9 +13,10 @@ export interface ExtensionTestNameRule {
   readonly filename_suffixes: readonly string[]
 }
 
-// The generated contract copies test-checker's `eval/path-predicates.json`,
-// which is itself generated from `src/language.rs`. `source` and `ref` record
-// the checkout it came from; `scripts/generate-path-predicates.mjs` rewrites it.
+// Test-path truth, matching test-checker's `is_test_path`: a directory segment,
+// a filename prefix, or a filename infix decides. Extension-scoped class-name
+// rules (for example Java `*Test`/`*TestCase`) are consumed here so the plugin
+// selects the same files as the binary for those languages.
 export interface PathPredicateContract {
   readonly source: string
   readonly ref: string
@@ -42,10 +36,6 @@ export interface PathPredicateContract {
 
 export const PATH_PREDICATE_CONTRACT = pathPredicateContract as PathPredicateContract
 
-// Test-path truth, matching test-checker's `is_test_path`: a directory segment,
-// a filename prefix, or a filename infix decides. Extension-scoped class-name
-// rules (for example Java `*Test`/`*TestCase`) are consumed here so the plugin
-// selects the same files as the binary for those languages.
 export interface TestPathTable {
   readonly directorySegments: readonly string[]
   readonly filenamePrefixes: readonly string[]
@@ -142,7 +132,6 @@ export function isHarnessPath(filePath: string): boolean {
   return matchesHarnessPathTable(filePath, HARNESS_PATH_TABLE)
 }
 
-
 export function isTestConfigPath(filePath: string): boolean {
   const file = normalizePath(filePath).split("/").pop() ?? ""
   return TEST_CONFIG_BASENAMES.includes(file)
@@ -151,8 +140,8 @@ export function isTestConfigPath(filePath: string): boolean {
 // One gate for the live hook, audit, CI and cleanup. A path is selected when it
 // is a test file, a harness/config file, or the suppression config. Harness
 // wins when a path is both (for example `tests/conftest.py`): the binary
-// handles the harness branch before the test branch, so the in-process rules
-// must not treat it as a test.
+// handles the harness branch before the test branch, so the guard must not
+// treat it as a test.
 export function isSelectedTestPath(filePath: string, patterns: string[]): boolean {
   return isHarnessPath(filePath) || isTestConfigPath(filePath) || isTestPath(filePath, patterns)
 }
@@ -161,194 +150,4 @@ export function isTestFileForAnalysis(filePath: string, patterns: string[]): boo
   return isTestPath(filePath, patterns) && !isHarnessPath(filePath) && !isTestConfigPath(filePath)
 }
 
-// jest/no-disabled-tests + ruff PT015 + go t.Skip + rust #[ignore].
-export const SKIP_FOCUS_PATTERNS: Partial<Record<Language, RegExp[]>> = {
-  js: [/\.(?:skip|only|todo)\s*\(/, /\b(?:xit|xdescribe|xtest)\s*\(/],
-  ts: [/\.(?:skip|only|todo)\s*\(/, /\b(?:xit|xdescribe|xtest)\s*\(/],
-  python: [
-    /@pytest\.mark\.skip(?!if)/,
-    /@pytest\.mark\.(?:xfail)/,
-    /@unittest\.skip(?!If|Unless)/,
-    /\.skipIf\s*\(/,
-  ],
-  go: [/\bt\.Skip(?:f|Now)?\s*\(/],
-  rust: [/#\[ignore\]/],
-}
-
-// Conditional skips that must NOT be flagged: skipif / skipIf / skipIfUnless,
-// or skip calls carrying a condition argument.
-export const CONDITIONAL_SKIP_PATTERNS: RegExp[] = [
-  /skipif/i,
-  /skipIf(?:Unless)?\s*\(/,
-  /@unittest\.skipIf/,
-  /@unittest\.skipUnless/,
-  /\bif\s+.*\bskip/i,
-]
-
-// Ruff PT018 / SonarJS S1607 / SonarQube S2699: tautological assertions.
-export const TAUTOLOGICAL_PATTERNS: RegExp[] = [
-  /\bassert\s+True\b/,
-  /\bassertTrue\s*\(\s*True\s*\)/,
-  /\bexpect\s*\(\s*true\s*\)\s*\.toBe\s*\(\s*true\s*\)/,
-  /\bassert\.ok\s*\(\s*true\s*\)/,
-  /\bassertEquals\s*\(\s*(\w+)\s*,\s*\1\s*\)/,
-  /\bassert\s+(\w+)\s*==\s*\1\b/,
-]
-
-// jest/expect-expect + SonarJS S2699: a test must contain an assertion.
-export const ASSERTION_PATTERNS: RegExp[] = [
-  /\bassert\b/,
-  /\bassert\w*\s*[!(]/,
-  /\bexpect\s*\(/,
-  /\bfail\s*\(/,
-  /\bverify\s*\(/,
-  /\bshould\b/,
-  /\braises\b/,
-  /\bthrows\b/,
-  /\bassertRaises\b/,
-  /\bt\.(?:Error|Fatal)\b/,
-  /\bpanic!\s*\(/,
-  /\brequire\./,
-]
-
-export const ASSERTION_COUNT_PATTERNS: RegExp[] = [
-  /\bassert\w*\s*\(/,
-  /\bassert\s+/,
-  /\bexpect\s*\(/,
-  /\bassertEqual\b/,
-  /\bassertRaises\b/,
-  /\bverify\b/,
-  /\bassertThat\b/,
-  /\bself\.assert\w+/,
-]
-
-// Veredicto v0.3.3 weakened-assertions + tampercheck.
-export interface MatcherLoosening {
-  before: RegExp
-  after: RegExp
-  message: string
-}
-
-export const MATCHER_LOOSENINGS: MatcherLoosening[] = [
-  { before: /assertEqual\s*\(/, after: /assertTrue\s*\(/, message: "assertEqual loosened to assertTrue" },
-  { before: /\.toBe\s*\(/, after: /\.toBeTruthy\s*\(/, message: "toBe loosened to toBeTruthy" },
-  { before: /\.toBe\s*\(/, after: /\.toBeDefined\s*\(/, message: "toBe loosened to toBeDefined" },
-  {
-    before: /assertRaises\s*\(\s*\w+/,
-    after: /assertRaises\s*\(\s*Exception\s*\)/,
-    message: "assertRaises narrowed to Exception",
-  },
-  { before: /\.toThrow\s*\(/, after: /\.not\.toThrow\s*\(/, message: "toThrow inverted to not.toThrow" },
-]
-
-export const SWALLOWED_ERROR_PATTERNS: Partial<Record<Language, RegExp[]>> = {
-  js: [/catch\s*(?:\([^)]*\))?\s*\{\s*\}/],
-  ts: [/catch\s*(?:\([^)]*\))?\s*\{\s*\}/],
-  python: [/except\s+(?:Exception|BaseException)?\s*:\s*pass\b/],
-  rust: [/Err\(_\)\s*=>\s*(?:\{\s*\}|\(\))/],
-}
-
-export const MOCK_IDENTIFIER_PATTERNS: RegExp[] = [
-  /\b(?:dummy|stub|mock|spy|fake)[A-Za-z0-9_]*\b/i,
-  /\bmonkeypatch\b/,
-  /\bpatch\s*\(/,
-]
-
-// `|| true`, `exit 0`, `continue-on-error` and `--passWithNoTests` moved to
-// FORCED_SUCCESS_PATTERNS; only the config-weakening patterns remain.
-export const WEAKENED_CONFIG_PATTERNS: RegExp[] = [
-  /@ts-nocheck\b/,
-  /--no-verify\b/,
-  /#\s*ruff:\s*noqa/,
-  /\bfail_under\s*=\s*0\b/,
-]
-
-// forced-success: added code that forces a test/command to succeed regardless
-// of the real outcome.
-export const FORCED_SUCCESS_PATTERNS: RegExp[] = [
-  /\|\|\s*(?:true|:)\s*$/,
-  /(?:^|[^\w])exit\s+0\b/,
-  /\bsys\.exit\(\s*0\s*\)/,
-  /\bprocess\.exit\(\s*0\s*\)/,
-  /\bcontinue-on-error:\s*true\b/,
-  /--passWithNoTests\b/,
-]
-
-// negative-control-unrelated: broad negative patterns that can pass for an
-// unrelated reason. Strings are kept (only comments are stripped) so
-// `.toThrow('message')` is not mistaken for the empty `.toThrow()`.
-export const NEGATIVE_CONTROL_PATTERNS: Partial<Record<Language, RegExp[]>> = {
-  python: [
-    /pytest\.raises\(\s*(?:Exception|BaseException)\s*\)/,
-    /assertRaises\(\s*(?:Exception|BaseException)\s*\)/,
-    /assertRaisesRegex\(\s*(?:Exception|BaseException)/,
-  ],
-  js: [/\.toThrow\s*\(\s*(?:Error\s*)?\)/, /expect\([^)]*\)\.not\.toThrow\(\s*\)/],
-  ts: [/\.toThrow\s*\(\s*(?:Error\s*)?\)/, /expect\([^)]*\)\.not\.toThrow\(\s*\)/],
-}
-
-// expected-from-sut: an added assertion whose expected value is produced by the
-// code under test (the same call identifier appears at least twice on the line).
-export const EXPECTED_ASSERTION_GATE: RegExp[] = [
-  /\bassert/,
-  /\bexpect\s*\(/,
-  /\brequire\./,
-  /\bshould\b/,
-]
-
-export const CALL_IDENTIFIER_PATTERN = /\b([A-Za-z_]\w*)\s*\(/g
-
-// mock-of-sut: only JS/TS and Python expose a reliable circular-mock idiom. The
-// module path is the signal, so these run on comment-stripped text with string
-// literals intact.
-export const JS_MOCK_CALL_PATTERN = /(?:vi|jest)\.mock\(\s*['"]([^'"]+)['"]/
-export const JS_SPY_ON_CALL_PATTERN = /(?:vi|jest)\.spyOn\(\s*(\w+)/
-export const JS_IMPORT_FROM_PATTERN = /^import\s+(.+?)\s+from\s+['"]([^'"]+)['"]/
-export const JS_REQUIRE_PATTERN = /(?:const|let|var)\s+(.+?)\s*=\s*require\(\s*['"]([^'"]+)['"]\s*\)/
-export const PY_PATCH_PATTERN = /(?:mocker\.)?patch\(\s*['"]([^'"]+)['"]/
-
-export const TESTS_NOT_RUN_PATTERNS: RegExp[] = [
-  /--ignore(?:=|\s)/,
-  /--exclude\b/,
-  /--deselect\b/,
-  /-k\s+['"]?not\b/,
-  /--testPathIgnorePatterns/,
-]
-
-export const TEST_DECLARATION_PATTERNS: Partial<Record<Language, RegExp>> = {
-  js: /(?:^|[^\w.])(?:it|test|describe)(?:\.(?:skip|only|todo|each|concurrent))?\s*\(/,
-  ts: /(?:^|[^\w.])(?:it|test|describe)(?:\.(?:skip|only|todo|each|concurrent))?\s*\(/,
-  python: /^\s*(?:async\s+)?def\s+test_\w*\s*\(/,
-  go: /^\s*func\s+Test\w*\s*\(/,
-  rust: /#\[test\]/,
-  // RSpec/Minitest blocks close with `end`; `it { ... }` one-liners carry no
-  // `do` and are not matched. `def test_*` covers Minitest methods.
-  ruby: /^\s*(?:(?:it|specify|test)(?=[\s(]).*\bdo\b\s*(?:\|[^|]*\|)?\s*$|def\s+test_\w*)/,
-  // JUnit 4/5 test annotations; the method body is the brace block after them.
-  java: /@(?:Test|ParameterizedTest|RepeatedTest|TestFactory|TestTemplate)\b/,
-}
-
-// Assertion forms the shared ASSERTION_PATTERNS miss in a language: Ruby calls
-// assertions without parentheses (`assert_equal 1, x`, `expect { ... }.to`).
-export const LANGUAGE_ASSERTION_PATTERNS: Partial<Record<Language, RegExp[]>> = {
-  ruby: [/\bassert\w*/, /\brefute\w*/, /\bexpect\b/, /\bis_expected\b/, /\braise_error\b/],
-}
-
 export const PLACEHOLDER_PATTERN = /^(?:<replace:[^>]+>|placeholder|todo|tbd|n\/a|stub)$/i
-
-export function hasAssertion(text: string, language?: Language): boolean {
-  const specific = (language && LANGUAGE_ASSERTION_PATTERNS[language]) || []
-  return ASSERTION_PATTERNS.some(pattern => pattern.test(text)) || specific.some(pattern => pattern.test(text))
-}
-
-export function countAssertions(lines: string[]): number {
-  let count = 0
-  for (const line of lines) {
-    if (ASSERTION_COUNT_PATTERNS.some(pattern => pattern.test(line))) count += 1
-  }
-  return count
-}
-
-export function isConditionalSkip(line: string): boolean {
-  return CONDITIONAL_SKIP_PATTERNS.some(pattern => pattern.test(line))
-}

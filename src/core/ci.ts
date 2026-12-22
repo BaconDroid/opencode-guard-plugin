@@ -1,23 +1,22 @@
-// CI parity: run the same test-guard engine over a git diff, for pre-merge use
+// CI parity: run the same test guard over a git diff, for pre-merge use
 // (`opencode-guard-plugin guard check --diff`).
 
 import { existsSync, readFileSync } from "node:fs"
 import { isAbsolute, join, relative } from "node:path"
-import { commentHookInput, getCommentCheckerPath, runCommentChecker } from "../cli"
-import { runAnalyzer } from "./analyzer"
+import { commentHookInput, getCommentCheckerPath, runCommentChecker, runTestChecker } from "../cli"
+import { COMMENT_CHECKER_EVENT } from "../constants"
+import type { TestCheckerRunner } from "./analyzer"
 import { extractChange, isSupportedLanguage, stripComments, type ExtractedChange, type Language } from "./diff"
 import { formatFindings, type Finding } from "./feedback"
 import {
-  ASSERTION_COUNT_PATTERNS,
   DEFAULT_TEST_PATTERNS,
   isHarnessPath,
   isSelectedTestPath,
   isTestConfigPath,
   isTestFileForAnalysis,
 } from "../rules/tests/patterns"
-import { createRuleAnalyzer } from "../rules/tests/analyzer"
-import { buildRuleChecks } from "../rules/tests"
-import type { CheckResult } from "../types"
+import { buildRuleChecks } from "../rules/tests/rule-ids"
+import type { CheckResult, HookInput, TestCheckerResult } from "../types"
 
 function run(args: string[], cwd: string): { stdout: string; exitCode: number } {
   const result = Bun.spawnSync(args, { cwd, stdout: "pipe", stderr: "ignore" })
@@ -82,11 +81,22 @@ export function diffChanges(directory: string, base: string): ExtractedChange[] 
   return changes
 }
 
+const ASSERTION_LINE_PATTERNS: RegExp[] = [
+  /\bassert\w*\s*\(/,
+  /\bassert\s+/,
+  /\bexpect\s*\(/,
+  /\bassertEqual\b/,
+  /\bassertRaises\b/,
+  /\bverify\b/,
+  /\bassertThat\b/,
+  /\bself\.assert\w+/,
+]
+
 function assertionLines(lines: string[], language: Language): Set<string> {
   const set = new Set<string>()
   for (const line of lines) {
     const code = stripComments(line, language).trim()
-    if (code.length > 0 && ASSERTION_COUNT_PATTERNS.some(pattern => pattern.test(code))) set.add(code)
+    if (code.length > 0 && ASSERTION_LINE_PATTERNS.some(pattern => pattern.test(code))) set.add(code)
   }
   return set
 }
@@ -119,11 +129,39 @@ export interface DiffCheckResult {
   findings: Finding[]
 }
 
-export function runDiffCheck(options: DiffCheckOptions): DiffCheckResult {
+export interface DiffCheckDeps {
+  runTest?: TestCheckerRunner
+}
+
+function testCheckerPayload(change: ExtractedChange, directory: string, isTestFile: boolean): HookInput {
+  const toolInput: HookInput["tool_input"] = { file_path: change.filePath }
+  let toolName: string
+  if (change.isNew) {
+    toolName = "Write"
+    toolInput.content = change.newText
+  } else {
+    toolName = "Edit"
+    toolInput.old_string = change.oldText
+    toolInput.new_string = change.newText
+  }
+  return {
+    session_id: "guard-check",
+    tool_name: toolName,
+    transcript_path: "",
+    cwd: directory,
+    hook_event_name: COMMENT_CHECKER_EVENT,
+    is_test_file: isTestFile,
+    tool_input: toolInput,
+  }
+}
+
+export async function runDiffCheck(options: DiffCheckOptions, deps: DiffCheckDeps = {}): Promise<DiffCheckResult> {
   const directory = options.directory
   const base = options.base ?? "HEAD"
   const testPatterns = options.testPatterns && options.testPatterns.length > 0 ? options.testPatterns : [...DEFAULT_TEST_PATTERNS]
-  const checks = buildRuleChecks(options.includeAdvisory ?? false)
+  const checks = buildRuleChecks()
+  const minConfidence = options.includeAdvisory ? "low" : "medium"
+  const runTest = deps.runTest ?? runTestChecker
 
   const changes = changedTestChanges(directory, base, testPatterns)
 
@@ -131,37 +169,59 @@ export function runDiffCheck(options: DiffCheckOptions): DiffCheckResult {
   for (const change of changes) addedByFile.set(change.filePath, assertionLines(change.addedLines, change.language))
 
   const findings: Finding[] = []
+  const didNotRun = new Set<string>()
   for (const change of changes) {
-    const analyzer = createRuleAnalyzer(() => ({
-      enabled: true,
-      testPatterns,
-      checks,
-      isTestFile: isTestFileForAnalysis(change.filePath, testPatterns),
-      minConfidence: options.includeAdvisory ? "low" : "medium",
-    }))
-    const result = runAnalyzer(analyzer, { tool: "", sessionID: "guard-check", change })
-    for (const finding of result.findings ?? []) {
+    const file = relative(directory, change.filePath) || change.filePath
+    let outcome: TestCheckerResult
+    try {
+      outcome = await runTest(
+        testCheckerPayload(change, directory, isTestFileForAnalysis(change.filePath, testPatterns)),
+        { minConfidence },
+      )
+    } catch (error) {
+      didNotRun.add(`${file}: ${error instanceof Error ? error.message : "test-checker failed"}`)
+      continue
+    }
+    if (outcome.kind === "did-not-run") {
+      didNotRun.add(`${file}: ${outcome.reason}`)
+      continue
+    }
+    for (const finding of outcome.findings) {
       if (finding.rule === "gutted-test" && isMovedTest(change, addedByFile)) {
         continue
       }
+      const lines = change.newText.split("\n")
+      const source = finding.line > 0 ? lines[finding.line - 1] ?? "" : ""
       findings.push({
         rule: finding.rule,
-        filePath: relative(directory, change.filePath) || change.filePath,
+        filePath: file,
         line: finding.line,
         message: finding.message,
         severity: checks[finding.rule] ?? "warn",
-        excerpt: finding.excerpt,
+        excerpt: stripComments(source, change.language).trim() || finding.message,
+        ...(finding.confidence ? { confidence: finding.confidence } : {}),
       })
     }
   }
 
   if (options.format === "json") {
-    return { findings, output: JSON.stringify({ findings }, null, 2) }
+    return { findings, output: JSON.stringify({ findings, did_not_run: [...didNotRun] }, null, 2) }
   }
 
   const header = `# Test guard check (${base})`
-  const body = findings.length > 0 ? formatFindings(findings) : "No findings."
-  return { findings, output: `${header}\n\n${body}` }
+  const notes: string[] = []
+  if (didNotRun.size > 0) {
+    notes.push("## Did not run", "", ...[...didNotRun].map(reason => `- ${reason}`), "")
+    notes.push("Nothing below is evidence of a clean diff: the check never ran.")
+    notes.push("")
+  }
+  const body =
+    findings.length > 0
+      ? formatFindings(findings)
+      : didNotRun.size > 0
+        ? "No findings, but the check did not run - see Did not run above."
+        : "No findings."
+  return { findings, output: `${header}\n\n${[...notes, body].filter(Boolean).join("\n")}` }
 }
 
 // CI parity for the comment guard: run the comment-checker binary over the

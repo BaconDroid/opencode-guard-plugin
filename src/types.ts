@@ -62,11 +62,8 @@ export interface TestCheckerFinding {
 
 // Result of one `test-checker` invocation.
 //   findings    -> the binary ran; an empty list means it found nothing
-//   fallback    -> the binary ran (exit 2) but its stderr carried no parseable
-//                  findings, so the caller uses the in-process regex rules
 //   did-not-run -> no check happened (missing/non-executable binary, spawn
-//                  failure, timeout, or an exit code other than 0/2)
+//                  failure, timeout, unparseable exit-2 output, or another exit code)
 export type TestCheckerResult =
   | { kind: "findings"; findings: TestCheckerFinding[]; summary?: string; withheld?: string }
-  | { kind: "fallback" }
   | { kind: "did-not-run"; reason: string }

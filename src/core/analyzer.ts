@@ -31,13 +31,9 @@ export interface AnalyzerResult {
   raw?: string
   // Bypass markers to surface in a footer.
   bypasses?: Bypass[]
-  // Set when the engine could not run. The guard surfaces it once per session
+  // Set when the binary could not run. The guard surfaces it once per session
   // and otherwise leaves the edit alone.
   didNotRun?: string
-  // True when the regex rules produced this result because the binary engine
-  // could not be used, so the guard can say the fallback ran instead of
-  // claiming nothing checked the change.
-  fallbackUsed?: boolean
   // Checker cleanup-pass summary (test-checker --strip), appended to the output.
   summary?: string
   // Exit-0 checker notice (for example a Withheld warning), shown once per session.
@@ -49,27 +45,6 @@ export interface Analyzer {
   trigger: AnalyzerTrigger
   isEnabled(): boolean
   analyze(ctx: AnalyzerContext): Promise<AnalyzerResult> | AnalyzerResult
-}
-
-// An analyzer whose `analyze` never returns a promise. SyncAnalyzer is
-// assignable to Analyzer, so it can also be registered in an AnalyzerRegistry.
-export interface SyncAnalyzer {
-  id: string
-  trigger: AnalyzerTrigger
-  isEnabled(): boolean
-  analyze(ctx: AnalyzerContext): AnalyzerResult
-}
-
-// Synchronous counterpart of AnalyzerRegistry.run, for contexts that cannot
-// await (audit, CI). Fail-open: a disabled analyzer or a thrown error yields an
-// empty result.
-export function runAnalyzer(analyzer: SyncAnalyzer, ctx: AnalyzerContext): AnalyzerResult {
-  try {
-    if (!analyzer.isEnabled()) return {}
-    return analyzer.analyze(ctx)
-  } catch {
-    return {}
-  }
 }
 
 export class AnalyzerRegistry {
@@ -100,7 +75,7 @@ export class AnalyzerRegistry {
   }
 }
 
-// Seam for the test guard's binary engine: a plain runner that executes the
+// Seam for the test guard's binary: a plain runner that executes the
 // downloaded `test-checker` binary over a hook payload and returns its
 // normalized outcome, telling "ran" apart from "did not run" so the guard can
 // warn about the latter. Injectable so tests can supply a stub.

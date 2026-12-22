@@ -6,7 +6,6 @@ import { startBackgroundInit, startTestCheckerBackgroundInit } from "./cli"
 import {
   asBoolean,
   asCount,
-  asEngine,
   asFailureNotice,
   asMinConfidence,
   asPatterns,
@@ -24,14 +23,13 @@ import { CallMemo } from "./core/call-memo"
 import { createTestGuard, type ResolvedTestGuard } from "./core/dispatch"
 import { createCommentGuard, type ResolvedCommentConfig } from "./rules/comments"
 import { DEFAULT_TEST_PATTERNS } from "./rules/tests/patterns"
-import { buildRuleChecks } from "./rules/tests"
-import { LEGACY_RULE_ALIASES } from "./rules/tests/rule-ids"
+import { buildRuleChecks, LEGACY_RULE_ALIASES } from "./rules/tests/rule-ids"
 import { createGuardAuditTool, GUARD_AUDIT_COMMAND } from "./audit"
 import { createGuardCleanupTool, GUARD_CLEANUP_COMMAND } from "./cleanup"
 import type { ToolExecuteInput, ToolExecuteOutput } from "./types"
 
-// Single source of truth: deterministic rules warn, advisory rules are off.
-const DEFAULT_TEST_CHECKS = buildRuleChecks(false)
+// Single source of truth: every binary rule id warns by default.
+const DEFAULT_TEST_CHECKS = buildRuleChecks()
 
 // --- V2 host adapters -------------------------------------------------------
 //
@@ -269,7 +267,6 @@ const resolvedTestGuard: ResolvedTestGuard = {
   checks: { ...DEFAULT_TEST_CHECKS },
   maxWarningsPerFile: 0,
   triggerTools: new Set(DEFAULT_TRIGGER_TOOLS),
-  engine: "binary",
   autoFix: "off",
   stripPolicy: "balanced",
   minConfidence: "medium",
@@ -286,8 +283,6 @@ function resolveTestGuardConfiguration(config?: unknown): void {
     resolveOption(asPatterns, "TEST_GUARD_TEST_PATTERNS", "test_patterns", inputs) ?? [...DEFAULT_TEST_PATTERNS]
 
   resolvedTestGuard.testCommand = resolveOption(asString, "TEST_GUARD_TEST_COMMAND", "test_command", inputs)
-
-  resolvedTestGuard.engine = resolveOption(asEngine, "TEST_GUARD_ENGINE", "engine", inputs) ?? "binary"
 
   resolvedTestGuard.checks = resolveRuleConfig(DEFAULT_TEST_CHECKS, {
     envPrefix: "TEST_GUARD_",
@@ -307,7 +302,7 @@ export async function createHooks(input: PluginHooksInput, options?: unknown): P
   resolvedCommentConfig.directory = projectDirectory
   resolvedTestGuard.directory = projectDirectory
   if (resolvedCommentConfig.enabled) startBackgroundInit()
-  if (resolvedTestGuard.enabled && (resolvedTestGuard.engine ?? "binary") === "binary") startTestCheckerBackgroundInit()
+  if (resolvedTestGuard.enabled) startTestCheckerBackgroundInit()
 
   const memo = new CallMemo()
   const commentGuard = createCommentGuard(() => resolvedCommentConfig, { memo })

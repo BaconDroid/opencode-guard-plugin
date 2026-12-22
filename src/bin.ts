@@ -129,7 +129,7 @@ async function checkCommand(parsed: ParsedArgs): Promise<number> {
   let failed = false
 
   if (scope === "tests" || scope === "both") {
-    const result = runDiffCheck({ directory: process.cwd(), base, includeAdvisory, format })
+    const result = await runDiffCheck({ directory: process.cwd(), base, includeAdvisory, format })
     parts.push(result.output)
     if (result.findings.length > 0) failed = true
   }

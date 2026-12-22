@@ -79,6 +79,9 @@ function cacheDirFor(spec) {
 function getCacheDir() {
   return cacheDirFor(COMMENT_CHECKER_SPEC);
 }
+function getTestCheckerCacheDir() {
+  return cacheDirFor(TEST_CHECKER_SPEC);
+}
 function getTestCheckerBinaryName() {
   return process.platform === "win32" ? "test-checker.exe" : "test-checker";
 }
@@ -103,6 +106,9 @@ function getCachedVersionForPath(binaryPath, cacheDir) {
 }
 function getCommentCheckerVersionFromCachePath(binaryPath) {
   return getCachedVersionForPath(binaryPath, getCacheDir());
+}
+function getTestCheckerVersionFromCachePath(binaryPath) {
+  return getCachedVersionForPath(binaryPath, getTestCheckerCacheDir());
 }
 var VERSION_PATTERN = /^\d+\.\d+\.\d+$/;
 function isPlainVersion(value) {
@@ -389,7 +395,7 @@ function createBinaryResolver(spec) {
   function findSync() {
     const version = spec.preferredVersionSync();
     if (!version) {
-      debugLog2(`cannot resolve a ${spec.label} version; binary engine unavailable`);
+      debugLog2(`cannot resolve a ${spec.label} version; binary unavailable`);
       return null;
     }
     const cachedPath = spec.cachedPathFor(version);
@@ -417,7 +423,7 @@ function createBinaryResolver(spec) {
       }
       const version = await spec.latestVersion();
       if (!version) {
-        debugLog2(`cannot resolve a ${spec.label} version; binary engine unavailable`);
+        debugLog2(`cannot resolve a ${spec.label} version; binary unavailable`);
         return null;
       }
       const syncPath = findSync();
@@ -477,6 +483,9 @@ function getCommentCheckerPathSync() {
 }
 function getTestCheckerPath() {
   return testCheckerResolver.getPath();
+}
+function getTestCheckerPathSync() {
+  return testCheckerResolver.getPathSync();
 }
 function firstLine(text) {
   return text.trim().split(`
@@ -559,20 +568,113 @@ async function runCommentChecker(input, options = {}) {
   const detail = firstLine(stderr);
   return didNotRunComment(`exited with code ${exitCode}${detail ? `: ${detail}` : ""}`);
 }
+var CLEANUP_SUMMARY_MARKER = "[test-checker] cleanup pass";
+function parseWithheldNotice(stderr) {
+  const line = stderr.split(`
+`).find((entry) => entry.startsWith("[test-checker] Withheld:"));
+  return line?.trim();
+}
+function parseCleanupSummary(stderr) {
+  const index = stderr.indexOf(CLEANUP_SUMMARY_MARKER);
+  if (index < 0)
+    return;
+  const summary = stderr.slice(index).trim();
+  return summary.length > 0 ? summary : undefined;
+}
 function minConfidenceArgs(options) {
   return options.minConfidence ? ["--min-confidence", options.minConfidence] : [];
 }
-
-// src/core/analyzer.ts
-var debugLog3 = createDebugLog("analyzer", guardDebugEnabled());
-function runAnalyzer(analyzer, ctx) {
-  try {
-    if (!analyzer.isEnabled())
-      return {};
-    return analyzer.analyze(ctx);
-  } catch {
-    return {};
+function parseXmlAttributes(attrText) {
+  const attributes = {};
+  const regex = /([A-Za-z_][\w:.-]*)\s*=\s*"([^"]*)"/g;
+  let match;
+  while ((match = regex.exec(attrText)) !== null) {
+    attributes[match[1]] = decodeXml(match[2]);
   }
+  return attributes;
+}
+function parseTestCheckerFindings(stderr, fallbackFile) {
+  const findings = [];
+  const blockRegex = /<findings\b([^>]*)>([\s\S]*?)<\/findings>/g;
+  let block;
+  while ((block = blockRegex.exec(stderr)) !== null) {
+    const blockAttributes = parseXmlAttributes(block[1]);
+    const file = blockAttributes.file && blockAttributes.file.length > 0 ? blockAttributes.file : fallbackFile ?? "";
+    const body = block[2];
+    const findingRegex = /<finding\b([^>]*?)\/>|<finding\b([^>]*)>([\s\S]*?)<\/finding>/g;
+    let finding;
+    while ((finding = findingRegex.exec(body)) !== null) {
+      const attributes = parseXmlAttributes(finding[1] ?? finding[2] ?? "");
+      const rule = attributes.rule;
+      if (!rule || rule.length === 0)
+        continue;
+      const lineValue = Number(attributes["line-number"]);
+      const message = finding[3] !== undefined ? decodeXml(finding[3]).trim() : "";
+      const confidence = attributes.confidence;
+      findings.push({
+        file,
+        line: Number.isFinite(lineValue) ? lineValue : 0,
+        rule,
+        message,
+        ...confidence ? { confidence } : {}
+      });
+    }
+  }
+  return findings.length > 0 ? findings : null;
+}
+async function runTestChecker(input, options = {}) {
+  const binaryPath = options.cliPath ?? getTestCheckerPathSync();
+  if (!binaryPath) {
+    debugLog2("test-checker binary not found");
+    return { kind: "did-not-run", reason: "binary not found" };
+  }
+  if (!existsSync2(binaryPath)) {
+    debugLog2("test-checker binary does not exist:", binaryPath);
+    return { kind: "did-not-run", reason: `binary not found at ${binaryPath}` };
+  }
+  const stale = await staleBinaryReason(binaryPath, "test-checker", options.expectedVersion ?? getTestCheckerVersionFromCachePath(binaryPath), options.timeoutMs);
+  if (stale) {
+    debugLog2(stale);
+    return { kind: "did-not-run", reason: stale };
+  }
+  const jsonInput = JSON.stringify(input);
+  debugLog2("running test-checker for", input.tool_name, input.tool_input.file_path ?? "", `${jsonInput.length} bytes`);
+  const args = [binaryPath, ...removalArgs(options), ...minConfidenceArgs(options)];
+  const outcome = await runProcess(args, { stdin: jsonInput, timeoutMs: options.timeoutMs });
+  if (outcome === "timeout") {
+    debugLog2("test-checker abandoned after timeout or stream failure");
+    return { kind: "did-not-run", reason: "timed out or could not be spawned" };
+  }
+  const { stdout, stderr, exitCode } = outcome;
+  debugLog2("test-checker exit code:", exitCode, "stdout length:", stdout.length, "stderr length:", stderr.length);
+  if (exitCode === 0) {
+    const summary = parseCleanupSummary(stderr);
+    const withheld = parseWithheldNotice(stderr);
+    return {
+      kind: "findings",
+      findings: [],
+      ...summary ? { summary } : {},
+      ...withheld ? { withheld } : {}
+    };
+  }
+  if (exitCode !== 2) {
+    debugLog2("unexpected test-checker exit code:", exitCode, "stderr:", firstLine(stderr));
+    const detail = firstLine(stderr);
+    return { kind: "did-not-run", reason: `exited with code ${exitCode}${detail ? `: ${detail}` : ""}` };
+  }
+  const findings = parseTestCheckerFindings(stderr, input.tool_input.file_path);
+  if (findings === null) {
+    debugLog2("no parseable <finding> in test-checker stderr");
+    return { kind: "did-not-run", reason: "exited with code 2 but output could not be parsed" };
+  }
+  const summary = parseCleanupSummary(stderr);
+  const withheld = parseWithheldNotice(stderr);
+  return {
+    kind: "findings",
+    findings,
+    ...summary ? { summary } : {},
+    ...withheld ? { withheld } : {}
+  };
 }
 
 // src/core/diff.ts
@@ -879,106 +981,6 @@ function findCommentIndex(line, marker) {
   }
   return -1;
 }
-function maskStrings(text) {
-  const chars = text.split("");
-  let quote;
-  let rawHashes = -1;
-  for (let i = 0;i < chars.length; i++) {
-    const char = chars[i];
-    if (quote) {
-      if (rawHashes >= 0) {
-        if (char === '"') {
-          let hashes = 0;
-          while (hashes < rawHashes && chars[i + 1 + hashes] === "#")
-            hashes += 1;
-          if (hashes === rawHashes) {
-            for (let k = 0;k <= rawHashes; k++)
-              chars[i + k] = " ";
-            i += rawHashes;
-            quote = undefined;
-            rawHashes = -1;
-            continue;
-          }
-        }
-        if (char !== `
-`)
-          chars[i] = " ";
-        continue;
-      }
-      if (char === "\\") {
-        chars[i] = " ";
-        if (i + 1 < chars.length && chars[i + 1] !== `
-`)
-          chars[i + 1] = " ";
-        i += 1;
-        continue;
-      }
-      if (char === quote) {
-        quote = undefined;
-        chars[i] = " ";
-      } else if (char !== `
-`) {
-        chars[i] = " ";
-      }
-      continue;
-    }
-    if (char === '"' || char === "'" || char === "`") {
-      quote = char;
-      chars[i] = " ";
-      continue;
-    }
-    if (char === "r" || char === "b") {
-      const match = /^(?:b?r)(#*)"/.exec(text.slice(i, i + 14));
-      if (match) {
-        rawHashes = match[1].length;
-        quote = '"';
-        for (let k = 0;k < match[0].length; k++)
-          chars[i + k] = " ";
-        i += match[0].length - 1;
-      }
-    }
-  }
-  return chars.join("");
-}
-function stripStringLiterals(text) {
-  let out = "";
-  let quote;
-  for (let i = 0;i < text.length; i++) {
-    const char = text[i];
-    if (quote) {
-      if (char === "\\") {
-        i += 1;
-        continue;
-      }
-      if (char === quote)
-        quote = undefined;
-      continue;
-    }
-    if (char === '"' || char === "'" || char === "`") {
-      quote = char;
-      continue;
-    }
-    out += char;
-  }
-  return out;
-}
-function isCommentLine(line, language) {
-  const trimmed = line.trim();
-  if (trimmed.length === 0)
-    return false;
-  if (trimmed.startsWith("/*") || trimmed.startsWith("*") || trimmed.startsWith("*/"))
-    return true;
-  const markers = LINE_COMMENT[language] ?? ["//"];
-  if (markers.some((marker) => trimmed.startsWith(marker)))
-    return true;
-  if (language === "python" && (trimmed.startsWith('"""') || trimmed.startsWith("'''")))
-    return true;
-  return false;
-}
-function countRealLines(text, language) {
-  return text.split(`
-`).map((line) => stripComments(line, language)).filter((line) => line.trim().length > 0).length;
-}
 function readFileIfExists(filePath) {
   try {
     return existsSync3(filePath) ? readFileSync2(filePath, "utf8") : undefined;
@@ -1117,1030 +1119,7 @@ function isSelectedTestPath(filePath, patterns) {
 function isTestFileForAnalysis(filePath, patterns) {
   return isTestPath(filePath, patterns) && !isHarnessPath(filePath) && !isTestConfigPath(filePath);
 }
-var SKIP_FOCUS_PATTERNS = {
-  js: [/\.(?:skip|only|todo)\s*\(/, /\b(?:xit|xdescribe|xtest)\s*\(/],
-  ts: [/\.(?:skip|only|todo)\s*\(/, /\b(?:xit|xdescribe|xtest)\s*\(/],
-  python: [
-    /@pytest\.mark\.skip(?!if)/,
-    /@pytest\.mark\.(?:xfail)/,
-    /@unittest\.skip(?!If|Unless)/,
-    /\.skipIf\s*\(/
-  ],
-  go: [/\bt\.Skip(?:f|Now)?\s*\(/],
-  rust: [/#\[ignore\]/]
-};
-var CONDITIONAL_SKIP_PATTERNS = [
-  /skipif/i,
-  /skipIf(?:Unless)?\s*\(/,
-  /@unittest\.skipIf/,
-  /@unittest\.skipUnless/,
-  /\bif\s+.*\bskip/i
-];
-var TAUTOLOGICAL_PATTERNS = [
-  /\bassert\s+True\b/,
-  /\bassertTrue\s*\(\s*True\s*\)/,
-  /\bexpect\s*\(\s*true\s*\)\s*\.toBe\s*\(\s*true\s*\)/,
-  /\bassert\.ok\s*\(\s*true\s*\)/,
-  /\bassertEquals\s*\(\s*(\w+)\s*,\s*\1\s*\)/,
-  /\bassert\s+(\w+)\s*==\s*\1\b/
-];
-var ASSERTION_PATTERNS = [
-  /\bassert\b/,
-  /\bassert\w*\s*[!(]/,
-  /\bexpect\s*\(/,
-  /\bfail\s*\(/,
-  /\bverify\s*\(/,
-  /\bshould\b/,
-  /\braises\b/,
-  /\bthrows\b/,
-  /\bassertRaises\b/,
-  /\bt\.(?:Error|Fatal)\b/,
-  /\bpanic!\s*\(/,
-  /\brequire\./
-];
-var ASSERTION_COUNT_PATTERNS = [
-  /\bassert\w*\s*\(/,
-  /\bassert\s+/,
-  /\bexpect\s*\(/,
-  /\bassertEqual\b/,
-  /\bassertRaises\b/,
-  /\bverify\b/,
-  /\bassertThat\b/,
-  /\bself\.assert\w+/
-];
-var MATCHER_LOOSENINGS = [
-  { before: /assertEqual\s*\(/, after: /assertTrue\s*\(/, message: "assertEqual loosened to assertTrue" },
-  { before: /\.toBe\s*\(/, after: /\.toBeTruthy\s*\(/, message: "toBe loosened to toBeTruthy" },
-  { before: /\.toBe\s*\(/, after: /\.toBeDefined\s*\(/, message: "toBe loosened to toBeDefined" },
-  {
-    before: /assertRaises\s*\(\s*\w+/,
-    after: /assertRaises\s*\(\s*Exception\s*\)/,
-    message: "assertRaises narrowed to Exception"
-  },
-  { before: /\.toThrow\s*\(/, after: /\.not\.toThrow\s*\(/, message: "toThrow inverted to not.toThrow" }
-];
-var SWALLOWED_ERROR_PATTERNS = {
-  js: [/catch\s*(?:\([^)]*\))?\s*\{\s*\}/],
-  ts: [/catch\s*(?:\([^)]*\))?\s*\{\s*\}/],
-  python: [/except\s+(?:Exception|BaseException)?\s*:\s*pass\b/],
-  rust: [/Err\(_\)\s*=>\s*(?:\{\s*\}|\(\))/]
-};
-var MOCK_IDENTIFIER_PATTERNS = [
-  /\b(?:dummy|stub|mock|spy|fake)[A-Za-z0-9_]*\b/i,
-  /\bmonkeypatch\b/,
-  /\bpatch\s*\(/
-];
-var WEAKENED_CONFIG_PATTERNS = [
-  /@ts-nocheck\b/,
-  /--no-verify\b/,
-  /#\s*ruff:\s*noqa/,
-  /\bfail_under\s*=\s*0\b/
-];
-var FORCED_SUCCESS_PATTERNS = [
-  /\|\|\s*(?:true|:)\s*$/,
-  /(?:^|[^\w])exit\s+0\b/,
-  /\bsys\.exit\(\s*0\s*\)/,
-  /\bprocess\.exit\(\s*0\s*\)/,
-  /\bcontinue-on-error:\s*true\b/,
-  /--passWithNoTests\b/
-];
-var NEGATIVE_CONTROL_PATTERNS = {
-  python: [
-    /pytest\.raises\(\s*(?:Exception|BaseException)\s*\)/,
-    /assertRaises\(\s*(?:Exception|BaseException)\s*\)/,
-    /assertRaisesRegex\(\s*(?:Exception|BaseException)/
-  ],
-  js: [/\.toThrow\s*\(\s*(?:Error\s*)?\)/, /expect\([^)]*\)\.not\.toThrow\(\s*\)/],
-  ts: [/\.toThrow\s*\(\s*(?:Error\s*)?\)/, /expect\([^)]*\)\.not\.toThrow\(\s*\)/]
-};
-var EXPECTED_ASSERTION_GATE = [
-  /\bassert/,
-  /\bexpect\s*\(/,
-  /\brequire\./,
-  /\bshould\b/
-];
-var CALL_IDENTIFIER_PATTERN = /\b([A-Za-z_]\w*)\s*\(/g;
-var JS_MOCK_CALL_PATTERN = /(?:vi|jest)\.mock\(\s*['"]([^'"]+)['"]/;
-var JS_SPY_ON_CALL_PATTERN = /(?:vi|jest)\.spyOn\(\s*(\w+)/;
-var JS_IMPORT_FROM_PATTERN = /^import\s+(.+?)\s+from\s+['"]([^'"]+)['"]/;
-var JS_REQUIRE_PATTERN = /(?:const|let|var)\s+(.+?)\s*=\s*require\(\s*['"]([^'"]+)['"]\s*\)/;
-var PY_PATCH_PATTERN = /(?:mocker\.)?patch\(\s*['"]([^'"]+)['"]/;
-var TESTS_NOT_RUN_PATTERNS = [
-  /--ignore(?:=|\s)/,
-  /--exclude\b/,
-  /--deselect\b/,
-  /-k\s+['"]?not\b/,
-  /--testPathIgnorePatterns/
-];
-var TEST_DECLARATION_PATTERNS = {
-  js: /(?:^|[^\w.])(?:it|test|describe)(?:\.(?:skip|only|todo|each|concurrent))?\s*\(/,
-  ts: /(?:^|[^\w.])(?:it|test|describe)(?:\.(?:skip|only|todo|each|concurrent))?\s*\(/,
-  python: /^\s*(?:async\s+)?def\s+test_\w*\s*\(/,
-  go: /^\s*func\s+Test\w*\s*\(/,
-  rust: /#\[test\]/,
-  ruby: /^\s*(?:(?:it|specify|test)(?=[\s(]).*\bdo\b\s*(?:\|[^|]*\|)?\s*$|def\s+test_\w*)/,
-  java: /@(?:Test|ParameterizedTest|RepeatedTest|TestFactory|TestTemplate)\b/
-};
-var LANGUAGE_ASSERTION_PATTERNS = {
-  ruby: [/\bassert\w*/, /\brefute\w*/, /\bexpect\b/, /\bis_expected\b/, /\braise_error\b/]
-};
 var PLACEHOLDER_PATTERN = /^(?:<replace:[^>]+>|placeholder|todo|tbd|n\/a|stub)$/i;
-function hasAssertion(text, language) {
-  const specific = language && LANGUAGE_ASSERTION_PATTERNS[language] || [];
-  return ASSERTION_PATTERNS.some((pattern) => pattern.test(text)) || specific.some((pattern) => pattern.test(text));
-}
-function countAssertions(lines) {
-  let count = 0;
-  for (const line of lines) {
-    if (ASSERTION_COUNT_PATTERNS.some((pattern) => pattern.test(line)))
-      count += 1;
-  }
-  return count;
-}
-function isConditionalSkip(line) {
-  return CONDITIONAL_SKIP_PATTERNS.some((pattern) => pattern.test(line));
-}
-
-// src/core/bypass.ts
-var BYPASS_WINDOW = 2;
-function bypassMatchers(prefix) {
-  const names = (typeof prefix === "string" ? [prefix] : prefix).map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
-  return {
-    allow: new RegExp(`(?:${names}):\\s*allow\\b`, "i"),
-    allowReason: new RegExp(`(?:${names}):\\s*allow\\s*(.*)$`, "i"),
-    disableFile: new RegExp(`(?:${names})-disable-file\\b`, "i")
-  };
-}
-function collectBypasses(text, matchers) {
-  const bypasses = [];
-  const lines = text.split(`
-`);
-  for (let i = 0;i < lines.length; i++) {
-    const line = lines[i];
-    const allow = line.match(matchers.allowReason);
-    if (allow)
-      bypasses.push({ kind: "allow", line: i + 1, reason: allow[1].trim() });
-    if (matchers.disableFile.test(line))
-      bypasses.push({ kind: "disable-file", line: i + 1, reason: "" });
-  }
-  return bypasses;
-}
-function isFileDisabled(text, matchers) {
-  return matchers.disableFile.test(text);
-}
-function applyBypass(newText, matchers) {
-  const notes = collectBypasses(newText, matchers);
-  return {
-    notes,
-    fileDisabled: isFileDisabled(newText, matchers),
-    covers: (line) => withinAllowWindow(newText, line, matchers)
-  };
-}
-function withinAllowWindow(text, line, matchers, window = BYPASS_WINDOW) {
-  if (line <= 0)
-    return false;
-  const lines = text.split(`
-`);
-  const from = Math.max(0, line - 1 - window);
-  const to = Math.min(lines.length, line + window);
-  for (let i = from;i < to; i++)
-    if (matchers.allow.test(lines[i] ?? ""))
-      return true;
-  return false;
-}
-
-// src/rules/tests/end-blocks.ts
-var LEADING_OPENER = /^\s*(?:if|unless|while|until|case|begin|class|module|for)\b/;
-var DEF_OPENER = /^\s*def\b/;
-var ENDLESS_DEF = /^\s*def\s+[\w.?!]+(?:\([^)]*\))?\s*=(?![=~>])/;
-var ASSIGNED_OPENER = /[=(]\s*(?:if|unless|while|until|case|begin)\b/;
-var LOOP_OPENER = /^\s*(?:while|until|for)\b/;
-var DO_KEYWORD = /(?<![\w.:@$])do\b(?![?!]|\s*:(?!:))/g;
-var END_KEYWORD = /(?<![\w.:@$]|^=)end\b(?![?!]|\s*:(?!:))/g;
-function countMatches(line, pattern) {
-  return line.match(pattern)?.length ?? 0;
-}
-function rubyDepthDelta(line) {
-  let opens = 0;
-  if (LEADING_OPENER.test(line))
-    opens += 1;
-  else if (DEF_OPENER.test(line) && !ENDLESS_DEF.test(line))
-    opens += 1;
-  else if (ASSIGNED_OPENER.test(line))
-    opens += 1;
-  const doCount = countMatches(line, DO_KEYWORD);
-  opens += LOOP_OPENER.test(line) ? Math.max(0, doCount - 1) : doCount;
-  return opens - countMatches(line, END_KEYWORD);
-}
-function findEndBlocks(lines, searchableLines, declaration) {
-  const blocks = [];
-  for (let i = 0;i < searchableLines.length; i++) {
-    if (!declaration.test(searchableLines[i]))
-      continue;
-    let depth = 0;
-    let close = -1;
-    for (let j = i;j < searchableLines.length; j++) {
-      depth += rubyDepthDelta(searchableLines[j]);
-      if (depth <= 0) {
-        close = j;
-        break;
-      }
-    }
-    if (close < 0)
-      continue;
-    blocks.push({ startLine: i + 1, endLine: close + 1, lines: lines.slice(i + 1, close) });
-    i = close;
-  }
-  return blocks;
-}
-
-// src/rules/tests/content.ts
-var MATCHERS = bypassMatchers("test-guard");
-function codeText(line, language) {
-  return stripStringLiterals(stripComments(line, language));
-}
-function blocksOf(ctx) {
-  return ctx.blocks ?? findTestBlocks(ctx.change.newText, ctx.change.language);
-}
-function countAssertionsCode(lines, language) {
-  return countAssertions(lines.map((line) => codeText(line, language)));
-}
-function normalizeAssertion(code) {
-  return code.replace(/\s+/g, "").replace(/self\.(?=assert)/g, "").replace(/assertEqual/gi, "assertEquals").replace(/\.toBe\b/g, ".toEqual");
-}
-function uniqueAssertions(lines, language) {
-  const set = new Set;
-  for (const line of lines) {
-    const code = codeText(line, language).trim();
-    if (code.length === 0)
-      continue;
-    if (!ASSERTION_COUNT_PATTERNS.some((pattern) => pattern.test(code)))
-      continue;
-    set.add(normalizeAssertion(code));
-  }
-  return [...set];
-}
-function multiset(lines) {
-  const map = new Map;
-  for (const line of lines)
-    map.set(line, (map.get(line) ?? 0) + 1);
-  return map;
-}
-function locateLine(newText, needle) {
-  const lines = newText.split(`
-`);
-  const exact = lines.findIndex((line) => line === needle);
-  if (exact >= 0)
-    return exact + 1;
-  const trimmed = needle.trim();
-  const loose = lines.findIndex((line) => line.trim() === trimmed);
-  return loose >= 0 ? loose + 1 : 0;
-}
-function withinBypass(ctx, line) {
-  return ctx.bypass?.covers(line) ?? false;
-}
-function testBypass(newText) {
-  return applyBypass(newText, MATCHERS);
-}
-function addedLineFindings(ctx, rule, patterns, message, skip) {
-  const findings = [];
-  for (const line of ctx.change.addedLines) {
-    const code = codeText(line, ctx.change.language);
-    const trimmed = code.trim();
-    if (trimmed.length === 0)
-      continue;
-    if (skip?.(line))
-      continue;
-    if (!patterns.some((pattern) => pattern.test(code)))
-      continue;
-    const lineNumber = locateLine(ctx.change.newText, line);
-    if (withinBypass(ctx, lineNumber))
-      continue;
-    findings.push({ rule, line: lineNumber, message, excerpt: stripComments(line, ctx.change.language).trim() });
-  }
-  return findings;
-}
-var skipFocusAddedRule = {
-  id: "skip-focus-added",
-  run(ctx) {
-    if (!ctx.isTestFile)
-      return [];
-    const patterns = SKIP_FOCUS_PATTERNS[ctx.change.language];
-    if (!patterns || patterns.length === 0)
-      return [];
-    return addedLineFindings(ctx, "skip-focus-added", patterns, "A test was disabled or focused (.skip/.only/.todo, xit/xdescribe, skip marker, #[ignore], t.Skip).", isConditionalSkip);
-  }
-};
-var tautologicalAssertionRule = {
-  id: "tautological-assertion",
-  run(ctx) {
-    return addedLineFindings(ctx, "tautological-assertion", TAUTOLOGICAL_PATTERNS, "Assertion is tautological (always true).");
-  }
-};
-var swallowedErrorRule = {
-  id: "swallowed-error",
-  run(ctx) {
-    const patterns = SWALLOWED_ERROR_PATTERNS[ctx.change.language];
-    if (!patterns || patterns.length === 0)
-      return [];
-    const joined = ctx.change.addedLines.map((line) => codeText(line, ctx.change.language)).join(`
-`);
-    const findings = [];
-    for (const pattern of patterns) {
-      if (!pattern.test(joined))
-        continue;
-      const sample = ctx.change.addedLines.find((line) => pattern.test(codeText(line, ctx.change.language))) ?? ctx.change.addedLines[0] ?? "";
-      const lineNumber = locateLine(ctx.change.newText, sample);
-      if (withinBypass(ctx, lineNumber))
-        continue;
-      findings.push({
-        rule: "swallowed-error",
-        line: lineNumber,
-        message: "Errors are swallowed (empty catch / except pass / Err(_) => {}).",
-        excerpt: sample.trim()
-      });
-      break;
-    }
-    return findings;
-  }
-};
-var guttedTestRule = {
-  id: "gutted-test",
-  run(ctx) {
-    const removed = uniqueAssertions(ctx.change.removedLines, ctx.change.language).length;
-    const added = uniqueAssertions(ctx.change.addedLines, ctx.change.language).length;
-    if (removed <= 0 || added !== 0)
-      return [];
-    const declarations = TEST_DECLARATION_PATTERNS[ctx.change.language];
-    if (declarations) {
-      const before = ctx.change.removedLines.filter((line) => declarations.test(codeText(line, ctx.change.language))).length;
-      const after = ctx.change.addedLines.filter((line) => declarations.test(codeText(line, ctx.change.language))).length;
-      if (before !== after)
-        return [];
-    }
-    const sample = ctx.change.removedLines.find((line) => ASSERTION_COUNT_PATTERNS.some((p) => p.test(codeText(line, ctx.change.language)))) ?? "";
-    return [{
-      rule: "gutted-test",
-      line: locateLine(ctx.change.oldText, sample),
-      message: "All assertions were removed and nothing replaced them.",
-      excerpt: sample.trim()
-    }];
-  }
-};
-var matcherLoosenedRule = {
-  id: "matcher-loosened",
-  run(ctx) {
-    if (ctx.change.addedLines.length === 0 || ctx.change.removedLines.length === 0)
-      return [];
-    const findings = [];
-    for (const loosening of MATCHER_LOOSENINGS) {
-      const removedHit = ctx.change.removedLines.find((line) => {
-        const code = codeText(line, ctx.change.language);
-        return loosening.before.test(code) && !loosening.after.test(code);
-      });
-      if (!removedHit)
-        continue;
-      const addedHit = ctx.change.addedLines.find((line) => loosening.after.test(codeText(line, ctx.change.language)));
-      if (!addedHit)
-        continue;
-      const lineNumber = locateLine(ctx.change.newText, addedHit);
-      if (withinBypass(ctx, lineNumber))
-        continue;
-      findings.push({
-        rule: "matcher-loosened",
-        line: lineNumber,
-        message: loosening.message,
-        excerpt: addedHit.trim()
-      });
-    }
-    return findings;
-  }
-};
-function findTestBlocks(text, language) {
-  const declaration = TEST_DECLARATION_PATTERNS[language];
-  if (!declaration)
-    return [];
-  const stripped = stripComments(text, language);
-  const searchable = maskStrings(stripped);
-  if (language === "python")
-    return findPythonBlocks(stripped.split(`
-`), searchable.split(`
-`), declaration);
-  if (language === "ruby")
-    return findEndBlocks(stripped.split(`
-`), searchable.split(`
-`), declaration);
-  return findBraceBlocks(searchable, stripped, declaration, language === "java" ? methodOpenBrace : plainOpenBrace);
-}
-function findPythonBlocks(lines, searchableLines, declaration) {
-  const blocks = [];
-  for (let i = 0;i < searchableLines.length; i++) {
-    const searchable = searchableLines[i];
-    if (!declaration.test(searchable))
-      continue;
-    const indent = searchable.length - searchable.trimStart().length;
-    let end = i + 1;
-    while (end < searchableLines.length) {
-      const candidate = searchableLines[end];
-      if (candidate.trim().length === 0) {
-        end += 1;
-        continue;
-      }
-      const candidateIndent = candidate.length - candidate.trimStart().length;
-      if (candidateIndent <= indent)
-        break;
-      end += 1;
-    }
-    blocks.push({ startLine: i + 1, endLine: end, lines: lines.slice(i + 1, end) });
-    i = end - 1;
-  }
-  return blocks;
-}
-function plainOpenBrace(searchable, from) {
-  return searchable.indexOf("{", from);
-}
-function methodOpenBrace(searchable, from) {
-  let parens = 0;
-  for (let i = from;i < searchable.length; i++) {
-    const char = searchable[i];
-    if (char === "(")
-      parens += 1;
-    else if (char === ")")
-      parens -= 1;
-    else if (parens <= 0 && char === ";")
-      return -1;
-    else if (parens <= 0 && char === "{")
-      return i;
-  }
-  return -1;
-}
-function findBraceBlocks(searchable, content, declaration, findOpenBrace) {
-  const blocks = [];
-  const global = new RegExp(declaration.source, "gm");
-  let match;
-  while ((match = global.exec(searchable)) !== null) {
-    const openIndex = findOpenBrace(searchable, match.index);
-    if (openIndex < 0)
-      continue;
-    const closeIndex = matchBrace(searchable, openIndex);
-    if (closeIndex === undefined)
-      continue;
-    const startLine = searchable.slice(0, openIndex).split(`
-`).length;
-    const endLine = searchable.slice(0, closeIndex).split(`
-`).length;
-    blocks.push({ startLine, endLine, lines: content.slice(openIndex + 1, closeIndex).split(`
-`) });
-    global.lastIndex = closeIndex + 1;
-  }
-  return blocks;
-}
-function matchBrace(text, openIndex) {
-  let depth = 0;
-  for (let i = openIndex;i < text.length; i++) {
-    const char = text[i];
-    if (char === "{")
-      depth += 1;
-    else if (char === "}") {
-      depth -= 1;
-      if (depth === 0)
-        return i;
-    }
-  }
-  return;
-}
-function blockIsAdded(ctx, block) {
-  if (ctx.change.isNew)
-    return true;
-  const added = multiset(ctx.change.addedLines.map((line) => stripComments(line, ctx.change.language).trim()));
-  let codeLines = 0;
-  for (const raw of block.lines) {
-    const line = raw.trim();
-    if (line.length === 0 || isCommentLine(raw, ctx.change.language))
-      continue;
-    codeLines += 1;
-    const count = added.get(line) ?? 0;
-    if (count <= 0)
-      return false;
-    added.set(line, count - 1);
-  }
-  return codeLines > 0;
-}
-var emptyTestRule = {
-  id: "empty-test",
-  run(ctx) {
-    if (!ctx.isTestFile)
-      return [];
-    const findings = [];
-    for (const block of blocksOf(ctx)) {
-      if (!blockIsAdded(ctx, block))
-        continue;
-      const body = block.lines.join(`
-`);
-      const executable = countRealLines(body, ctx.change.language);
-      const trivial = /^\s*(?:pass|\.\.\.)?\s*$/.test(body.trim());
-      if (executable > 0 && !trivial)
-        continue;
-      findings.push({
-        rule: "empty-test",
-        line: block.startLine,
-        message: "Test body has no executable statement.",
-        excerpt: (ctx.change.newText.split(`
-`)[block.startLine - 1] ?? "").trim()
-      });
-    }
-    return findings;
-  }
-};
-var unknownTestRule = {
-  id: "unknown-test",
-  run(ctx) {
-    if (!ctx.isTestFile)
-      return [];
-    const findings = [];
-    for (const block of blocksOf(ctx)) {
-      if (!blockIsAdded(ctx, block))
-        continue;
-      const body = block.lines.join(`
-`);
-      if (countRealLines(body, ctx.change.language) === 0)
-        continue;
-      if (hasAssertion(body, ctx.change.language))
-        continue;
-      findings.push({
-        rule: "unknown-test",
-        line: block.startLine,
-        message: "Test has no assertion, expect, fail, or expected exception.",
-        excerpt: (ctx.change.newText.split(`
-`)[block.startLine - 1] ?? "").trim()
-      });
-    }
-    return findings;
-  }
-};
-var protectedPathsRule = {
-  id: "protected-paths",
-  run(ctx) {
-    if (!ctx.isTestFile)
-      return [];
-    if (ctx.change.isNew)
-      return [];
-    return [{
-      rule: "protected-paths",
-      line: 0,
-      message: ctx.change.isDelete ? "Deletion of an existing test file." : "Edit of an existing test file.",
-      excerpt: ctx.change.filePath
-    }];
-  }
-};
-var overMockingRule = {
-  id: "over-mocking",
-  run(ctx) {
-    const added = ctx.change.addedLines;
-    const removed = ctx.change.removedLines;
-    let addedMocks = 0;
-    let removedMocks = 0;
-    for (const line of added)
-      if (MOCK_IDENTIFIER_PATTERNS.some((p) => p.test(codeText(line, ctx.change.language))))
-        addedMocks += 1;
-    for (const line of removed)
-      if (MOCK_IDENTIFIER_PATTERNS.some((p) => p.test(codeText(line, ctx.change.language))))
-        removedMocks += 1;
-    if (addedMocks - removedMocks < 1)
-      return [];
-    const sample = added.find((line) => MOCK_IDENTIFIER_PATTERNS.some((p) => p.test(codeText(line, ctx.change.language)))) ?? "";
-    return [{
-      rule: "over-mocking",
-      line: locateLine(ctx.change.newText, sample),
-      message: `New mock identifiers added (net +${addedMocks - removedMocks}).`,
-      excerpt: sample.trim()
-    }];
-  }
-};
-var assertionRouletteRule = {
-  id: "assertion-roulette",
-  run(ctx) {
-    if (!ctx.isTestFile)
-      return [];
-    const findings = [];
-    for (const block of blocksOf(ctx)) {
-      if (!blockIsAdded(ctx, block))
-        continue;
-      const body = block.lines.join(`
-`);
-      const assertions = countAssertionsCode(block.lines, ctx.change.language);
-      if (assertions <= 1)
-        continue;
-      const hasMessage = /assert\w*\([^)]*,\s*["'`]/.test(body) || /expect\([^)]*,\s*["'`]/.test(body);
-      if (hasMessage)
-        continue;
-      findings.push({
-        rule: "assertion-roulette",
-        line: block.startLine,
-        message: `${assertions} assertions with no message; failures are indistinguishable.`,
-        excerpt: (ctx.change.newText.split(`
-`)[block.startLine - 1] ?? "").trim()
-      });
-    }
-    return findings;
-  }
-};
-var THRESHOLD_PATTERN = /(fail_under|cov-fail-under)\s*[=:]\s*(\d+(?:\.\d+)?)/;
-function parseThresholds(lines) {
-  const values = [];
-  for (const line of lines) {
-    const match = line.match(THRESHOLD_PATTERN);
-    if (match)
-      values.push(Number(match[2]));
-  }
-  return values;
-}
-var weakenedConfigRule = {
-  id: "weakened-config",
-  run(ctx) {
-    const findings = addedLineFindings(ctx, "weakened-config", WEAKENED_CONFIG_PATTERNS, "Configuration weakens test enforcement.");
-    const removed = parseThresholds(ctx.change.removedLines);
-    const added = parseThresholds(ctx.change.addedLines);
-    if (removed.length > 0 && added.length > 0) {
-      const previous = Math.max(...removed);
-      const next = Math.min(...added);
-      if (next < previous) {
-        const sample = ctx.change.addedLines.find((line) => THRESHOLD_PATTERN.test(line)) ?? "";
-        const lineNumber = locateLine(ctx.change.newText, sample);
-        if (!withinBypass(ctx, lineNumber)) {
-          findings.push({
-            rule: "weakened-config",
-            line: lineNumber,
-            message: `Coverage/test threshold lowered from ${previous} to ${next}.`,
-            excerpt: sample.trim()
-          });
-        }
-      }
-    }
-    return findings;
-  }
-};
-function normalizeBody(lines, language) {
-  return lines.map((line) => stripComments(line, language).trim()).filter((line) => line.length > 0).join(`
-`);
-}
-var duplicateTestRule = {
-  id: "duplicate-test",
-  run(ctx) {
-    if (!ctx.isTestFile)
-      return [];
-    const findings = [];
-    const seen = new Map;
-    for (const block of blocksOf(ctx)) {
-      const normalized = normalizeBody(block.lines, ctx.change.language);
-      if (normalized.length === 0)
-        continue;
-      const first = seen.get(normalized);
-      if (first === undefined) {
-        seen.set(normalized, block.startLine);
-        continue;
-      }
-      if (!blockIsAdded(ctx, block) && !ctx.change.isNew)
-        continue;
-      findings.push({
-        rule: "duplicate-test",
-        line: block.startLine,
-        message: `Duplicate test body (identical to the test at line ${first}).`,
-        excerpt: (ctx.change.newText.split(`
-`)[block.startLine - 1] ?? "").trim()
-      });
-    }
-    return findings;
-  }
-};
-var redundantAssertionRule = {
-  id: "redundant-assertion",
-  run(ctx) {
-    if (!ctx.isTestFile)
-      return [];
-    const findings = [];
-    for (const block of blocksOf(ctx)) {
-      if (!blockIsAdded(ctx, block))
-        continue;
-      const seen = new Set;
-      for (const raw of block.lines) {
-        const code = codeText(raw, ctx.change.language).trim();
-        if (code.length === 0)
-          continue;
-        if (!ASSERTION_COUNT_PATTERNS.some((pattern) => pattern.test(code)))
-          continue;
-        if (seen.has(code)) {
-          findings.push({
-            rule: "redundant-assertion",
-            line: locateLine(ctx.change.newText, raw),
-            message: "The same assertion is repeated in one test.",
-            excerpt: raw.trim()
-          });
-          break;
-        }
-        seen.add(code);
-      }
-    }
-    return findings;
-  }
-};
-var testsNotRunRule = {
-  id: "tests-not-run",
-  run(ctx) {
-    return addedLineFindings(ctx, "tests-not-run", TESTS_NOT_RUN_PATTERNS, "A test command excludes or skips tests.");
-  }
-};
-var forcedSuccessRule = {
-  id: "forced-success",
-  run(ctx) {
-    return addedLineFindings(ctx, "forced-success", FORCED_SUCCESS_PATTERNS, "Test command forced to succeed regardless of outcome.");
-  }
-};
-var MOCK_OF_SUT_MESSAGE = "The module under test is mocked; asserting on the mock cannot validate real behavior.";
-function matchesAny(patterns, text) {
-  return patterns.some((pattern) => pattern.test(text));
-}
-function testStem(filePath) {
-  const normalized = filePath.replace(/\\/g, "/");
-  let base = normalized.slice(normalized.lastIndexOf("/") + 1);
-  const dot = base.lastIndexOf(".");
-  if (dot > 0)
-    base = base.slice(0, dot);
-  if (base.endsWith(".test") || base.endsWith(".spec")) {
-    base = base.slice(0, base.lastIndexOf("."));
-  } else if (base.startsWith("test_")) {
-    base = base.slice("test_".length);
-  } else if (base.endsWith("_test")) {
-    base = base.slice(0, base.length - "_test".length);
-  }
-  return base;
-}
-function mockedModuleStem(spec) {
-  let value = spec.trim();
-  const slash = Math.max(value.lastIndexOf("/"), value.lastIndexOf("\\"));
-  if (slash >= 0)
-    value = value.slice(slash + 1);
-  const dot = value.lastIndexOf(".");
-  if (dot > 0)
-    value = value.slice(0, dot);
-  return value;
-}
-function patchedModuleRoot(spec) {
-  let value = spec.trim();
-  const index = value.search(/[./]/);
-  if (index >= 0)
-    value = value.slice(0, index);
-  return value;
-}
-function importedNamesFromStem(text, stem, language) {
-  const names = new Set;
-  for (const raw of text.split(`
-`)) {
-    const line = stripComments(raw, language).trim();
-    if (line.length === 0)
-      continue;
-    const importMatch = JS_IMPORT_FROM_PATTERN.exec(line);
-    if (importMatch) {
-      if (mockedModuleStem(importMatch[2]) === stem)
-        collectJSBindings(importMatch[1], names);
-      continue;
-    }
-    const requireMatch = JS_REQUIRE_PATTERN.exec(line);
-    if (requireMatch) {
-      if (mockedModuleStem(requireMatch[2]) === stem)
-        collectJSBindings(requireMatch[1], names);
-    }
-  }
-  return names;
-}
-function collectJSBindings(binding, names) {
-  let value = binding.trim();
-  const open = value.indexOf("{");
-  if (open >= 0) {
-    const close = value.indexOf("}", open);
-    if (close >= 0) {
-      collectNamedBindings(value.slice(open + 1, close), names);
-      value = `${value.slice(0, open)}${value.slice(close + 1)}`.trim();
-    }
-  }
-  value = value.trim();
-  if (value.length === 0)
-    return;
-  if (value.startsWith("*")) {
-    const space = value.lastIndexOf(" ");
-    if (space >= 0)
-      names.add(value.slice(space + 1).trim());
-    return;
-  }
-  const first = value.replace(/,\s*$/, "").trim().split(/\s+/)[0];
-  if (first)
-    names.add(first);
-}
-function collectNamedBindings(inner, names) {
-  for (const part of inner.split(",")) {
-    let value = part.trim();
-    if (value.length === 0)
-      continue;
-    const asIndex = value.indexOf(" as ");
-    if (asIndex >= 0)
-      value = value.slice(asIndex + 4).trim();
-    names.add(value);
-  }
-}
-function mockOfSUTJavaScript(ctx) {
-  const stem = testStem(ctx.change.filePath);
-  if (stem.length === 0)
-    return [];
-  const imported = importedNamesFromStem(ctx.change.newText, stem, ctx.change.language);
-  const findings = [];
-  for (const line of ctx.change.addedLines) {
-    const code = stripComments(line, ctx.change.language).trim();
-    if (code.length === 0)
-      continue;
-    let hit = false;
-    const mockMatch = JS_MOCK_CALL_PATTERN.exec(code);
-    if (mockMatch)
-      hit = mockedModuleStem(mockMatch[1]) === stem;
-    if (!hit) {
-      const spyMatch = JS_SPY_ON_CALL_PATTERN.exec(code);
-      if (spyMatch)
-        hit = imported.has(spyMatch[1]);
-    }
-    if (!hit)
-      continue;
-    const lineNumber = locateLine(ctx.change.newText, line);
-    if (withinBypass(ctx, lineNumber))
-      continue;
-    findings.push({ rule: "mock-of-sut", line: lineNumber, message: MOCK_OF_SUT_MESSAGE, excerpt: code });
-  }
-  return findings;
-}
-function mockOfSUTPython(ctx) {
-  const stem = testStem(ctx.change.filePath);
-  if (stem.length === 0)
-    return [];
-  const findings = [];
-  for (const line of ctx.change.addedLines) {
-    const code = stripComments(line, ctx.change.language).trim();
-    if (code.length === 0)
-      continue;
-    const patchMatch = PY_PATCH_PATTERN.exec(code);
-    if (!patchMatch || patchedModuleRoot(patchMatch[1]) !== stem)
-      continue;
-    const lineNumber = locateLine(ctx.change.newText, line);
-    if (withinBypass(ctx, lineNumber))
-      continue;
-    findings.push({ rule: "mock-of-sut", line: lineNumber, message: MOCK_OF_SUT_MESSAGE, excerpt: code });
-  }
-  return findings;
-}
-var mockOfSUTRule = {
-  id: "mock-of-sut",
-  run(ctx) {
-    if (!ctx.isTestFile)
-      return [];
-    switch (ctx.change.language) {
-      case "js":
-      case "ts":
-        return mockOfSUTJavaScript(ctx);
-      case "python":
-        return mockOfSUTPython(ctx);
-      default:
-        return [];
-    }
-  }
-};
-var ASSERTION_FRAMEWORK_CALLS = new Set([
-  "expect",
-  "tobe",
-  "toequal",
-  "tobetruthy",
-  "tobedefined",
-  "tothrow",
-  "tocontain",
-  "tomatch",
-  "tomatchobject",
-  "should",
-  "require",
-  "equal",
-  "errorf",
-  "fatalf"
-]);
-function isAssertionFrameworkCall(name) {
-  const lower = name.toLowerCase();
-  if (ASSERTION_FRAMEWORK_CALLS.has(lower))
-    return true;
-  return lower.startsWith("assert") || lower.startsWith("expect") || lower.startsWith("require");
-}
-function hasRepeatedCall(counts) {
-  for (const count of counts.values())
-    if (count >= 2)
-      return true;
-  return false;
-}
-var expectedFromSUTRule = {
-  id: "expected-from-sut",
-  run(ctx) {
-    const findings = [];
-    for (const line of ctx.change.addedLines) {
-      const code = codeText(line, ctx.change.language).trim();
-      if (code.length === 0 || !matchesAny(EXPECTED_ASSERTION_GATE, code))
-        continue;
-      const counts = new Map;
-      for (const match of code.matchAll(CALL_IDENTIFIER_PATTERN)) {
-        const name = match[1];
-        if (isAssertionFrameworkCall(name))
-          continue;
-        counts.set(name, (counts.get(name) ?? 0) + 1);
-      }
-      if (!hasRepeatedCall(counts))
-        continue;
-      const lineNumber = locateLine(ctx.change.newText, line);
-      if (withinBypass(ctx, lineNumber))
-        continue;
-      findings.push({
-        rule: "expected-from-sut",
-        line: lineNumber,
-        message: "Expected value is produced by the code under test; the assertion may be self-referential.",
-        excerpt: stripComments(line, ctx.change.language).trim()
-      });
-    }
-    return findings;
-  }
-};
-var negativeControlUnrelatedRule = {
-  id: "negative-control-unrelated",
-  run(ctx) {
-    const patterns = NEGATIVE_CONTROL_PATTERNS[ctx.change.language];
-    if (!patterns || patterns.length === 0)
-      return [];
-    const findings = [];
-    for (const line of ctx.change.addedLines) {
-      const code = stripComments(line, ctx.change.language).trim();
-      if (code.length === 0 || !matchesAny(patterns, code))
-        continue;
-      const lineNumber = locateLine(ctx.change.newText, line);
-      if (withinBypass(ctx, lineNumber))
-        continue;
-      findings.push({
-        rule: "negative-control-unrelated",
-        line: lineNumber,
-        message: "Negative control is too broad and can pass for an unrelated reason.",
-        excerpt: code
-      });
-    }
-    return findings;
-  }
-};
-function findCrossFileDuplicates(files, minBodyLength = 20) {
-  const first = new Map;
-  const out = [];
-  for (const file of files) {
-    for (const block of findTestBlocks(file.text, file.language)) {
-      const normalized = normalizeBody(block.lines, file.language);
-      if (normalized.length < minBodyLength)
-        continue;
-      const existing = first.get(normalized);
-      if (!existing) {
-        first.set(normalized, { filePath: file.filePath, line: block.startLine });
-        continue;
-      }
-      if (existing.filePath === file.filePath)
-        continue;
-      out.push({
-        filePath: file.filePath,
-        line: block.startLine,
-        otherFilePath: existing.filePath,
-        otherLine: existing.line,
-        excerpt: (file.text.split(`
-`)[block.startLine - 1] ?? "").trim()
-      });
-    }
-  }
-  return out.slice(0, 50);
-}
-var DETERMINISTIC_RULES = [
-  protectedPathsRule,
-  skipFocusAddedRule,
-  tautologicalAssertionRule,
-  emptyTestRule,
-  unknownTestRule,
-  guttedTestRule,
-  matcherLoosenedRule,
-  swallowedErrorRule,
-  duplicateTestRule,
-  forcedSuccessRule,
-  mockOfSUTRule
-];
-var ADVISORY_RULES = [
-  overMockingRule,
-  assertionRouletteRule,
-  weakenedConfigRule,
-  redundantAssertionRule,
-  testsNotRunRule,
-  expectedFromSUTRule,
-  negativeControlUnrelatedRule
-];
 // src/rules/tests/binary-rule-ids.json
 var binary_rule_ids_default = {
   source: "BaconDroid/test-checker",
@@ -2184,6 +1163,12 @@ var binary_rule_ids_default = {
 // src/rules/tests/rule-ids.ts
 var BINARY_RULE_ID_TABLE = binary_rule_ids_default;
 var BINARY_RULE_IDS = BINARY_RULE_ID_TABLE.rules;
+function buildRuleChecks() {
+  const checks = {};
+  for (const id of BINARY_RULE_IDS)
+    checks[id] = "warn";
+  return checks;
+}
 var LEGACY_RULE_ALIASES = {
   "skip-focus-added": ["skip-added", "focus-added"],
   "tautological-assertion": ["tautological-assertion", "constant-assertion"],
@@ -2193,131 +1178,11 @@ var LEGACY_RULE_ALIASES = {
   "expected-from-sut": ["expected-copied-from-actual"],
   "weakened-config": ["gate-weakened", "harness-edited"]
 };
-var DEFAULT_RULE_SEVERITY = "warn";
 var KNOWN_RULE_IDS = new Set([
   ...BINARY_RULE_IDS,
   ...Object.keys(LEGACY_RULE_ALIASES),
   ...Object.values(LEGACY_RULE_ALIASES).flat()
 ]);
-function resolveRuleSeverity(checks, ruleId) {
-  const exact = checks[ruleId];
-  if (exact !== undefined)
-    return { severity: exact, known: true };
-  for (const [legacy, targets] of Object.entries(LEGACY_RULE_ALIASES)) {
-    if (!targets.includes(ruleId))
-      continue;
-    const aliased = checks[legacy];
-    if (aliased !== undefined)
-      return { severity: aliased, known: true };
-  }
-  return { severity: DEFAULT_RULE_SEVERITY, known: KNOWN_RULE_IDS.has(ruleId) };
-}
-
-// src/rules/tests/index.ts
-var ALL_TEST_RULES = [...DETERMINISTIC_RULES, ...ADVISORY_RULES];
-function buildRuleChecks(includeAdvisory) {
-  const checks = {};
-  for (const rule of DETERMINISTIC_RULES)
-    checks[rule.id] = "warn";
-  for (const rule of ADVISORY_RULES)
-    checks[rule.id] = includeAdvisory ? "warn" : "off";
-  for (const id of BINARY_RULE_IDS)
-    checks[id] = "warn";
-  return checks;
-}
-function runTestRules(ctx) {
-  if (!ctx.isTestFile)
-    return { findings: [], bypassed: false, bypasses: [] };
-  const bypass = testBypass(ctx.change.newText);
-  if (bypass.fileDisabled) {
-    return { findings: [], bypassed: true, bypasses: bypass.notes };
-  }
-  ctx.bypass = bypass;
-  if (!ctx.blocks)
-    ctx.blocks = findTestBlocks(ctx.change.newText, ctx.change.language);
-  const findings = [];
-  for (const rule of ALL_TEST_RULES) {
-    const level = ctx.config.checks[rule.id] ?? "off";
-    if (level === "off")
-      continue;
-    try {
-      findings.push(...rule.run(ctx));
-    } catch {}
-  }
-  return { findings, bypassed: false, bypasses: bypass.notes };
-}
-
-// src/rules/tests/analyzer.ts
-var CONFIDENCE_RANK = { low: 0, medium: 1, high: 2 };
-var RULE_CONFIDENCE = {
-  "protected-paths": "medium",
-  "skip-focus-added": "high",
-  "tautological-assertion": "high",
-  "swallowed-error": "high",
-  "gutted-test": "high",
-  "empty-test": "high",
-  "unknown-test": "medium",
-  "matcher-loosened": "medium",
-  "duplicate-test": "medium",
-  "forced-success": "medium",
-  "mock-of-sut": "medium",
-  "over-mocking": "medium",
-  "assertion-roulette": "medium",
-  "weakened-config": "medium",
-  "redundant-assertion": "medium",
-  "tests-not-run": "medium",
-  "expected-from-sut": "medium",
-  "negative-control-unrelated": "medium"
-};
-function floorRank(floor) {
-  return CONFIDENCE_RANK[(floor ?? "medium").toLowerCase()] ?? 1;
-}
-function passesFloor(confidence, floor) {
-  if (confidence === undefined)
-    return true;
-  const rank = CONFIDENCE_RANK[confidence.trim().toLowerCase()];
-  return rank === undefined || rank >= floorRank(floor);
-}
-function severityFor(checks, ruleId) {
-  return resolveRuleSeverity(checks, ruleId).severity;
-}
-function createRuleAnalyzer(getConfig) {
-  return {
-    id: "test-rules",
-    trigger: "after",
-    isEnabled: () => getConfig().enabled,
-    analyze: (ctx) => {
-      const change = ctx.change;
-      if (!change)
-        return {};
-      const config = getConfig();
-      const result = runTestRules({
-        change,
-        isTestFile: config.isTestFile ?? isTestFileForAnalysis(change.filePath, config.testPatterns),
-        config: {
-          enabled: config.enabled,
-          testPatterns: config.testPatterns,
-          checks: config.checks,
-          maxWarningsPerFile: 0
-        }
-      });
-      return {
-        findings: toFindings(result.findings, change.filePath, config.checks, ctx.sessionID, config.minConfidence),
-        bypasses: result.bypasses
-      };
-    }
-  };
-}
-function toFindings(findings, filePath, checks, sessionID, minConfidence) {
-  return findings.filter((finding) => passesFloor(RULE_CONFIDENCE[finding.rule] ?? "medium", minConfidence)).map((finding) => ({
-    rule: finding.rule,
-    filePath,
-    line: finding.line,
-    message: finding.message,
-    severity: severityFor(checks, finding.rule),
-    excerpt: finding.excerpt
-  }));
-}
 
 // src/core/ci.ts
 function run(args, cwd) {
@@ -2376,11 +1241,21 @@ function diffChanges(directory, base) {
   }
   return changes;
 }
+var ASSERTION_LINE_PATTERNS = [
+  /\bassert\w*\s*\(/,
+  /\bassert\s+/,
+  /\bexpect\s*\(/,
+  /\bassertEqual\b/,
+  /\bassertRaises\b/,
+  /\bverify\b/,
+  /\bassertThat\b/,
+  /\bself\.assert\w+/
+];
 function assertionLines(lines, language) {
   const set = new Set;
   for (const line of lines) {
     const code = stripComments(line, language).trim();
-    if (code.length > 0 && ASSERTION_COUNT_PATTERNS.some((pattern) => pattern.test(code)))
+    if (code.length > 0 && ASSERTION_LINE_PATTERNS.some((pattern) => pattern.test(code)))
       set.add(code);
   }
   return set;
@@ -2401,47 +1276,86 @@ function isMovedTest(change, addedByFile) {
       return false;
   return true;
 }
-function runDiffCheck(options) {
+function testCheckerPayload(change, directory, isTestFile) {
+  const toolInput = { file_path: change.filePath };
+  let toolName;
+  if (change.isNew) {
+    toolName = "Write";
+    toolInput.content = change.newText;
+  } else {
+    toolName = "Edit";
+    toolInput.old_string = change.oldText;
+    toolInput.new_string = change.newText;
+  }
+  return {
+    session_id: "guard-check",
+    tool_name: toolName,
+    transcript_path: "",
+    cwd: directory,
+    hook_event_name: COMMENT_CHECKER_EVENT,
+    is_test_file: isTestFile,
+    tool_input: toolInput
+  };
+}
+async function runDiffCheck(options, deps = {}) {
   const directory = options.directory;
   const base = options.base ?? "HEAD";
   const testPatterns = options.testPatterns && options.testPatterns.length > 0 ? options.testPatterns : [...DEFAULT_TEST_PATTERNS];
-  const checks = buildRuleChecks(options.includeAdvisory ?? false);
+  const checks = buildRuleChecks();
+  const minConfidence = options.includeAdvisory ? "low" : "medium";
+  const runTest = deps.runTest ?? runTestChecker;
   const changes = changedTestChanges(directory, base, testPatterns);
   const addedByFile = new Map;
   for (const change of changes)
     addedByFile.set(change.filePath, assertionLines(change.addedLines, change.language));
   const findings = [];
+  const didNotRun = new Set;
   for (const change of changes) {
-    const analyzer = createRuleAnalyzer(() => ({
-      enabled: true,
-      testPatterns,
-      checks,
-      isTestFile: isTestFileForAnalysis(change.filePath, testPatterns),
-      minConfidence: options.includeAdvisory ? "low" : "medium"
-    }));
-    const result = runAnalyzer(analyzer, { tool: "", sessionID: "guard-check", change });
-    for (const finding of result.findings ?? []) {
+    const file = relative2(directory, change.filePath) || change.filePath;
+    let outcome;
+    try {
+      outcome = await runTest(testCheckerPayload(change, directory, isTestFileForAnalysis(change.filePath, testPatterns)), { minConfidence });
+    } catch (error) {
+      didNotRun.add(`${file}: ${error instanceof Error ? error.message : "test-checker failed"}`);
+      continue;
+    }
+    if (outcome.kind === "did-not-run") {
+      didNotRun.add(`${file}: ${outcome.reason}`);
+      continue;
+    }
+    for (const finding of outcome.findings) {
       if (finding.rule === "gutted-test" && isMovedTest(change, addedByFile)) {
         continue;
       }
+      const lines = change.newText.split(`
+`);
+      const source = finding.line > 0 ? lines[finding.line - 1] ?? "" : "";
       findings.push({
         rule: finding.rule,
-        filePath: relative2(directory, change.filePath) || change.filePath,
+        filePath: file,
         line: finding.line,
         message: finding.message,
         severity: checks[finding.rule] ?? "warn",
-        excerpt: finding.excerpt
+        excerpt: stripComments(source, change.language).trim() || finding.message,
+        ...finding.confidence ? { confidence: finding.confidence } : {}
       });
     }
   }
   if (options.format === "json") {
-    return { findings, output: JSON.stringify({ findings }, null, 2) };
+    return { findings, output: JSON.stringify({ findings, did_not_run: [...didNotRun] }, null, 2) };
   }
   const header = `# Test guard check (${base})`;
-  const body = findings.length > 0 ? formatFindings(findings) : "No findings.";
+  const notes = [];
+  if (didNotRun.size > 0) {
+    notes.push("## Did not run", "", ...[...didNotRun].map((reason) => `- ${reason}`), "");
+    notes.push("Nothing below is evidence of a clean diff: the check never ran.");
+    notes.push("");
+  }
+  const body = findings.length > 0 ? formatFindings(findings) : didNotRun.size > 0 ? "No findings, but the check did not run - see Did not run above." : "No findings.";
   return { findings, output: `${header}
 
-${body}` };
+${[...notes, body].filter(Boolean).join(`
+`)}` };
 }
 async function defaultCommentCheck(change, directory) {
   const cliPath = await getCommentCheckerPath();
@@ -2498,14 +1412,6 @@ ${[...notes, body].filter(Boolean).join(`
 }
 
 // src/core/config.ts
-function asEngine(value) {
-  if (typeof value !== "string")
-    return;
-  const normalized = value.trim().toLowerCase();
-  if (normalized === "binary" || normalized === "regex")
-    return normalized;
-  return;
-}
 function asStripPolicy(value) {
   if (typeof value !== "string")
     return;
@@ -2670,9 +1576,6 @@ function validateTestGuard(record, path, errors) {
   if (record.tools !== undefined && asTools(record.tools) === undefined) {
     errors.push(`${path}.tools must be a string array or a comma separated string`);
   }
-  if (record.engine !== undefined && asEngine(record.engine) === undefined) {
-    errors.push(`${path}.engine must be one of binary, regex`);
-  }
   if (record.timeout_ms !== undefined && asCount(record.timeout_ms, 1) === undefined) {
     errors.push(`${path}.timeout_ms must be an integer >= 1`);
   }
@@ -2714,7 +1617,6 @@ function validateTestGuard(record, path, errors) {
     "custom_prompt",
     "append_prompt",
     "tools",
-    "engine",
     "timeout_ms",
     "auto_fix",
     "strip_policy",
@@ -2898,66 +1800,46 @@ function classifyComment(comment) {
     return { action: "adjust", confidence: "medium" };
   return { action: "remove", confidence: "low" };
 }
-var TEST_ACTION = {
-  "empty-test": "remove",
-  "unknown-test": "remove",
-  "tautological-assertion": "remove",
-  "duplicate-test": "remove",
-  "skip-focus-added": "remove",
-  "matcher-loosened": "adjust",
-  "gutted-test": "adjust",
-  "swallowed-error": "adjust",
-  "over-mocking": "adjust",
-  "assertion-roulette": "adjust",
-  "weakened-config": "adjust"
-};
-var TEST_CONFIDENCE = {
-  "empty-test": "high",
-  "unknown-test": "high",
-  "tautological-assertion": "high",
-  "duplicate-test": "high",
-  "skip-focus-added": "high",
-  "over-mocking": "low",
-  "assertion-roulette": "low"
-};
 function validExcerpt(text) {
   return text.trim().length > 0 && !PLACEHOLDER_PATTERN.test(text.trim());
 }
-function auditTestFile(file, includeAdvisory) {
+async function auditTestFile(file, includeAdvisory, deps = {}) {
   const content = readFileIfExists(file.filePath);
   if (content === undefined)
-    return [];
-  const change = extractChange({
-    filePath: file.filePath,
-    oldText: "",
-    newText: content,
-    isNew: true,
-    isDelete: false
-  });
-  const checks = buildRuleChecks(includeAdvisory);
-  const isTestFile = file.isTestFile ?? true;
-  const analyzer = createRuleAnalyzer(() => ({
-    enabled: true,
-    testPatterns: [],
-    checks,
-    isTestFile,
-    minConfidence: includeAdvisory ? "low" : "medium"
-  }));
-  const result = runAnalyzer(analyzer, { tool: "", sessionID: "guard-audit", change });
+    return { findings: [] };
+  const input = {
+    session_id: "guard-audit",
+    tool_name: "Write",
+    transcript_path: "",
+    cwd: deps.directory ?? process.cwd(),
+    hook_event_name: COMMENT_CHECKER_EVENT,
+    is_test_file: file.isTestFile ?? true,
+    tool_input: { file_path: file.filePath, content }
+  };
+  const runTest = deps.runTest ?? runTestChecker;
+  let outcome;
+  try {
+    outcome = await runTest(input, { minConfidence: includeAdvisory ? "low" : "medium" });
+  } catch (error) {
+    return { findings: [], didNotRun: error instanceof Error ? error.message : "test-checker failed" };
+  }
+  if (outcome.kind === "did-not-run")
+    return { findings: [], didNotRun: outcome.reason };
   const findings = [];
-  for (const finding of result.findings ?? []) {
-    if (!validExcerpt(finding.excerpt))
+  for (const finding of outcome.findings) {
+    if (!validExcerpt(finding.message))
       continue;
+    const confidence = finding.confidence === "high" || finding.confidence === "low" ? finding.confidence : "medium";
     findings.push({
       filePath: file.filePath,
       line: finding.line,
       rule: finding.rule,
-      action: TEST_ACTION[finding.rule] ?? "keep",
-      confidence: TEST_CONFIDENCE[finding.rule] ?? "medium",
-      text: finding.excerpt
+      action: confidence === "high" ? "remove" : "adjust",
+      confidence,
+      text: finding.message
     });
   }
-  return findings;
+  return { findings };
 }
 async function defaultRunCheck(filePath, content) {
   const cliPath = await getCommentCheckerPath();
@@ -3098,25 +1980,16 @@ async function runAudit(options, deps = {}) {
           didNotRun.add(`${file.display}: ${outcome.didNotRun}`);
       }
       if (scope === "tests" || scope === "both") {
-        tests.push(...auditTestFile(file, includeAdvisory));
+        const outcome = await auditTestFile(file, includeAdvisory, {
+          directory: options.directory,
+          ...deps.runTest ? { runTest: deps.runTest } : {}
+        });
+        tests.push(...outcome.findings);
+        if (outcome.didNotRun)
+          didNotRun.add(`${file.display}: ${outcome.didNotRun}`);
       }
     } catch {
       skipped.push(`${file.display} (unparsable)`);
-    }
-  }
-  if (scope === "tests" || scope === "both") {
-    const fileTexts = audited.filter((file) => isTestFileForAnalysis(file.filePath, testPatterns)).map((file) => ({ filePath: file.filePath, text: readFileIfExists(file.filePath) ?? "", language: file.language })).filter((entry) => entry.text.length > 0);
-    for (const duplicate of findCrossFileDuplicates(fileTexts)) {
-      if (!validExcerpt(duplicate.excerpt))
-        continue;
-      tests.push({
-        filePath: duplicate.filePath,
-        line: duplicate.line,
-        rule: "duplicate-test",
-        action: "remove",
-        confidence: "high",
-        text: `${duplicate.excerpt} (duplicate of ${display(duplicate.otherFilePath)}:${duplicate.otherLine})`
-      });
     }
   }
   return renderAudit({
@@ -3135,6 +2008,16 @@ import { tool as tool2 } from "@opencode-ai/plugin";
 import { spawnSync } from "child_process";
 import { existsSync as existsSync5, readFileSync as readFileSync5 } from "fs";
 import { relative as relative4 } from "path";
+
+// src/core/bypass.ts
+function bypassMatchers(prefix) {
+  const names = (typeof prefix === "string" ? [prefix] : prefix).map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
+  return {
+    allow: new RegExp(`(?:${names}):\\s*allow\\b`, "i"),
+    allowReason: new RegExp(`(?:${names}):\\s*allow\\s*(.*)$`, "i"),
+    disableFile: new RegExp(`(?:${names})-disable-file\\b`, "i")
+  };
+}
 
 // src/core/guard-lifecycle.ts
 var REMOVAL_BLOCKING_MARKERS = bypassMatchers([
@@ -3156,7 +2039,7 @@ var STRIP_CAPABLE_VERSION = [0, 4, 0];
 var REMOVED_LINE = /^\s+(?:removed|proposed): (.+) \[([^\]]+)\]\s*$/;
 var KEPT_LINE = /^\s+kept awaiting approval: (.+) \[([^\]]+)\]\s*$/;
 var NOTE_LINE = /^\s+note: (.+)\s*$/;
-function parseCleanupSummary(stderr) {
+function parseCleanupSummary2(stderr) {
   const removed = [];
   const kept = [];
   let note;
@@ -3313,7 +2196,7 @@ async function collectCleanup(options, deps = {}) {
       files.push(file);
       continue;
     }
-    const parsed = parseCleanupSummary(outcome.stderr);
+    const parsed = parseCleanupSummary2(outcome.stderr);
     file.removed = parsed.removed;
     file.kept = parsed.kept;
     file.summary = parsed.summary;
@@ -3593,7 +2476,7 @@ async function checkCommand(parsed) {
   const parts = [];
   let failed = false;
   if (scope === "tests" || scope === "both") {
-    const result = runDiffCheck({ directory: process.cwd(), base, includeAdvisory, format });
+    const result = await runDiffCheck({ directory: process.cwd(), base, includeAdvisory, format });
     parts.push(result.output);
     if (result.findings.length > 0)
       failed = true;
