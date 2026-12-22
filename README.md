@@ -181,9 +181,7 @@ tests. It reuses the same tuple, under a sibling `test_guard` key:
         "auto_fix": "off",
         "strip_policy": "balanced",
         "timeout_ms": 5000,
-        "checks": { "protected-paths": "warn", "skip-focus-added": "warn" },
-        "mutation": { "enabled": false, "command": "npx stryker run --reporters json", "timeout_ms": 120000 },
-        "parser": { "enabled": false, "command": "my-ast-check --json", "timeout_ms": 30000 }
+        "checks": { "protected-paths": "warn", "skip-focus-added": "warn" }
       }
     }]
   ]
@@ -364,38 +362,15 @@ counting. Inline bypass: `// test-guard: allow <reason>` (within +/-2 lines) or
 file-level `// test-guard-disable-file`.
 
 `tools` restricts which tools the guard reacts to (default
-`["write","edit","apply_patch"]`), mirroring `comment_guard.tools`. Queued
-advisory notes still surface on the next tool call regardless of this filter.
+`["write","edit","apply_patch"]`), mirroring `comment_guard.tools`.
 
 Env vars mirror the comment guard: `TEST_GUARD_ENABLED`,
 `TEST_GUARD_ENGINE`, `TEST_GUARD_STRIP_POLICY`, `TEST_GUARD_AUTO_FIX`, `TEST_GUARD_MIN_CONFIDENCE`, `TEST_GUARD_FAILURE_NOTICE`, `TEST_GUARD_TIMEOUT_MS`,
 `TEST_GUARD_TEST_PATTERNS`, `TEST_GUARD_TEST_COMMAND`, `TEST_GUARD_TOOLS`,
 `TEST_GUARD_MAX_WARNINGS_PER_FILE`, `TEST_GUARD_DEDUP_WINDOW_MS`,
 `TEST_GUARD_CUSTOM_PROMPT`,
-`TEST_GUARD_APPEND_PROMPT`, `TEST_GUARD_MUTATION_ENABLED`,
-`TEST_GUARD_MUTATION_COMMAND`, `TEST_GUARD_MUTATION_TIMEOUT_MS`,
-`TEST_GUARD_PARSER_ENABLED`,
-`TEST_GUARD_PARSER_COMMAND`, `TEST_GUARD_PARSER_TIMEOUT_MS`, and
-`TEST_GUARD_CHECK_<RULE>` (env > tuple options).
+`TEST_GUARD_APPEND_PROMPT`, and `TEST_GUARD_CHECK_<RULE>` (env > tuple options).
 `TEST_CHECKER_VERSION` pins the installed `test-checker` binary version.
-
-### Mutation (opt-in, phase 2)
-
-The plugin does not bundle a mutation engine. If `mutation.enabled` is set with
-a `mutation.command` (Stryker, mutmut, PIT, …), it runs on `session.idle`
-(at most once per minute per session), parses the report (Stryker JSON
-`files[].mutants[]` or a generic `{ "survivors": [...] }`) and queues the
-survivors for the next tool call's output. Disabled by default, fail-open,
-never runs a destructive command.
-
-### External parser adapter (opt-in)
-
-For AST-grade precision without bundling a parser, `parser.enabled` runs a
-configured command over the current test diff. The command receives
-`{"files":[{"path","language","added","removed"}]}` on stdin and must return
-`{"findings":[{"file","line","rule?","message","confidence?"}]}` on stdout. It
-runs on `session.idle` (per-session cooldown) and on demand via the
-`guard_parse` tool. Findings are advisory, fail-open, and disabled by default.
 
 ### Audit
 
@@ -515,8 +490,7 @@ per-language rule runs.
 
 The default `test-checker` binary is AST-grade (tree-sitter), but
 the regex fallback that runs when it is unavailable can misread a test
-declaration written inside a string or a regex literal - use the opt-in external
-parser adapter for AST-grade precision without the binary. Cross-file duplicate
+declaration written inside a string or a regex literal. Cross-file duplicate
 detection runs in the audit/CI paths, not the live per-file hook.
 
 Switching to the regex fallback is announced once per session: a missing,

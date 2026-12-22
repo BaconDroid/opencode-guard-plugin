@@ -13,7 +13,7 @@ import type { HookInput, TestCheckerResult } from "../types"
 
 const debugLog = createDebugLog("analyzer", guardDebugEnabled())
 
-export type AnalyzerTrigger = "after" | "idle" | "on-demand"
+export type AnalyzerTrigger = "after"
 
 export interface AnalyzerContext {
   tool: string
@@ -38,8 +38,6 @@ export interface AnalyzerResult {
   // could not be used, so the guard can say the fallback ran instead of
   // claiming nothing checked the change.
   fallbackUsed?: boolean
-  // Message queued for the next tool call (idle analyzers).
-  note?: string
   // Checker cleanup-pass summary (test-checker --strip), appended to the output.
   summary?: string
   // Exit-0 checker notice (for example a Withheld warning), shown once per session.

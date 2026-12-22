@@ -27,11 +27,18 @@ export interface AuditReport {
 }
 export declare function isSecretFile(filePath: string): boolean;
 export declare function listRepositoryFiles(directory: string, paths: string[] | undefined): string[];
-export declare function parseCommentsXml(xml: string): Array<{
+export interface ParsedComment {
     line: number;
     text: string;
-}>;
-export declare function classifyComment(text: string): {
+    reason?: string;
+    severity?: string;
+}
+export declare function parseCommentsXml(xml: string): ParsedComment[];
+export declare function classifyComment(comment: {
+    text: string;
+    reason?: string;
+    severity?: string;
+}): {
     action: CommentFinding["action"];
     confidence: CommentFinding["confidence"];
 };
@@ -40,10 +47,7 @@ export interface CommentAuditDeps {
     runCheck?: (filePath: string, content: string) => Promise<CheckOutcome>;
 }
 export interface CheckOutcome {
-    findings: Array<{
-        line: number;
-        text: string;
-    }>;
+    findings: ParsedComment[];
     didNotRun?: string;
 }
 export declare function auditComments(file: AuditFile, deps?: CommentAuditDeps): Promise<{

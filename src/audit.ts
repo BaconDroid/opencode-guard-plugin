@@ -13,7 +13,6 @@ import { detectLanguage, extractChange, isSupportedLanguage, readFileIfExists, t
 import type { ResolvedTestGuard } from "./core/dispatch"
 import { matchesGlob } from "./core/glob"
 import { decodeXml, escapeCell } from "./core/text"
-import { createReadonlyTool } from "./core/idle-advisory"
 import { createRuleAnalyzer } from "./rules/tests/analyzer"
 import { buildRuleChecks } from "./rules/tests"
 import { detectTestCommand } from "./core/test-command"
@@ -152,37 +151,53 @@ export function listRepositoryFiles(directory: string, paths: string[] | undefin
   return collected
 }
 
-const COMMENT_LINE_NUMBER = /<comment\s+line-number="(\d+)"[^>]*>([\s\S]*?)<\/comment>/g
-const COMMENT_TEXT_NUMBER = /<comment\s+[^>]*?number="(\d+)"[^>]*>([\s\S]*?)<\/comment>/g
+const COMMENT_BLOCK = /<comment\s+([^>]*)>([\s\S]*?)<\/comment>/g
 
-export function parseCommentsXml(xml: string): Array<{ line: number; text: string }> {
-  const comments: Array<{ line: number; text: string }> = []
-  for (const regex of [COMMENT_LINE_NUMBER, COMMENT_TEXT_NUMBER]) {
-    let match: RegExpExecArray | null
-    const re = new RegExp(regex.source, "g")
-    while ((match = re.exec(xml)) !== null) {
-      comments.push({ line: Number(match[1]), text: decodeXml(match[2]!).trim() })
-    }
-    if (comments.length > 0) break
+export interface ParsedComment {
+  line: number
+  text: string
+  reason?: string
+  severity?: string
+}
+
+function parseCommentAttributes(attrText: string): Record<string, string> {
+  const attributes: Record<string, string> = {}
+  const regex = /([A-Za-z_][\w:.-]*)\s*=\s*"([^"]*)"/g
+  let match: RegExpExecArray | null
+  while ((match = regex.exec(attrText)) !== null) {
+    attributes[match[1]!] = decodeXml(match[2]!)
+  }
+  return attributes
+}
+
+export function parseCommentsXml(xml: string): ParsedComment[] {
+  const comments: ParsedComment[] = []
+  const re = new RegExp(COMMENT_BLOCK.source, "g")
+  let match: RegExpExecArray | null
+  while ((match = re.exec(xml)) !== null) {
+    const attributes = parseCommentAttributes(match[1]!)
+    const line = Number(attributes["line-number"] ?? attributes.number)
+    if (!Number.isFinite(line)) continue
+    const reason = attributes.reason
+    const severity = attributes.severity
+    comments.push({
+      line,
+      text: decodeXml(match[2]!).trim(),
+      ...(reason ? { reason } : {}),
+      ...(severity ? { severity } : {}),
+    })
   }
   return comments
 }
 
-const REMOVE_COMMENT_PATTERNS: RegExp[] = [
-  /^\s*(?:\/\/|#|\*|--)\s*[a-z_$][\w$]*\s*\(/i,
-  /\b(?:changed|updated|added|removed|refactored|now|temporarily|for now)\b/i,
-  /^(?:note|todo|fixme|hack|xxx)\b/i,
-  /^(?:increment|initialize|set|get|declare|loop|call|check|create)\b/i,
-]
-
-const WHY_COMMENT_PATTERNS: RegExp[] = [
-  /\b(?:because|why|workaround|bug|security|performance|regex|math|business|legacy|backward|compat|intentional|race|lock|retry)\b/i,
-]
-
-export function classifyComment(text: string): { action: CommentFinding["action"]; confidence: CommentFinding["confidence"] } {
-  if (text.trim().length === 0) return { action: "remove", confidence: "high" }
-  if (REMOVE_COMMENT_PATTERNS.some(pattern => pattern.test(text))) return { action: "remove", confidence: "high" }
-  if (WHY_COMMENT_PATTERNS.some(pattern => pattern.test(text))) return { action: "adjust", confidence: "medium" }
+export function classifyComment(comment: { text: string; reason?: string; severity?: string }): {
+  action: CommentFinding["action"]
+  confidence: CommentFinding["confidence"]
+} {
+  if (comment.text.trim().length === 0) return { action: "remove", confidence: "high" }
+  const severity = (comment.severity ?? "").toLowerCase()
+  if (severity === "high") return { action: "remove", confidence: "high" }
+  if (severity === "medium") return { action: "adjust", confidence: "medium" }
   return { action: "remove", confidence: "low" }
 }
 
@@ -258,7 +273,7 @@ export interface CommentAuditDeps {
 // A check run, or the reason it did not happen. Collapsing both into an empty list would report
 // a missing binary as a clean file, which is the silent pass both CONCEPTS.md files forbid.
 export interface CheckOutcome {
-  findings: Array<{ line: number; text: string }>
+  findings: ParsedComment[]
   didNotRun?: string
 }
 
@@ -296,7 +311,7 @@ export async function auditComments(
   const findings: CommentFinding[] = []
   for (const comment of outcome.findings) {
     if (!validExcerpt(comment.text)) continue
-    const { action, confidence } = classifyComment(comment.text)
+    const { action, confidence } = classifyComment(comment)
     findings.push({ filePath: file.filePath, line: comment.line, action, confidence, text: comment.text })
   }
   return outcome.didNotRun ? { findings, didNotRun: outcome.didNotRun } : { findings }
@@ -473,15 +488,16 @@ export function createGuardAuditTool(options: {
   getConfig: () => ResolvedTestGuard
   deps?: CommentAuditDeps
 }) {
-  return createReadonlyTool(
-    "Read-only audit of existing comments and tests. Produces a cleanup plan (markdown or json) that the agent applies afterwards. Never modifies files.",
-    {
+  return tool({
+    description:
+      "Read-only audit of existing comments and tests. Produces a cleanup plan (markdown or json) that the agent applies afterwards. Never modifies files.",
+    args: {
       scope: tool.schema.enum(["comments", "tests", "both"]).optional(),
       paths: tool.schema.array(tool.schema.string()).optional(),
       format: tool.schema.enum(["markdown", "json"]).optional(),
       include_advisory: tool.schema.boolean().optional(),
     },
-    async args =>
+    execute: async args =>
       runAudit(
         {
           scope: args.scope ?? "both",
@@ -493,7 +509,7 @@ export function createGuardAuditTool(options: {
         },
         options.deps,
       ),
-  )
+  })
 }
 
 export const GUARD_AUDIT_COMMAND = {

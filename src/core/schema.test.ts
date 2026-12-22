@@ -92,28 +92,20 @@ test("accepts the strip_policy tiers and rejects an unknown one", () => {
   expect(validateTupleOptions({ test_guard: { strip_policy: "total" } }).valid).toBe(false)
 })
 
-test("accepts a valid mutation block", () => {
-  expect(
-    validateTupleOptions({ test_guard: { mutation: { enabled: true, command: "npx stryker run", timeout_ms: 60000 } } }).valid,
-  ).toBe(true)
-})
-
-test("rejects an unknown mutation key", () => {
-  expect(validateTupleOptions({ test_guard: { mutation: { nope: 1 } } }).valid).toBe(false)
+test("rejects the removed mutation block", () => {
+  const result = validateTupleOptions({ test_guard: { mutation: { enabled: true, command: "npx stryker run" } } })
+  expect(result.valid).toBe(false)
+  expect(result.errors.join()).toContain("mutation")
 })
 
 test("rejects the removed judge block", () => {
   expect(validateTupleOptions({ test_guard: { judge: { enabled: true } } }).valid).toBe(false)
 })
 
-test("accepts a valid parser block", () => {
-  expect(
-    validateTupleOptions({ test_guard: { parser: { enabled: true, command: "my-ast --json", timeout_ms: 30000 } } }).valid,
-  ).toBe(true)
-})
-
-test("rejects an unknown parser key", () => {
-  expect(validateTupleOptions({ test_guard: { parser: { nope: 1 } } }).valid).toBe(false)
+test("rejects the removed parser block", () => {
+  const result = validateTupleOptions({ test_guard: { parser: { enabled: true, command: "my-ast --json" } } })
+  expect(result.valid).toBe(false)
+  expect(result.errors.join()).toContain("parser")
 })
 
 test("rejects a non-object options value", () => {

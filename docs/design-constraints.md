@@ -19,10 +19,8 @@ product, not just the implementation.
 - Fail-open everywhere: an internal guard error is swallowed and logged, so a
   guard defect cannot prevent the agent's action. This is a quality guard, not a
   security guard.
-- The mutation runner and the external parser adapter are opt-in analyzers:
-  advisory, per-session cooldown, disabled by default, never a gate. The LLM
-  judges were removed: the guard is deterministic, and the current session's
-  own model already reads the same hook message.
+- The LLM judges were removed: the guard is deterministic, and the current
+  session's own model already reads the same hook message.
 - No aggregate "test smell count" gate and no coverage gate: smell detectors are
   low precision, and coverage does not correlate with test effectiveness. No
   oracle/reference-based category, which needs a reference implementation to
@@ -37,8 +35,7 @@ product, not just the implementation.
 - Comment output is the binary's message appended raw, with no `Finding` model
   and no idempotent marker. Test findings are structured and carry the marker.
   This asymmetry is each guard's output contract.
-- No bundled AST parser. AST precision comes from the downloaded binary or from
-  the user-provided parser adapter.
+- No bundled AST parser. AST precision comes from the downloaded binaries.
 - Java is unsupported. Other unsupported languages are ignored rather than
   matched with unvalidated rules.
 - Content rules inspect added (`+`) lines only. Comments are stripped and blank
@@ -66,7 +63,7 @@ product, not just the implementation.
   `dedup_window_ms`, `custom_prompt`, `append_prompt`),
   resolved by one table instead of one hand-written resolver per guard. Where a
   concept only exists on one guard (the test guard's `engine`, `checks`,
-  `mutation`, `parser`, `test_command`), it stays under that guard's own key and
+  `test_command`), it stays under that guard's own key and
   is documented as an exception. Flat top-level options configure the comment
   guard only; the test guard reads its nested `test_guard` object.
 - `auto_fix` is `off` by default on both guards and takes
@@ -95,7 +92,7 @@ product, not just the implementation.
 - A mechanism one guard already uses may serve the other unless reuse changes
   observable output or breaks a constraint above.
 - Shared: config resolution, diff and pre-image reads, budget, bypass markers,
-  runner, glob, idle-advisory plumbing, schema and
+  runner, glob, schema and
   `validate-config`, the `Finding` model, and the output append.
 - Never shared: comment feedback through the `Finding` model or marker, comment
   detection through regex, a bundled parser, a model call of any kind, Java support.
@@ -106,8 +103,8 @@ product, not just the implementation.
   dependencies; detectors are downloaded binaries or user-provided commands.
 - Ported rule motifs cite their origin and license in code: tamperguard (MIT),
   tampercheck (Apache-2.0), pr-test-guard (MIT), veredicto up to v0.3.3.
-- The plugin never runs a destructive command. The mutation adapter runs only
-  the configured command; test-command detection reports, it does not execute.
+- The plugin never runs a destructive command. Test-command detection reports,
+  it does not execute.
   The one deletion path is the checker binary's `--strip` pass (`cleanup` or
   opt-in `auto_fix`), which removes only what the repo config's `remove` entries
   approve; it is off in the live hook by default.

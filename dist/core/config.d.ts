@@ -22,11 +22,6 @@ export interface GuardBaseConfig {
     minConfidence?: MinConfidence;
     failureNotice?: FailureNotice;
 }
-export interface CommandAdapterConfig {
-    enabled: boolean;
-    command?: string;
-    timeoutMs?: number;
-}
 export declare function asString(value: unknown): string | undefined;
 export declare function asCount(value: unknown, minimum: number): number | undefined;
 export declare function asTools(value: unknown): string[] | undefined;

@@ -1,8 +1,8 @@
 // @bun
 // src/index.ts
-import { tool as tool4 } from "@opencode-ai/plugin";
+import { tool as tool3 } from "@opencode-ai/plugin";
 import { Plugin } from "@opencode/plugin";
-import { isAbsolute as isAbsolute4, join as join5 } from "path";
+import { isAbsolute as isAbsolute3, join as join4 } from "path";
 
 // src/constants.ts
 var COMMENT_CHECKER_EVENT = "PostToolUse";
@@ -326,9 +326,6 @@ function ensureTestCheckerBinary(versionOverride) {
 
 // src/core/runner.ts
 var {spawn: spawn2 } = globalThis.Bun;
-function runShellCommand(command, options = {}) {
-  return runProcess(["/bin/sh", "-c", command], options);
-}
 async function runProcess(args, options = {}) {
   const timeoutMs = options.timeoutMs && options.timeoutMs > 0 ? options.timeoutMs : DEFAULT_CLI_TIMEOUT_MS;
   try {
@@ -3050,7 +3047,8 @@ function createTestEngineAnalyzer(getConfig, run = runTestChecker) {
             strip,
             propose: strip && autoFix === "propose",
             stripPolicy: strip ? config.stripPolicy : undefined,
-            minConfidence: config.minConfidence ?? "medium"
+            minConfidence: config.minConfidence ?? "medium",
+            timeoutMs: config.timeoutMs
           });
         } catch {
           outcome = null;
@@ -3241,394 +3239,8 @@ ${footer}` : footer;
   return { before, after };
 }
 
-// src/core/advisory-queue.ts
-class AdvisoryQueue {
-  notes = [];
-  queue(message) {
-    if (message.length > 0)
-      this.notes.push(message);
-  }
-  consume() {
-    return this.notes.splice(0, this.notes.length);
-  }
-}
-function appendAdvisories(output, notes) {
-  if (notes.length === 0)
-    return;
-  const body = notes.join(`
-
-`);
-  if (output.output.includes(TEST_GUARD_MARKER)) {
-    output.output += `
-
-${body}`;
-  } else {
-    output.output += `
-
-${TEST_GUARD_MARKER}
-${body}`;
-  }
-}
-
-// src/core/idle-advisory.ts
-import { tool } from "@opencode-ai/plugin";
-function idleMessages(label, hint, empty) {
-  return {
-    disabledMessage: `${label}: disabled (${hint}).`,
-    unavailableMessage: `${label}: unavailable.`,
-    emptyMessage: `${label}: ${empty}.`
-  };
-}
-function createIdleAdvisory(options) {
-  const cooldownMs = options.cooldownMs ?? 60000;
-  const lastRun = new Map;
-  return {
-    async onIdle(sessionID) {
-      try {
-        if (!options.isEnabled())
-          return null;
-        const now = Date.now();
-        if (now - (lastRun.get(sessionID) ?? 0) < cooldownMs)
-          return null;
-        lastRun.set(sessionID, now);
-        return await options.analyze();
-      } catch {
-        return null;
-      }
-    },
-    async analyzeNow() {
-      try {
-        if (!options.isEnabled())
-          return options.disabledMessage;
-        return await options.analyze() ?? options.emptyMessage;
-      } catch {
-        return options.unavailableMessage;
-      }
-    }
-  };
-}
-function createIdleAnalyzer(id, controller) {
-  return {
-    id,
-    trigger: "idle",
-    isEnabled: () => true,
-    analyze: async (ctx) => {
-      const note = await controller.onIdle(ctx.sessionID);
-      return note ? { note } : {};
-    }
-  };
-}
-function createReadonlyTool(description, args, execute) {
-  return tool({ description, args, execute });
-}
-function createAdvisoryTool(description, controller) {
-  return createReadonlyTool(description, {}, async () => controller.analyzeNow());
-}
-
-// src/core/ci.ts
-import { existsSync as existsSync4, readFileSync as readFileSync3 } from "fs";
-import { isAbsolute as isAbsolute2, join as join2, relative as relative2 } from "path";
-function run(args, cwd) {
-  const result = Bun.spawnSync(args, { cwd, stdout: "pipe", stderr: "ignore" });
-  return { stdout: result.stdout.toString(), exitCode: result.exitCode };
-}
-function changedFiles(directory, base) {
-  const files = new Set;
-  const diff = run(["git", "diff", "--name-only", base], directory);
-  if (diff.exitCode === 0) {
-    for (const line of diff.stdout.split(`
-`))
-      if (line.trim())
-        files.add(line.trim());
-  }
-  const untracked = run(["git", "ls-files", "--others", "--exclude-standard"], directory);
-  if (untracked.exitCode === 0) {
-    for (const line of untracked.stdout.split(`
-`))
-      if (line.trim())
-        files.add(line.trim());
-  }
-  return [...files];
-}
-function readOldRevision(directory, base, relativePath) {
-  const result = run(["git", "show", `${base}:${relativePath}`], directory);
-  return result.exitCode === 0 ? result.stdout : "";
-}
-function readWorktree(filePath) {
-  try {
-    return existsSync4(filePath) ? readFileSync3(filePath, "utf8") : "";
-  } catch {
-    return;
-  }
-}
-function changedTestChanges(directory, base, testPatterns) {
-  return diffChanges(directory, base).filter((change) => isSelectedTestPath(change.filePath, testPatterns) && (isHarnessPath(change.filePath) || isTestConfigPath(change.filePath) || isSupportedLanguage(change.language)));
-}
-function diffChanges(directory, base) {
-  const changes = [];
-  for (const relativePath of changedFiles(directory, base)) {
-    const absolute = isAbsolute2(relativePath) ? relativePath : join2(directory, relativePath);
-    const newText = readWorktree(absolute);
-    if (newText === undefined)
-      continue;
-    const oldText = readOldRevision(directory, base, relativePath);
-    if (oldText.length === 0 && newText.length === 0)
-      continue;
-    changes.push(extractChange({
-      filePath: absolute,
-      oldText,
-      newText,
-      isNew: oldText.length === 0,
-      isDelete: newText.length === 0
-    }));
-  }
-  return changes;
-}
-
-// src/core/advisory-findings.ts
-var MAX_ADVISORY_FINDINGS = 20;
-function parseAdvisoryFindings(items, textKey) {
-  const findings = [];
-  for (const item of items) {
-    if (!item || typeof item !== "object")
-      continue;
-    const record = item;
-    const file = typeof record.file === "string" ? record.file : "";
-    const text = typeof record[textKey] === "string" ? record[textKey].trim() : "";
-    if (!file || !text)
-      continue;
-    if (PLACEHOLDER_PATTERN.test(text))
-      continue;
-    findings.push({
-      file,
-      line: typeof record.line === "number" && Number.isFinite(record.line) ? record.line : 0,
-      text,
-      confidence: typeof record.confidence === "string" ? record.confidence : "medium",
-      record
-    });
-    if (findings.length >= MAX_ADVISORY_FINDINGS)
-      break;
-  }
-  return findings;
-}
-
-// src/core/json.ts
-function sliceBetween(raw, open, close) {
-  const start = raw.indexOf(open);
-  const end = raw.lastIndexOf(close);
-  return start >= 0 && end > start ? raw.slice(start, end + 1) : undefined;
-}
-function tryParseJson(text) {
-  try {
-    return JSON.parse(text);
-  } catch {
-    return;
-  }
-}
-function parseJsonSlice(raw, open, close) {
-  const slice = sliceBetween(raw, open, close);
-  return slice === undefined ? undefined : tryParseJson(slice);
-}
-
-// src/core/parser-adapter.ts
-var debugLog5 = createDebugLog("guard:parser", testDebugEnabled());
-function buildParserPayload(changes) {
-  const files = [];
-  for (const change of changes) {
-    if (change.addedLines.length === 0 && change.removedLines.length === 0)
-      continue;
-    files.push({
-      path: change.filePath,
-      language: change.language,
-      added: change.addedLines,
-      removed: change.removedLines
-    });
-  }
-  return JSON.stringify({ files });
-}
-function parseParserFindings(raw) {
-  if (raw.trim().length === 0)
-    return [];
-  const items = parserItems(raw);
-  if (items === undefined) {
-    debugLog5("external parser output has no recognisable findings, reporting none:", raw.slice(0, 200));
-    return [];
-  }
-  return parseAdvisoryFindings(items, "message").map((finding) => ({
-    file: finding.file,
-    line: finding.line,
-    rule: typeof finding.record.rule === "string" ? finding.record.rule : "external-parser",
-    message: finding.text,
-    confidence: finding.confidence
-  }));
-}
-function parserItems(raw) {
-  const candidates = [];
-  const whole = tryParseJson(raw);
-  if (whole !== undefined)
-    candidates.push(whole);
-  const array = parseJsonSlice(raw, "[", "]");
-  if (array !== undefined)
-    candidates.push(array);
-  const object = parseJsonSlice(raw, "{", "}");
-  if (object !== undefined)
-    candidates.push(object);
-  for (const candidate of candidates) {
-    if (Array.isArray(candidate))
-      return candidate;
-    if (candidate && typeof candidate === "object" && Array.isArray(candidate.findings)) {
-      return candidate.findings;
-    }
-  }
-  return;
-}
-function formatParserFindings(findings) {
-  const lines = findings.map((finding) => `- ${finding.file}:${finding.line} [${finding.rule}] ${finding.message} (${finding.confidence})`);
-  return `External parser (advisory, opt-in):
-${lines.join(`
-`)}`;
-}
-async function defaultRun(command, payload, timeoutMs) {
-  const outcome = await runShellCommand(command, { stdin: payload, timeoutMs });
-  if (outcome === "timeout")
-    throw new Error(`parser timed out after ${timeoutMs}ms`);
-  if (outcome.exitCode !== 0)
-    throw new Error(`parser exited ${outcome.exitCode}`);
-  return outcome.stdout;
-}
-async function runParserAdapter(changes, config, run = defaultRun) {
-  if (!config.enabled || !config.command)
-    return [];
-  const payload = buildParserPayload(changes);
-  if (payload === JSON.stringify({ files: [] }))
-    return [];
-  try {
-    const raw = await run(config.command, payload, config.timeoutMs ?? 30000);
-    return parseParserFindings(raw);
-  } catch (error) {
-    debugLog5("external parser failed, reporting no findings:", error);
-    return [];
-  }
-}
-function createParserAdapter(options) {
-  return createIdleAdvisory({
-    ...idleMessages("External parser", "set test_guard.parser.enabled", "no findings"),
-    isEnabled: () => options.getConfig().enabled,
-    cooldownMs: options.cooldownMs,
-    analyze: async () => {
-      const changes = changedTestChanges(options.directory, "HEAD", options.getTestPatterns());
-      const findings = await runParserAdapter(changes, options.getConfig(), options.run);
-      return findings.length > 0 ? formatParserFindings(findings) : null;
-    }
-  });
-}
-function createGuardParseTool(controller) {
-  return createAdvisoryTool("Run the opt-in external parser adapter over the current test diff. Read-only and advisory; requires test_guard.parser.enabled.", controller);
-}
-
-// src/core/mutation.ts
-var debugLog6 = createDebugLog("guard:mutation", testDebugEnabled());
-function isSurvivor(status) {
-  const normalized = status.toLowerCase();
-  return normalized === "survived" || normalized === "nocoverage" || normalized === "no coverage" || normalized === "timeout";
-}
-function parseMutationReport(raw) {
-  let parsed;
-  try {
-    parsed = JSON.parse(raw);
-  } catch (error) {
-    debugLog6("mutation report is not valid JSON, reporting no survivors:", error);
-    return [];
-  }
-  const root = asRecord(parsed);
-  if (!root) {
-    debugLog6("mutation report is not an object, reporting no survivors");
-    return [];
-  }
-  const files = root.files;
-  if (Array.isArray(files) || asRecord(files)) {
-    const survivors = [];
-    const entries = Array.isArray(files) ? files.map((file) => [asRecord(file)?.file, file]) : Object.entries(asRecord(files));
-    for (const [name, file] of entries) {
-      const entry = asRecord(file);
-      if (!entry || !Array.isArray(entry.mutants))
-        continue;
-      for (const mutant of entry.mutants) {
-        const record = asRecord(mutant);
-        if (!record)
-          continue;
-        const status = typeof record.status === "string" ? record.status : "";
-        if (!isSurvivor(status))
-          continue;
-        const location = asRecord(record.location);
-        const start = location ? asRecord(location.start) : undefined;
-        survivors.push({
-          file: typeof entry.file === "string" ? entry.file : name,
-          line: start && typeof start.line === "number" ? start.line : undefined,
-          mutator: typeof record.mutatorName === "string" ? record.mutatorName : undefined,
-          status
-        });
-      }
-    }
-    return survivors;
-  }
-  if (Array.isArray(root.survivors)) {
-    const survivors = [];
-    for (const item of root.survivors) {
-      const record = asRecord(item);
-      if (!record)
-        continue;
-      survivors.push({
-        file: typeof record.file === "string" ? record.file : undefined,
-        line: typeof record.line === "number" ? record.line : undefined,
-        mutator: typeof record.mutator === "string" ? record.mutator : undefined,
-        status: typeof record.status === "string" ? record.status : "survived"
-      });
-    }
-    return survivors;
-  }
-  debugLog6("unrecognised mutation report shape, reporting no survivors");
-  return [];
-}
-async function runMutationCheck(command, options = {}) {
-  if (!command.trim())
-    return { ran: false, survivors: [] };
-  const outcome = await runShellCommand(command, { timeoutMs: options.timeoutMs });
-  if (outcome === "timeout")
-    return { ran: false, survivors: [], error: "timeout" };
-  return { ran: true, survivors: parseMutationReport(outcome.stdout) };
-}
-function formatSurvivors(survivors, max = 20) {
-  const lines = survivors.slice(0, max).map((survivor) => {
-    const location = `${survivor.file ?? "?"}${survivor.line ? `:${survivor.line}` : ""}`;
-    return `- ${location}${survivor.mutator ? ` (${survivor.mutator})` : ""}`;
-  });
-  return `Mutation survivors detected (${survivors.length}):
-${lines.join(`
-`)}
-
-Add or strengthen tests to kill them.`;
-}
-function createMutationAdapter(options) {
-  return createIdleAdvisory({
-    ...idleMessages("Mutation", "set test_guard.mutation.enabled and command", "no survivors"),
-    isEnabled: () => {
-      const config = options.getConfig();
-      return config.enabled && Boolean(config.command);
-    },
-    cooldownMs: options.cooldownMs,
-    analyze: async () => {
-      const config = options.getConfig();
-      const run = await runMutationCheck(config.command ?? "", { timeoutMs: config.timeoutMs });
-      if (!run.ran || run.survivors.length === 0)
-        return null;
-      return formatSurvivors(run.survivors);
-    }
-  });
-}
-
 // src/rules/comments/index.ts
-var debugLog7 = createDebugLog("comment-guard", commentDebugEnabled());
+var debugLog5 = createDebugLog("comment-guard", commentDebugEnabled());
 var MATCHERS2 = bypassMatchers("comment-guard");
 function bypassState(newText, oldText, language, diskDisabled = false) {
   const bypass = applyBypass(newText, MATCHERS2);
@@ -3688,7 +3300,7 @@ function createCommentBinaryAnalyzer(getConfig, run = runCommentChecker, resolve
       const config = getConfig();
       const cliPath = await resolvePath();
       if (!cliPath)
-        debugLog7("comment-checker path not resolved; the engine will report did-not-run");
+        debugLog5("comment-checker path not resolved; the engine will report did-not-run");
       const hookInput = commentHookInput({
         sessionID: ctx.sessionID,
         toolName: ctx.tool,
@@ -3732,7 +3344,7 @@ function createCommentGuard(getConfig, deps = {}) {
       const diskDisabled = toolName.toLowerCase() !== "write" && contentHasDisableMarker(diskText, MATCHERS2);
       const bypass = bypassState(change.newText, change.oldText, detectLanguage(filePath), diskDisabled);
       if (bypass.suppress) {
-        debugLog7("comment guard bypassed for", filePath);
+        debugLog5("comment guard bypassed for", filePath);
         if (bypass.notes.length > 0)
           appendGuardMessage(output, commentBypassFooter(filePath, bypass.notes));
         return;
@@ -3740,7 +3352,7 @@ function createCommentGuard(getConfig, deps = {}) {
       budget.setMaxWarningsPerFile(maxWarningsPerFile);
       budget.setDedupWindowMs(dedupWindowMs);
       if (!budget.shouldEmit(sessionID, COMMENT_RULE, filePath)) {
-        debugLog7("warning budget spent for", filePath);
+        debugLog5("warning budget spent for", filePath);
         return;
       }
       const results = await registry.run("after", {
@@ -3760,7 +3372,7 @@ function createCommentGuard(getConfig, deps = {}) {
           appendGuardMessage(output, commentBypassFooter(filePath, bypass.notes));
       }
     } catch (err) {
-      debugLog7("comment check failed:", err);
+      debugLog5("comment check failed:", err);
     }
   }
   function extractChanges(input, toolLower, output, pendingCall) {
@@ -3780,11 +3392,11 @@ function createCommentGuard(getConfig, deps = {}) {
       pendingCalls.prune();
       const filePath = firstString(output.args, "filePath", "file_path", "path");
       if (!filePath) {
-        debugLog7("no filePath found for tool:", toolLower);
+        debugLog5("no filePath found for tool:", toolLower);
         return;
       }
       if (!isCheckedPath(filePath, resolved.paths)) {
-        debugLog7("path not in comment_checker.paths; skipping:", filePath);
+        debugLog5("path not in comment_checker.paths; skipping:", filePath);
         return;
       }
       let preimage;
@@ -3794,7 +3406,7 @@ function createCommentGuard(getConfig, deps = {}) {
       }
       pendingCalls.set(input.callID, { args: output.args, preimage });
     } catch (err) {
-      debugLog7("before failed (fail-open):", err);
+      debugLog5("before failed (fail-open):", err);
     }
   }
   async function after(input, output) {
@@ -3826,7 +3438,7 @@ function createCommentGuard(getConfig, deps = {}) {
             }, output, { oldText: change.oldText, newText: change.newText }, diskText);
           }
         } else {
-          debugLog7("skipping due to tool failure in output");
+          debugLog5("skipping due to tool failure in output");
         }
         return;
       }
@@ -3835,7 +3447,7 @@ function createCommentGuard(getConfig, deps = {}) {
         return;
       budget.touch(input.sessionID);
       if (outputFailed(output.output)) {
-        debugLog7("skipping due to tool failure in output");
+        debugLog5("skipping due to tool failure in output");
         return;
       }
       const change = extractChanges(input, toolLower, output, pendingCall)[0];
@@ -3844,7 +3456,7 @@ function createCommentGuard(getConfig, deps = {}) {
       const filePath = firstString(pendingCall.args, "filePath", "file_path", "path") ?? "";
       const diskText = toolLower === "write" ? change.newText : memo ? memo.read(callMemoKey(input.sessionID, input.callID, toolLower), change.filePath) : readFileIfExists(change.filePath);
       if (!mayContainComment(change, diskText)) {
-        debugLog7("no comment token in the file; skipping");
+        debugLog5("no comment token in the file; skipping");
         return;
       }
       await reportComments(input.sessionID, toolLower.charAt(0).toUpperCase() + toolLower.slice(1), {
@@ -3855,19 +3467,19 @@ function createCommentGuard(getConfig, deps = {}) {
         edits: pendingCall.args.edits
       }, output, { oldText: change.oldText, newText: change.newText }, diskText);
     } catch (err) {
-      debugLog7("after failed (fail-open):", err);
+      debugLog5("after failed (fail-open):", err);
     }
   }
   return { before, after };
 }
 
 // src/audit.ts
-import { tool as tool2 } from "@opencode-ai/plugin";
+import { tool } from "@opencode-ai/plugin";
 import { readdirSync as readdirSync2, statSync } from "fs";
-import { isAbsolute as isAbsolute3, join as join4, relative as relative3, sep as sep2 } from "path";
+import { isAbsolute as isAbsolute2, join as join3, relative as relative2, sep as sep2 } from "path";
 
 // src/core/test-command.ts
-import { join as join3 } from "path";
+import { join as join2 } from "path";
 var CANDIDATES = [
   { file: "pytest.ini", command: "pytest" },
   { file: "pyproject.toml", contains: "[tool.pytest", command: "pytest" },
@@ -3878,7 +3490,7 @@ var CANDIDATES = [
   { file: "build.gradle.kts", command: "gradle test" }
 ];
 function detectTestCommand(directory) {
-  const packageJson = readFileIfExists(join3(directory, "package.json"));
+  const packageJson = readFileIfExists(join2(directory, "package.json"));
   if (packageJson) {
     try {
       const parsed = JSON.parse(packageJson);
@@ -3889,7 +3501,7 @@ function detectTestCommand(directory) {
     } catch {}
   }
   for (const candidate of CANDIDATES) {
-    const content = readFileIfExists(join3(directory, candidate.file));
+    const content = readFileIfExists(join2(directory, candidate.file));
     if (content === undefined)
       continue;
     if (candidate.contains && !content.includes(candidate.contains))
@@ -3920,7 +3532,7 @@ function walk(dir, out, limit) {
       return;
     if (entry.startsWith(".") && entry !== ".env.example")
       continue;
-    const full = join4(dir, entry);
+    const full = join3(dir, entry);
     let stat;
     try {
       stat = statSync(full);
@@ -3941,7 +3553,7 @@ function gitTrackedFiles(directory) {
     const result = Bun.spawnSync(["git", "ls-files"], { cwd: directory, stdout: "pipe", stderr: "ignore" });
     if (result.exitCode === 0) {
       return result.stdout.toString().split(`
-`).filter((line) => line.trim().length > 0).map((line) => join4(directory, line));
+`).filter((line) => line.trim().length > 0).map((line) => join3(directory, line));
     }
   } catch {}
   return;
@@ -3969,9 +3581,9 @@ function listRepositoryFiles(directory, paths) {
           break;
         continue;
       }
-      const abs = isAbsolute3(entry) ? entry : join4(directory, entry);
-      const rel = relative3(directory, abs);
-      if (rel === ".." || rel.startsWith(`..${sep2}`) || isAbsolute3(rel))
+      const abs = isAbsolute2(entry) ? entry : join3(directory, entry);
+      const rel = relative2(directory, abs);
+      if (rel === ".." || rel.startsWith(`..${sep2}`) || isAbsolute2(rel))
         continue;
       try {
         const stat = statSync(abs);
@@ -3989,36 +3601,43 @@ function listRepositoryFiles(directory, paths) {
   walk(directory, collected, MAX_FILES);
   return collected;
 }
-var COMMENT_LINE_NUMBER = /<comment\s+line-number="(\d+)"[^>]*>([\s\S]*?)<\/comment>/g;
-var COMMENT_TEXT_NUMBER = /<comment\s+[^>]*?number="(\d+)"[^>]*>([\s\S]*?)<\/comment>/g;
+var COMMENT_BLOCK = /<comment\s+([^>]*)>([\s\S]*?)<\/comment>/g;
+function parseCommentAttributes(attrText) {
+  const attributes = {};
+  const regex = /([A-Za-z_][\w:.-]*)\s*=\s*"([^"]*)"/g;
+  let match;
+  while ((match = regex.exec(attrText)) !== null) {
+    attributes[match[1]] = decodeXml(match[2]);
+  }
+  return attributes;
+}
 function parseCommentsXml(xml) {
   const comments = [];
-  for (const regex of [COMMENT_LINE_NUMBER, COMMENT_TEXT_NUMBER]) {
-    let match;
-    const re = new RegExp(regex.source, "g");
-    while ((match = re.exec(xml)) !== null) {
-      comments.push({ line: Number(match[1]), text: decodeXml(match[2]).trim() });
-    }
-    if (comments.length > 0)
-      break;
+  const re = new RegExp(COMMENT_BLOCK.source, "g");
+  let match;
+  while ((match = re.exec(xml)) !== null) {
+    const attributes = parseCommentAttributes(match[1]);
+    const line = Number(attributes["line-number"] ?? attributes.number);
+    if (!Number.isFinite(line))
+      continue;
+    const reason = attributes.reason;
+    const severity = attributes.severity;
+    comments.push({
+      line,
+      text: decodeXml(match[2]).trim(),
+      ...reason ? { reason } : {},
+      ...severity ? { severity } : {}
+    });
   }
   return comments;
 }
-var REMOVE_COMMENT_PATTERNS = [
-  /^\s*(?:\/\/|#|\*|--)\s*[a-z_$][\w$]*\s*\(/i,
-  /\b(?:changed|updated|added|removed|refactored|now|temporarily|for now)\b/i,
-  /^(?:note|todo|fixme|hack|xxx)\b/i,
-  /^(?:increment|initialize|set|get|declare|loop|call|check|create)\b/i
-];
-var WHY_COMMENT_PATTERNS = [
-  /\b(?:because|why|workaround|bug|security|performance|regex|math|business|legacy|backward|compat|intentional|race|lock|retry)\b/i
-];
-function classifyComment(text) {
-  if (text.trim().length === 0)
+function classifyComment(comment) {
+  if (comment.text.trim().length === 0)
     return { action: "remove", confidence: "high" };
-  if (REMOVE_COMMENT_PATTERNS.some((pattern) => pattern.test(text)))
+  const severity = (comment.severity ?? "").toLowerCase();
+  if (severity === "high")
     return { action: "remove", confidence: "high" };
-  if (WHY_COMMENT_PATTERNS.some((pattern) => pattern.test(text)))
+  if (severity === "medium")
     return { action: "adjust", confidence: "medium" };
   return { action: "remove", confidence: "low" };
 }
@@ -4115,7 +3734,7 @@ async function auditComments(file, deps = {}) {
   for (const comment of outcome.findings) {
     if (!validExcerpt(comment.text))
       continue;
-    const { action, confidence } = classifyComment(comment.text);
+    const { action, confidence } = classifyComment(comment);
     findings.push({ filePath: file.filePath, line: comment.line, action, confidence, text: comment.text });
   }
   return outcome.didNotRun ? { findings, didNotRun: outcome.didNotRun } : { findings };
@@ -4180,7 +3799,7 @@ function renderAudit(report, format = "markdown") {
 `);
 }
 function display(filePath) {
-  return relative3(process.cwd(), filePath) || filePath;
+  return relative2(process.cwd(), filePath) || filePath;
 }
 async function runAudit(options, deps = {}) {
   const scope = options.scope ?? "both";
@@ -4254,19 +3873,23 @@ async function runAudit(options, deps = {}) {
   }, format);
 }
 function createGuardAuditTool(options) {
-  return createReadonlyTool("Read-only audit of existing comments and tests. Produces a cleanup plan (markdown or json) that the agent applies afterwards. Never modifies files.", {
-    scope: tool2.schema.enum(["comments", "tests", "both"]).optional(),
-    paths: tool2.schema.array(tool2.schema.string()).optional(),
-    format: tool2.schema.enum(["markdown", "json"]).optional(),
-    include_advisory: tool2.schema.boolean().optional()
-  }, async (args) => runAudit({
-    scope: args.scope ?? "both",
-    paths: args.paths,
-    format: args.format,
-    includeAdvisory: args.include_advisory,
-    directory: options.directory,
-    getConfig: options.getConfig
-  }, options.deps));
+  return tool({
+    description: "Read-only audit of existing comments and tests. Produces a cleanup plan (markdown or json) that the agent applies afterwards. Never modifies files.",
+    args: {
+      scope: tool.schema.enum(["comments", "tests", "both"]).optional(),
+      paths: tool.schema.array(tool.schema.string()).optional(),
+      format: tool.schema.enum(["markdown", "json"]).optional(),
+      include_advisory: tool.schema.boolean().optional()
+    },
+    execute: async (args) => runAudit({
+      scope: args.scope ?? "both",
+      paths: args.paths,
+      format: args.format,
+      includeAdvisory: args.include_advisory,
+      directory: options.directory,
+      getConfig: options.getConfig
+    }, options.deps)
+  });
 }
 var GUARD_AUDIT_COMMAND = {
   template: "Use the guard_audit tool to audit the current repository's existing comments and tests, then apply the cleanup plan it returns. Report what you changed.",
@@ -4274,10 +3897,10 @@ var GUARD_AUDIT_COMMAND = {
 };
 
 // src/cleanup.ts
-import { tool as tool3 } from "@opencode-ai/plugin";
+import { tool as tool2 } from "@opencode-ai/plugin";
 import { spawnSync } from "child_process";
-import { existsSync as existsSync5, readFileSync as readFileSync5 } from "fs";
-import { relative as relative4 } from "path";
+import { existsSync as existsSync4, readFileSync as readFileSync4 } from "fs";
+import { relative as relative3 } from "path";
 var CLEANUP_TIMEOUT_MS = 30000;
 var SUMMARY_MARKER = "[test-checker] cleanup pass";
 var SUMMARY_LINE = /\[test-checker\] cleanup pass(?: \(([a-z]+)\))?:/;
@@ -4327,8 +3950,8 @@ function cleanupPayload(filePath, cwd, content) {
     tool_input: { file_path: filePath, content }
   };
 }
-async function defaultRun2(input, binaryPath, timeoutMs, policy, propose) {
-  if (!existsSync5(binaryPath)) {
+async function defaultRun(input, binaryPath, timeoutMs, policy, propose) {
+  if (!existsSync4(binaryPath)) {
     return { kind: "did-not-run", reason: `binary not found at ${binaryPath}` };
   }
   const args = [binaryPath, "--strip", "--strip-policy", policy];
@@ -4361,7 +3984,7 @@ async function resolveBinary(cliPath) {
   }
 }
 function display2(filePath, directory) {
-  return relative4(directory, filePath) || filePath;
+  return relative3(directory, filePath) || filePath;
 }
 function readVersion(binaryPath) {
   const result = spawnSync(binaryPath, ["--version"], { encoding: "utf8", timeout: 5000 });
@@ -4383,7 +4006,7 @@ function meetsVersion(version, floor) {
 async function collectCleanup(options, deps = {}) {
   const directory = options.directory;
   const testPatterns = options.testPatterns ?? [];
-  const run = deps.run ?? defaultRun2;
+  const run = deps.run ?? defaultRun;
   const policy = options.stripPolicy ?? "balanced";
   const propose = options.propose === true;
   const skipped = [];
@@ -4419,7 +4042,7 @@ async function collectCleanup(options, deps = {}) {
   for (const filePath of testFiles) {
     let content;
     try {
-      content = readFileSync5(filePath, "utf8");
+      content = readFileSync4(filePath, "utf8");
     } catch {
       skipped.push(`${display2(filePath, directory)} (unreadable)`);
       continue;
@@ -4452,7 +4075,7 @@ async function collectCleanup(options, deps = {}) {
       file.policy = parsed.policy;
     let after;
     try {
-      after = readFileSync5(filePath, "utf8");
+      after = readFileSync4(filePath, "utf8");
     } catch {
       after = undefined;
     }
@@ -4609,11 +4232,11 @@ async function runCleanup(options, deps = {}) {
   return renderCleanup(await collectCleanup(options, deps));
 }
 function createGuardCleanupTool(options) {
-  return tool3({
+  return tool2({
     description: "Run the test-checker cleanup pass over the repository's test files. Removes only candidates approved by a `remove` entry in `.test-checker.json` and reports the kept candidates awaiting approval. The binary owns the approval gate; the plugin never relaxes it.",
     args: {
-      paths: tool3.schema.array(tool3.schema.string()).optional(),
-      propose: tool3.schema.boolean().optional()
+      paths: tool2.schema.array(tool2.schema.string()).optional(),
+      propose: tool2.schema.boolean().optional()
     },
     execute: async (args) => {
       try {
@@ -4704,7 +4327,7 @@ function canonicalPatchMetadata(metadata, directory) {
       if (typeof mapped.type !== "string" && status !== undefined)
         mapped.type = PATCH_STATUS_TO_TYPE[status];
       if (typeof mapped.filePath !== "string" && path !== undefined) {
-        mapped.filePath = isAbsolute4(path) ? path : join5(directory, path);
+        mapped.filePath = isAbsolute3(path) ? path : join4(directory, path);
       }
       return mapped;
     })
@@ -4754,20 +4377,6 @@ var resolvedCommentConfig = {
   stripPolicy: "balanced",
   minConfidence: "low"
 };
-function asOptionalBoolean(value) {
-  return value === undefined ? undefined : asBoolean(value, false);
-}
-function subConfigInputs(options, config, key) {
-  return { options: asRecord(options?.[key]), config: asRecord(config?.[key]) };
-}
-function resolveAdapterBase(target, envPrefix, inputs) {
-  target.enabled = resolveOption(asOptionalBoolean, `${envPrefix}_ENABLED`, "enabled", inputs) ?? false;
-  target.timeoutMs = resolveOption((value) => asCount(value, 1), `${envPrefix}_TIMEOUT_MS`, "timeout_ms", inputs);
-}
-function resolveCommandAdapter(target, envPrefix, inputs) {
-  resolveAdapterBase(target, envPrefix, inputs);
-  target.command = resolveOption(asString, `${envPrefix}_COMMAND`, "command", inputs);
-}
 function resolveGuardBase(target, envPrefix, inputs, legacyEnvPrefix, defaultMinConfidence) {
   const legacy = (suffix) => legacyEnvPrefix ? [`${legacyEnvPrefix}_${suffix}`] : [];
   target.enabled = resolveOption((value) => value === undefined ? undefined : asBoolean(value, true), `${envPrefix}_ENABLED`, "enabled", inputs, legacy("ENABLED")) ?? true;
@@ -4813,8 +4422,6 @@ var resolvedTestGuard = {
   stripPolicy: "balanced",
   minConfidence: "medium"
 };
-var resolvedMutation = { enabled: false };
-var resolvedParser = { enabled: false };
 function resolveTestGuardConfiguration(config) {
   const options = asRecord(asRecord(pluginOptions)?.test_guard);
   const fromConfig = asRecord(asRecord(config)?.test_guard);
@@ -4823,8 +4430,6 @@ function resolveTestGuardConfiguration(config) {
   resolvedTestGuard.testPatterns = resolveOption(asPatterns, "TEST_GUARD_TEST_PATTERNS", "test_patterns", inputs) ?? [...DEFAULT_TEST_PATTERNS];
   resolvedTestGuard.testCommand = resolveOption(asString, "TEST_GUARD_TEST_COMMAND", "test_command", inputs);
   resolvedTestGuard.engine = resolveOption(asEngine, "TEST_GUARD_ENGINE", "engine", inputs) ?? "binary";
-  resolveCommandAdapter(resolvedMutation, "TEST_GUARD_MUTATION", subConfigInputs(options, fromConfig, "mutation"));
-  resolveCommandAdapter(resolvedParser, "TEST_GUARD_PARSER", subConfigInputs(options, fromConfig, "parser"));
   resolvedTestGuard.checks = resolveRuleConfig(DEFAULT_TEST_CHECKS, {
     envPrefix: "TEST_GUARD_",
     options,
@@ -4850,32 +4455,10 @@ async function createHooks(input, options) {
   const testGuard = createTestGuard(() => resolvedTestGuard, { memo });
   const auditTool = createGuardAuditTool({ directory: projectDirectory, getConfig: () => resolvedTestGuard });
   const cleanupTool = createGuardCleanupTool({ directory: projectDirectory, getConfig: () => resolvedTestGuard });
-  const parser = createParserAdapter({
-    directory: projectDirectory,
-    getConfig: () => resolvedParser,
-    getTestPatterns: () => resolvedTestGuard.testPatterns
-  });
-  const parseTool = createGuardParseTool(parser);
-  const mutation = createMutationAdapter({ getConfig: () => resolvedMutation });
-  const analyzers = new AnalyzerRegistry;
-  analyzers.register(createIdleAnalyzer("mutation", mutation));
-  analyzers.register(createIdleAnalyzer("parser", parser));
-  const advisories = new AdvisoryQueue;
   return {
     tool: {
       guard_audit: auditTool,
-      guard_cleanup: cleanupTool,
-      guard_parse: parseTool
-    },
-    event: async ({ event }) => {
-      if (event.type !== "session.idle")
-        return;
-      const sessionID = event.properties?.sessionID ?? "";
-      const results = await analyzers.run("idle", { tool: "", sessionID });
-      for (const result of results) {
-        if (result.note)
-          advisories.queue(result.note);
-      }
+      guard_cleanup: cleanupTool
     },
     "tool.execute.before": async (input, output) => {
       testGuard.before(input, output);
@@ -4884,7 +4467,6 @@ async function createHooks(input, options) {
     "tool.execute.after": async (input, output) => {
       await commentGuard.after(input, output);
       await testGuard.after(input, output);
-      appendAdvisories(output, advisories.consume());
     }
   };
 }
@@ -4924,30 +4506,11 @@ var CommentCheckerPlugin = Plugin.define({
         editor.add({
           name,
           description: definition.description,
-          input: tool4.schema.toJSONSchema(tool4.schema.object(definition.args)),
+          input: tool3.schema.toJSONSchema(tool3.schema.object(definition.args)),
           execute: async (args) => ({ content: await definition.execute(args) })
         });
       }
     });
-    const controller = new AbortController;
-    (async () => {
-      try {
-        for await (const event of ctx.event.subscribe({ signal: controller.signal })) {
-          if (event.type !== "session.idle")
-            continue;
-          const sessionID = event.data?.sessionID ?? "";
-          try {
-            await hooks.event?.({ event: { type: event.type, properties: { sessionID } } });
-          } catch (error) {
-            console.error("[opencode-guard-plugin] idle advisory failed:", error);
-          }
-        }
-      } catch (error) {
-        if (!controller.signal.aborted) {
-          console.error("[opencode-guard-plugin] event subscription failed:", error);
-        }
-      }
-    })();
     const listed = await ctx.command.list();
     const commands = Array.isArray(listed) ? listed : listed.data ?? [];
     const taken = new Set(commands.map((command) => command?.name).filter((name) => typeof name === "string"));
@@ -4968,7 +4531,6 @@ var CommentCheckerPlugin = Plugin.define({
         }
       });
     }
-    return () => controller.abort();
   }
 });
 var index_default = CommentCheckerPlugin;

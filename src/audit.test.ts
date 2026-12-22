@@ -25,7 +25,6 @@ function config(): ResolvedTestGuard {
     testPatterns: ["**/*.test.ts"],
     checks: {},
     maxWarningsPerFile: 0,
-    mutationEnabled: false,
   }
 }
 
@@ -95,9 +94,9 @@ test("auditTestFile maps rules to actions and confidence", () => {
   expect(empty.confidence).toBe("high")
 })
 
-test("parseCommentsXml reads line-number attributes", () => {
-  const xml = '<comments file="a.ts"><comment line-number="3">// changed this</comment></comments>'
-  expect(parseCommentsXml(xml)).toEqual([{ line: 3, text: "// changed this" }])
+test("parseCommentsXml reads line-number plus reason and severity attributes", () => {
+  const xml = '<comments file="a.ts"><comment line-number="3" reason="commented-out-code" severity="high">// changed this</comment></comments>'
+  expect(parseCommentsXml(xml)).toEqual([{ line: 3, text: "// changed this", reason: "commented-out-code", severity: "high" }])
 })
 
 test("parseCommentsXml reads number attributes", () => {
@@ -105,9 +104,11 @@ test("parseCommentsXml reads number attributes", () => {
   expect(parseCommentsXml(xml)).toEqual([{ line: 7, text: "# note" }])
 })
 
-test("classifyComment removes agent memos and keeps rationale", () => {
-  expect(classifyComment("// changed this").action).toBe("remove")
-  expect(classifyComment("// we retry because the lock is racy").action).toBe("adjust")
+test("classifyComment uses the checker's severity instead of prose word lists", () => {
+  expect(classifyComment({ text: "// x", severity: "high", reason: "commented-out-code" })).toEqual({ action: "remove", confidence: "high" })
+  expect(classifyComment({ text: "// x", severity: "medium" })).toEqual({ action: "adjust", confidence: "medium" })
+  expect(classifyComment({ text: "// x", severity: "low", reason: "unnecessary-comment" })).toEqual({ action: "remove", confidence: "low" })
+  expect(classifyComment({ text: "  " })).toEqual({ action: "remove", confidence: "high" })
 })
 
 test("auditComments uses the injected checker and rejects placeholders", async () => {

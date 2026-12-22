@@ -119,6 +119,7 @@ export interface TestEngineConfig extends RuleAnalyzerConfig {
   autoFix?: AutoFix
   stripPolicy?: StripPolicy
   directory?: string
+  timeoutMs?: number
 }
 
 // Reconstructs the hook payload the test-checker binary expects from an
@@ -239,6 +240,7 @@ export function createTestEngineAnalyzer(
             propose: strip && autoFix === "propose",
             stripPolicy: strip ? config.stripPolicy : undefined,
               minConfidence: config.minConfidence ?? "medium",
+              timeoutMs: config.timeoutMs,
             },
           )
         } catch {
