@@ -84,7 +84,7 @@ Available options (all under `comment_guard`):
 | `auto_fix` | `"off"`, `"propose"` or `"apply"` | `"off"` | Off only reports. `propose` runs the checker's removal pass with `--propose` and writes nothing. `apply` lets the checker delete what the repo config approves. See [Auto-fix](#auto-fix). |
 | `strip_policy` | `"conservative"`, `"balanced"` or `"aggressive"` | `"balanced"` | Removal tier passed to the checker as `--strip-policy`; no effect while `auto_fix` is `off`. |
 | `min_confidence` | `"low"`, `"medium"` or `"high"` | `"low"` | Confidence floor passed to `comment-checker` as `--min-confidence`: `medium` drops `unnecessary-comment` and other low-tier reasons, `high` keeps only the proven smells. |
-| `failure_notice` | `"once"`, `"always"` or `"off"` | `"once"` | How often a checker failure notice (did-not-run, stale binary, withheld notice) is shown per session. |
+| `failure_notice` | `"once"`, `"always"` or `"off"` | `"once"` | How often a checker failure notice (did-not-run or stale binary; the withheld notice is test-guard only) is shown per session. |
 | `timeout_ms` | number | `5000` | How long to wait for the CLI before ignoring it. |
 | `append_prompt` | string | unset | Opt-in text appended after the warning, keeping the default (or `custom_prompt`) message intact. |
 
@@ -115,7 +115,7 @@ accepted for the comment guard when the `COMMENT_GUARD_*` variable is unset.
 
 - Runs on the tools in `tools` (`write`, `edit`, and `apply_patch` by default).
 - If the CLI detects comments, it appends the warning message to the tool output, so the model that called the tool reads it on its next turn. Nothing is blocked. The file is rewritten only when `auto_fix` is set, and then by the checker binary, not the plugin.
-- Only comments introduced by the change are candidates: for `edit` and `apply_patch` the plugin passes the old and the new snippet, so a comment that was already on the changed lines is not reported; for `write` the plugin reads the previous on-disk content first and, when that previous content exists, skips the check when no comment line was added - rewriting a file does not re-flag the comments it already contained. When new comment lines are added, the whole new content is checked.
+- Bypass matching works on the change diff: for `edit` and `apply_patch` the plugin passes the old and the new snippet, and for `write` it reads the previous on-disk content into the preimage, so an allow marker only covers comment lines the change added. The checker is gated on the whole post-change file (`mayContainComment`): when the language is known, the file is readable and the text contains no comment opener token (`//`, `/*`, `#`, `--`, `<!--`, `{-`, `(*`, `=begin`, `"""`, `'''`), it is not spawned (`.comment-checker.json` is always checked); an unread file or unknown language fails open and spawns it. When it runs, the new content or edit snippets are passed to the checker.
 - Live warnings inspect the change only. A `--strip` pass (`auto_fix` or `guard cleanup`) is different: both binaries analyse the whole on-disk file, so with a matching `remove` entry in the repository config, already-existing approved comments or tests in that file can be removed too.
 - The `comment-checker` version is resolved from the latest GitHub release (checked at most once a day); offline it uses a cached release tag or the built-in version. The binary for that version is downloaded on demand into `~/.cache/opencode-guard-plugin/bin/<version>/` when the cache does not already have it - the exact order is listed under [Detection](#detection). A cached binary that reports a different `--version` than the resolved cache version is rejected with a warning shown once per session, instead of running comment checks through the wrong binary.
 - Inline bypass: `// comment-guard: allow <reason>` within +/-2 lines of the added comments suppresses the file's warning; file-level `// comment-guard-disable-file` suppresses it outright, including when the marker sits outside the edited snippet. The checker binary honours its own `// comment-checker: allow <class> -- <reason>` marker when it runs; the plugin does not interpret that marker. Either marker anywhere in the file or the change also blocks the removal pass (see [Auto-fix](#auto-fix)). A suppressed or warned file with markers reports them under a "Comment guard bypass recorded" footer.
@@ -198,7 +198,7 @@ mirroring how the comment guard uses the `comment-checker` binary. The binary is
 resolved from the latest GitHub release of `BaconDroid/test-checker` (checked at
 most once a day), cached under
 `~/.cache/opencode-guard-plugin/test-checker/<version>/`, and downloaded on
-demand. It is AST-grade (tree-sitter) for Python, JS/TS, Rust and Go.
+demand. It is AST-grade (tree-sitter) for every language the bundled `test-checker` build parses (35, see [Languages](https://github.com/BaconDroid/test-checker#languages)); a language without a test-body query reports no body-based findings.
 
 If the binary is unavailable (offline, unsupported platform, timeout or a
 download failure), the guard reports a did-not-run notice (`failure_notice`
@@ -383,7 +383,8 @@ takes only the proven tier, `balanced` adds the audited heuristics, and
 `mirror-implementation-test`.
 
 The flag needs a `test-checker` build that implements `--strip-policy`; 0.5.0 is
-the first release that does. A build without it drops the unknown argument and
+the first release that does (the current release is 0.6.0, and comment-checker is
+0.11.0). A build without it drops the unknown argument and
 removes every approved candidate, which is `aggressive` but not a narrower tier;
 the cleanup report names that case instead of letting it pass as the configured
 level. The binary echoes the level it applied, so a missing or different level

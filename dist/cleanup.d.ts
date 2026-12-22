@@ -30,7 +30,6 @@ export interface CleanupReport {
     skipped: string[];
     binaryAvailable: boolean;
     unsupported: boolean;
-    version?: string;
     generatedAt: string;
     stripPolicy: StripPolicy;
     reportedPolicy?: string;

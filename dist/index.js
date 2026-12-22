@@ -361,6 +361,14 @@ async function runProcess(args, options = {}) {
 
 // src/core/text.ts
 var TRUNCATED_CELL = 120;
+function appendSection(lines, heading, bullets, intro) {
+  if (bullets.length === 0)
+    return;
+  lines.push(`## ${heading}`, "");
+  if (intro)
+    lines.push(intro);
+  lines.push(...bullets, "");
+}
 function safeCodePoint(codePoint) {
   return Number.isFinite(codePoint) && codePoint >= 0 && codePoint <= 1114111 ? String.fromCodePoint(codePoint) : "\uFFFD";
 }
@@ -402,6 +410,25 @@ function testCheckerHookInput(options) {
     is_test_file: options.isTestFile,
     tool_input: options.toolInput
   };
+}
+function changeTestCheckerHookInput(change, options) {
+  const toolInput = { file_path: change.filePath };
+  let toolName;
+  if (change.isNew) {
+    toolName = "Write";
+    toolInput.content = change.newText;
+  } else {
+    toolName = "Edit";
+    toolInput.old_string = change.oldText;
+    toolInput.new_string = change.newText;
+  }
+  return testCheckerHookInput({
+    sessionID: options.sessionID,
+    toolName,
+    cwd: options.cwd,
+    isTestFile: options.isTestFile,
+    toolInput
+  });
 }
 function createBinaryResolver(spec) {
   let resolvedPath = null;
@@ -549,21 +576,34 @@ async function staleBinaryReason(binaryPath, binaryName, expectedVersion, timeou
 function didNotRunComment(reason) {
   return { hasComments: false, message: "", didNotRun: { reason } };
 }
-async function runCommentChecker(input, options = {}) {
-  const binaryPath = options.cliPath ?? getCommentCheckerPathSync();
+async function binaryPreamble(options) {
+  const { binaryPath, binaryName } = options;
   if (!binaryPath) {
-    debugLog2("comment-checker binary not found");
-    return didNotRunComment("binary not found");
+    debugLog2(`${binaryName} binary not found`);
+    return { reason: "binary not found" };
   }
   if (!existsSync2(binaryPath)) {
-    debugLog2("comment-checker binary does not exist:", binaryPath);
-    return didNotRunComment(`binary not found at ${binaryPath}`);
+    debugLog2(`${binaryName} binary does not exist:`, binaryPath);
+    return { reason: `binary not found at ${binaryPath}` };
   }
-  const stale = await staleBinaryReason(binaryPath, "comment-checker", options.expectedVersion ?? getCommentCheckerVersionFromCachePath(binaryPath), options.timeoutMs);
+  const stale = await staleBinaryReason(binaryPath, binaryName, options.expectedVersion ?? options.cacheVersion(binaryPath), options.timeoutMs);
   if (stale) {
     debugLog2(stale);
-    return didNotRunComment(stale);
+    return { reason: stale };
   }
+  return { binaryPath };
+}
+async function runCommentChecker(input, options = {}) {
+  const preamble = await binaryPreamble({
+    binaryName: "comment-checker",
+    binaryPath: options.cliPath ?? getCommentCheckerPathSync(),
+    expectedVersion: options.expectedVersion,
+    cacheVersion: getCommentCheckerVersionFromCachePath,
+    timeoutMs: options.timeoutMs
+  });
+  if ("reason" in preamble)
+    return didNotRunComment(preamble.reason);
+  const { binaryPath } = preamble;
   const jsonInput = JSON.stringify(input);
   debugLog2("running comment-checker for", input.tool_name, input.tool_input.file_path ?? "", `${jsonInput.length} bytes`);
   const args = [binaryPath];
@@ -634,20 +674,16 @@ function parseTestCheckerFindings(stderr, fallbackFile) {
   return findings.length > 0 ? findings : null;
 }
 async function runTestChecker(input, options = {}) {
-  const binaryPath = options.cliPath ?? getTestCheckerPathSync();
-  if (!binaryPath) {
-    debugLog2("test-checker binary not found");
-    return { kind: "did-not-run", reason: "binary not found" };
-  }
-  if (!existsSync2(binaryPath)) {
-    debugLog2("test-checker binary does not exist:", binaryPath);
-    return { kind: "did-not-run", reason: `binary not found at ${binaryPath}` };
-  }
-  const stale = await staleBinaryReason(binaryPath, "test-checker", options.expectedVersion ?? getTestCheckerVersionFromCachePath(binaryPath), options.timeoutMs);
-  if (stale) {
-    debugLog2(stale);
-    return { kind: "did-not-run", reason: stale };
-  }
+  const preamble = await binaryPreamble({
+    binaryName: "test-checker",
+    binaryPath: options.cliPath ?? getTestCheckerPathSync(),
+    expectedVersion: options.expectedVersion,
+    cacheVersion: getTestCheckerVersionFromCachePath,
+    timeoutMs: options.timeoutMs
+  });
+  if ("reason" in preamble)
+    return { kind: "did-not-run", reason: preamble.reason };
+  const { binaryPath } = preamble;
   const jsonInput = JSON.stringify(input);
   debugLog2("running test-checker for", input.tool_name, input.tool_input.file_path ?? "", `${jsonInput.length} bytes`);
   const args = [binaryPath, ...removalArgs(options), ...minConfidenceArgs(options)];
@@ -658,16 +694,8 @@ async function runTestChecker(input, options = {}) {
   }
   const { stdout, stderr, exitCode } = outcome;
   debugLog2("test-checker exit code:", exitCode, "stdout length:", stdout.length, "stderr length:", stderr.length);
-  if (exitCode === 0) {
-    const summary = parseCleanupSummary(stderr);
-    const withheld = parseWithheldNotice(stderr);
-    return {
-      kind: "findings",
-      findings: [],
-      ...summary ? { summary } : {},
-      ...withheld ? { withheld } : {}
-    };
-  }
+  if (exitCode === 0)
+    return findingsResult([], stderr);
   if (exitCode !== 2) {
     debugLog2("unexpected test-checker exit code:", exitCode, "stderr:", firstLine(stderr));
     const detail = firstLine(stderr);
@@ -678,6 +706,9 @@ async function runTestChecker(input, options = {}) {
     debugLog2("no parseable <finding> in test-checker stderr");
     return { kind: "did-not-run", reason: "exited with code 2 but output could not be parsed" };
   }
+  return findingsResult(findings, stderr);
+}
+function findingsResult(findings, stderr) {
   const summary = parseCleanupSummary(stderr);
   const withheld = parseWithheldNotice(stderr);
   return {
@@ -1259,18 +1290,20 @@ class CallMemo {
   store = new PendingCallStore;
   preimage(callID, filePath) {
     const entry = this.entry(callID);
-    if (entry.preimage?.filePath === filePath)
-      return entry.preimage.content;
+    entry.preimages ??= new Map;
+    if (entry.preimages.has(filePath))
+      return entry.preimages.get(filePath);
     const content = readFileIfExists(filePath);
-    entry.preimage = { filePath, content };
+    entry.preimages.set(filePath, content);
     return content;
   }
   read(key, filePath) {
     const entry = this.entry(key);
-    if (entry.disk?.filePath === filePath)
-      return entry.disk.content;
+    entry.disks ??= new Map;
+    if (entry.disks.has(filePath))
+      return entry.disks.get(filePath);
     const content = readFileIfExists(filePath);
-    entry.disk = { filePath, content };
+    entry.disks.set(filePath, content);
     return content;
   }
   changes(callID, derive) {
@@ -1291,27 +1324,14 @@ class CallMemo {
 
 // src/core/analyzer.ts
 var debugLog3 = createDebugLog("analyzer", guardDebugEnabled());
-
-class AnalyzerRegistry {
-  analyzers = [];
-  register(analyzer) {
-    this.analyzers.push(analyzer);
-  }
-  forTrigger(trigger) {
-    return this.analyzers.filter((analyzer) => analyzer.trigger === trigger);
-  }
-  async run(trigger, ctx) {
-    const results = [];
-    for (const analyzer of this.forTrigger(trigger)) {
-      try {
-        if (!analyzer.isEnabled())
-          continue;
-        results.push(await analyzer.analyze(ctx));
-      } catch (err) {
-        debugLog3(`analyzer ${analyzer.id} failed (fail-open):`, err);
-      }
-    }
-    return results;
+async function runAnalyzer(analyzer, ctx) {
+  try {
+    if (!analyzer.isEnabled())
+      return null;
+    return await analyzer.analyze(ctx);
+  } catch (err) {
+    debugLog3("analyzer failed (fail-open):", err);
+    return null;
   }
 }
 
@@ -1781,19 +1801,6 @@ var BYPASS_MATCHERS = bypassMatchers("test-guard");
 function severityFor(checks, ruleId) {
   return resolveRuleSeverity(checks, ruleId).severity;
 }
-function buildTestCheckerInput(change, ctx, isTestFile, cwd) {
-  const toolInput = { file_path: change.filePath };
-  let toolName;
-  if (change.isNew) {
-    toolName = "Write";
-    toolInput.content = change.newText;
-  } else {
-    toolName = "Edit";
-    toolInput.old_string = change.oldText;
-    toolInput.new_string = change.newText;
-  }
-  return testCheckerHookInput({ sessionID: ctx.sessionID, toolName, cwd, isTestFile, toolInput });
-}
 function excerptFromSource(change, line, fallback) {
   if (line <= 0)
     return fallback;
@@ -1817,8 +1824,6 @@ function binaryToFindings(findings, change, checks) {
 }
 function createTestEngineAnalyzer(getConfig, run = runTestChecker) {
   return {
-    id: "test-engine",
-    trigger: "after",
     isEnabled: () => getConfig().enabled,
     analyze: async (ctx) => {
       const change = ctx.change;
@@ -1835,7 +1840,11 @@ function createTestEngineAnalyzer(getConfig, run = runTestChecker) {
       try {
         const autoFix = config.autoFix ?? "off";
         const strip = autoFix !== "off" && ctx.strip !== false;
-        outcome = await run(buildTestCheckerInput(change, ctx, isTestFile && !isHarnessFile && !isConfigFile, config.directory ?? process.cwd()), {
+        outcome = await run(changeTestCheckerHookInput(change, {
+          sessionID: ctx.sessionID,
+          cwd: config.directory ?? process.cwd(),
+          isTestFile: isTestFile && !isHarnessFile && !isConfigFile
+        }), {
           strip,
           propose: strip && autoFix === "propose",
           stripPolicy: strip ? config.stripPolicy : undefined,
@@ -1878,8 +1887,7 @@ var DEFAULT_TEST_GUARD = {
 function createTestGuard(getResolved, deps = {}) {
   const budget = new GuardBudget;
   const pending = new PendingCallStore;
-  const registry = new AnalyzerRegistry;
-  registry.register(createTestEngineAnalyzer(getResolved, deps.runTestChecker));
+  const analyzer = createTestEngineAnalyzer(getResolved, deps.runTestChecker);
   const didNotRunWarned = new SessionOnce;
   const noticeWarned = new SessionOnce;
   const unknownRuleWarned = new SessionOnce;
@@ -1945,7 +1953,7 @@ function createTestGuard(getResolved, deps = {}) {
         const memoKey = callMemoKey(input.sessionID, input.callID, toolLower);
         for (const change of changes) {
           const diskText = toolLower === "write" ? change.newText : memo ? memo.read(memoKey, change.filePath) : readFileIfExists(change.filePath);
-          const results = await registry.run("after", {
+          const result = await runAnalyzer(analyzer, {
             tool: input.tool,
             sessionID: input.sessionID,
             change,
@@ -1954,7 +1962,7 @@ function createTestGuard(getResolved, deps = {}) {
           const changeFindings = [];
           const changeBypasses = [];
           const diskDisabled = toolLower !== "write" && contentHasDisableMarker(diskText, PLUGIN_MARKERS);
-          for (const result of results) {
+          if (result) {
             if (result.findings && !diskDisabled)
               changeFindings.push(...result.findings);
             if (result.bypasses)
@@ -2076,8 +2084,6 @@ function isCheckedPath(filePath, paths) {
 }
 function createCommentBinaryAnalyzer(getConfig, run = runCommentChecker, resolvePath = getCommentCheckerPath) {
   return {
-    id: "comment-binary",
-    trigger: "after",
     isEnabled: () => getConfig().enabled,
     analyze: async (ctx) => {
       const config = getConfig();
@@ -2110,8 +2116,7 @@ function createCommentBinaryAnalyzer(getConfig, run = runCommentChecker, resolve
 function createCommentGuard(getConfig, deps = {}) {
   const pendingCalls = new PendingCallStore;
   const budget = new GuardBudget;
-  const registry = new AnalyzerRegistry;
-  registry.register(createCommentBinaryAnalyzer(getConfig, deps.runCheck, deps.resolvePath));
+  const analyzer = createCommentBinaryAnalyzer(getConfig, deps.runCheck, deps.resolvePath);
   const didNotRunWarned = new SessionOnce;
   const memo = deps.memo;
   function warnDidNotRun(sessionID, output, reason) {
@@ -2138,16 +2143,15 @@ function createCommentGuard(getConfig, deps = {}) {
         debugLog5("warning budget spent for", filePath);
         return;
       }
-      const results = await registry.run("after", {
+      const result = await runAnalyzer(analyzer, {
         tool: toolName,
         sessionID,
         args: toolInput,
         strip: bypass.notes.length === 0 && !contentHasBypass(diskText, REMOVAL_BLOCKING_MARKERS)
       });
-      const didNotRun = results.find((result) => result.didNotRun !== undefined)?.didNotRun;
-      if (didNotRun !== undefined)
-        warnDidNotRun(sessionID, output, didNotRun);
-      const message = renderAnalyzerResults(results, { appendPrompt });
+      if (result?.didNotRun !== undefined)
+        warnDidNotRun(sessionID, output, result.didNotRun);
+      const message = renderAnalyzerResults(result ? [result] : [], { appendPrompt });
       if (message.length > 0) {
         budget.record(sessionID, COMMENT_RULE, filePath);
         appendGuardMessage(output, message);
@@ -2521,19 +2525,9 @@ function renderAudit(report, format = "markdown") {
     }
     lines.push("");
   }
-  if (report.skipped.length > 0) {
-    lines.push("## Skipped");
-    lines.push("");
-    for (const skipped of report.skipped)
-      lines.push(`- ${skipped}`);
-    lines.push("");
-  }
+  appendSection(lines, "Skipped", report.skipped.map((skipped) => `- ${skipped}`));
+  appendSection(lines, "Did not run", report.didNotRun.map((reason) => `- ${reason}`));
   if (report.didNotRun.length > 0) {
-    lines.push("## Did not run");
-    lines.push("");
-    for (const reason of report.didNotRun)
-      lines.push(`- ${reason}`);
-    lines.push("");
     lines.push("Nothing below is evidence of a clean file: the check never ran.");
     lines.push("");
   }
@@ -2635,13 +2629,11 @@ var GUARD_AUDIT_COMMAND = {
 
 // src/cleanup.ts
 import { tool as tool2 } from "@opencode-ai/plugin";
-import { spawnSync } from "child_process";
 import { existsSync as existsSync4, readFileSync as readFileSync4 } from "fs";
 import { relative as relative3 } from "path";
 var CLEANUP_TIMEOUT_MS = 30000;
 var SUMMARY_MARKER = "[test-checker] cleanup pass";
 var SUMMARY_LINE = /\[test-checker\] cleanup pass(?: \(([a-z]+)\))?:/;
-var STRIP_CAPABLE_VERSION = [0, 4, 0];
 var REMOVED_LINE = /^\s+(?:removed|proposed): (.+) \[([^\]]+)\]\s*$/;
 var KEPT_LINE = /^\s+kept awaiting approval: (.+) \[([^\]]+)\]\s*$/;
 var NOTE_LINE = /^\s+note: (.+)\s*$/;
@@ -2720,23 +2712,6 @@ async function resolveBinary(cliPath) {
 }
 function display2(filePath, directory) {
   return relative3(directory, filePath) || filePath;
-}
-function readVersion(binaryPath) {
-  const result = spawnSync(binaryPath, ["--version"], { encoding: "utf8", timeout: 5000 });
-  if (result.error || typeof result.stdout !== "string")
-    return;
-  const match = /(\d+)\.(\d+)\.(\d+)/.exec(result.stdout);
-  return match ? match[0] : undefined;
-}
-function meetsVersion(version, floor) {
-  const parts = version.split(".").map(Number);
-  for (let index = 0;index < floor.length; index += 1) {
-    const have = parts[index] ?? 0;
-    const need = floor[index] ?? 0;
-    if (have !== need)
-      return have > need;
-  }
-  return true;
 }
 async function collectCleanup(options, deps = {}) {
   const directory = options.directory;
@@ -2829,14 +2804,12 @@ async function collectCleanup(options, deps = {}) {
   }
   const missingSummary = files.length > 0 && files.every((file) => !file.summary && !file.error);
   const reportedPolicy = files.find((file) => file.policy)?.policy;
-  const version = missingSummary ? readVersion(binaryPath) : undefined;
   return {
     directory,
     files,
     skipped,
     binaryAvailable: true,
     unsupported: missingSummary,
-    version,
     generatedAt: new Date().toISOString(),
     stripPolicy: policy,
     ...reportedPolicy ? { reportedPolicy } : {},
@@ -2852,13 +2825,6 @@ function renderCleanup(report) {
   const removed = report.files.reduce((count, file) => count + file.removed.length, 0);
   const kept = report.files.reduce((count, file) => count + file.kept.length, 0);
   if (!report.binaryAvailable) {
-    if (report.unsupported && report.version !== undefined) {
-      const belowFloor = !meetsVersion(report.version, STRIP_CAPABLE_VERSION);
-      lines.push(belowFloor ? `test-checker ${report.version} predates \`--strip\`; install test-checker ${STRIP_CAPABLE_VERSION.join(".")} or newer. Nothing was rewritten.` : `test-checker ${report.version} did not report a cleanup pass; nothing was rewritten.`);
-      appendSkipped(lines, report.skipped);
-      return lines.join(`
-`);
-    }
     lines.push("No test-checker binary available; nothing was checked or rewritten.");
     appendSkipped(lines, report.skipped);
     return lines.join(`
@@ -2898,26 +2864,10 @@ function renderCleanup(report) {
   }
   const errors = report.files.filter((file) => file.error);
   const noSummary = report.files.filter((file) => !file.summary && !file.error);
-  for (const section of [
-    { heading: "Notes", bullets: report.files.filter((file) => file.note).map((file) => `- \`${file.display}\`: ${file.note}`) },
-    { heading: "Files that could not be cleaned", bullets: errors.map((file) => `- \`${file.display}\`: ${file.error}`) },
-    {
-      heading: "No cleanup summary",
-      intro: "These files got no cleanup summary from the binary, which happens when it predates `--strip`. Nothing was rewritten.",
-      bullets: noSummary.map((file) => `- \`${file.display}\``)
-    },
-    {
-      heading: "Warnings",
-      bullets: report.files.filter((file) => file.warning).map((file) => `- \`${file.display}\`: warning: ${file.warning}`)
-    }
-  ]) {
-    if (section.bullets.length === 0)
-      continue;
-    lines.push(`## ${section.heading}`, "");
-    if (section.intro)
-      lines.push(section.intro);
-    lines.push(...section.bullets, "");
-  }
+  appendSection(lines, "Notes", report.files.filter((file) => file.note).map((file) => `- \`${file.display}\`: ${file.note}`));
+  appendSection(lines, "Files that could not be cleaned", errors.map((file) => `- \`${file.display}\`: ${file.error}`));
+  appendSection(lines, "No cleanup summary", noSummary.map((file) => `- \`${file.display}\``), "These files got no cleanup summary from the binary, which happens when it predates `--strip`. Nothing was rewritten.");
+  appendSection(lines, "Warnings", report.files.filter((file) => file.warning).map((file) => `- \`${file.display}\`: warning: ${file.warning}`));
   if (removed === 0 && kept === 0 && errors.length === 0 && noSummary.length === 0) {
     lines.push("No cleanup candidates. Nothing to clean up.");
   }

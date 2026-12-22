@@ -6,9 +6,9 @@ import { readFileIfExists, type ExtractedChange } from "./diff"
 import { PendingCallStore } from "./pending"
 
 interface MemoEntry {
-  preimage?: { filePath: string; content: string | undefined }
+  preimages?: Map<string, string | undefined>
   changes?: ExtractedChange[]
-  disk?: { filePath: string; content: string | undefined }
+  disks?: Map<string, string | undefined>
 }
 
 export function callMemoKey(sessionID: string, callID: string, tool: string): string {
@@ -20,17 +20,19 @@ export class CallMemo {
 
   preimage(callID: string, filePath: string): string | undefined {
     const entry = this.entry(callID)
-    if (entry.preimage?.filePath === filePath) return entry.preimage.content
+    entry.preimages ??= new Map()
+    if (entry.preimages.has(filePath)) return entry.preimages.get(filePath)
     const content = readFileIfExists(filePath)
-    entry.preimage = { filePath, content }
+    entry.preimages.set(filePath, content)
     return content
   }
 
   read(key: string, filePath: string): string | undefined {
     const entry = this.entry(key)
-    if (entry.disk?.filePath === filePath) return entry.disk.content
+    entry.disks ??= new Map()
+    if (entry.disks.has(filePath)) return entry.disks.get(filePath)
     const content = readFileIfExists(filePath)
-    entry.disk = { filePath, content }
+    entry.disks.set(filePath, content)
     return content
   }
 

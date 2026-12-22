@@ -4,7 +4,7 @@
 
 import { APPLY_PATCH_TOOL_NAME, DEFAULT_CLI_TIMEOUT_MS, DEFAULT_DEDUP_WINDOW_MS } from "../../constants"
 import { commentHookInput, getCommentCheckerPath, runCommentChecker, type RunOptions } from "../../cli"
-import { AnalyzerRegistry, type Analyzer } from "../../core/analyzer"
+import { runAnalyzer, type Analyzer } from "../../core/analyzer"
 import { GuardBudget } from "../../core/budget"
 import { applyBypass, bypassMatchers, type Bypass } from "../../core/bypass"
 import { callMemoKey, type CallMemo } from "../../core/call-memo"
@@ -116,8 +116,6 @@ export function createCommentBinaryAnalyzer(
   resolvePath: CommentCheckerPathResolver = getCommentCheckerPath,
 ): Analyzer {
   return {
-    id: "comment-binary",
-    trigger: "after",
     isEnabled: () => getConfig().enabled,
     analyze: async ctx => {
       const config = getConfig()
@@ -162,8 +160,7 @@ export function createCommentGuard(
 ): CommentGuard {
   const pendingCalls = new PendingCallStore<PendingToolCall>()
   const budget = new GuardBudget()
-  const registry = new AnalyzerRegistry()
-  registry.register(createCommentBinaryAnalyzer(getConfig, deps.runCheck, deps.resolvePath))
+  const analyzer = createCommentBinaryAnalyzer(getConfig, deps.runCheck, deps.resolvePath)
   // One "did not run" warning per session, independent of the finding budget.
   const didNotRunWarned = new SessionOnce()
   const memo = deps.memo
@@ -202,16 +199,15 @@ export function createCommentGuard(
         return
       }
 
-      const results = await registry.run("after", {
+      const result = await runAnalyzer(analyzer, {
         tool: toolName,
         sessionID,
         args: toolInput as Record<string, unknown>,
         strip: bypass.notes.length === 0 && !contentHasBypass(diskText, REMOVAL_BLOCKING_MARKERS),
       })
-      const didNotRun = results.find(result => result.didNotRun !== undefined)?.didNotRun
-      if (didNotRun !== undefined) warnDidNotRun(sessionID, output, didNotRun)
+      if (result?.didNotRun !== undefined) warnDidNotRun(sessionID, output, result.didNotRun)
 
-      const message = renderAnalyzerResults(results, { appendPrompt })
+      const message = renderAnalyzerResults(result ? [result] : [], { appendPrompt })
       if (message.length > 0) {
         budget.record(sessionID, COMMENT_RULE, filePath)
         appendGuardMessage(output, message)

@@ -2,7 +2,7 @@
 // `tool.execute.before` (block) and `tool.execute.after` (warn) hooks.
 
 import { APPLY_PATCH_TOOL_NAME, DEFAULT_DEDUP_WINDOW_MS } from "../constants"
-import { AnalyzerRegistry, type TestCheckerRunner } from "./analyzer"
+import { runAnalyzer, type TestCheckerRunner } from "./analyzer"
 import { GuardBudget } from "./budget"
 import { bypassMatchers, type Bypass } from "./bypass"
 import { callMemoKey, type CallMemo } from "./call-memo"
@@ -54,8 +54,7 @@ export function createTestGuard(
 ): TestGuard {
   const budget = new GuardBudget()
   const pending = new PendingCallStore<PendingToolCall>()
-  const registry = new AnalyzerRegistry()
-  registry.register(createTestEngineAnalyzer(getResolved, deps.runTestChecker))
+  const analyzer = createTestEngineAnalyzer(getResolved, deps.runTestChecker)
   // One "did not run" warning per session, independent of the finding budget.
   const didNotRunWarned = new SessionOnce()
   const noticeWarned = new SessionOnce()
@@ -138,7 +137,7 @@ export function createTestGuard(
               : memo
                 ? memo.read(memoKey, change.filePath)
                 : readFileIfExists(change.filePath)
-          const results = await registry.run("after", {
+          const result = await runAnalyzer(analyzer, {
             tool: input.tool,
             sessionID: input.sessionID,
             change,
@@ -149,7 +148,7 @@ export function createTestGuard(
           const changeFindings: Finding[] = []
           const changeBypasses: Bypass[] = []
           const diskDisabled = toolLower !== "write" && contentHasDisableMarker(diskText, PLUGIN_MARKERS)
-          for (const result of results) {
+          if (result) {
             if (result.findings && !diskDisabled) changeFindings.push(...result.findings)
             if (result.bypasses) changeBypasses.push(...result.bypasses)
             if (result.didNotRun !== undefined) didNotRun ??= result.didNotRun

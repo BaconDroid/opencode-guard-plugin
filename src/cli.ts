@@ -17,6 +17,7 @@ import { runProcess } from "./core/runner"
 import { createDebugLog, commentDebugEnabled } from "./core/debug"
 import { decodeXml, parseXmlAttributes } from "./core/text"
 import type { MinConfidence, StripPolicy } from "./core/config"
+import type { ExtractedChange } from "./core/diff"
 import { COMMENT_CHECKER_EVENT } from "./constants"
 import type { CheckResult, HookInput, TestCheckerFinding, TestCheckerResult } from "./types"
 
@@ -56,6 +57,29 @@ export function testCheckerHookInput(options: {
     is_test_file: options.isTestFile,
     tool_input: options.toolInput,
   }
+}
+
+export function changeTestCheckerHookInput(
+  change: Pick<ExtractedChange, "filePath" | "isNew" | "oldText" | "newText">,
+  options: { sessionID: string; cwd: string; isTestFile: boolean },
+): HookInput {
+  const toolInput: HookInput["tool_input"] = { file_path: change.filePath }
+  let toolName: string
+  if (change.isNew) {
+    toolName = "Write"
+    toolInput.content = change.newText
+  } else {
+    toolName = "Edit"
+    toolInput.old_string = change.oldText
+    toolInput.new_string = change.newText
+  }
+  return testCheckerHookInput({
+    sessionID: options.sessionID,
+    toolName,
+    cwd: options.cwd,
+    isTestFile: options.isTestFile,
+    toolInput,
+  })
 }
 
 interface BinaryResolverSpec {
@@ -280,29 +304,45 @@ function didNotRunComment(reason: string): CheckResult {
   return { hasComments: false, message: "", didNotRun: { reason } }
 }
 
-export async function runCommentChecker(input: HookInput, options: RunOptions = {}): Promise<CheckResult> {
-  const binaryPath = options.cliPath ?? getCommentCheckerPathSync()
-
+async function binaryPreamble(options: {
+  binaryName: string
+  binaryPath: string | null
+  expectedVersion?: string
+  cacheVersion: (binaryPath: string) => string | null
+  timeoutMs?: number
+}): Promise<{ binaryPath: string } | { reason: string }> {
+  const { binaryPath, binaryName } = options
   if (!binaryPath) {
-    debugLog("comment-checker binary not found")
-    return didNotRunComment("binary not found")
+    debugLog(`${binaryName} binary not found`)
+    return { reason: "binary not found" }
   }
-
   if (!existsSync(binaryPath)) {
-    debugLog("comment-checker binary does not exist:", binaryPath)
-    return didNotRunComment(`binary not found at ${binaryPath}`)
+    debugLog(`${binaryName} binary does not exist:`, binaryPath)
+    return { reason: `binary not found at ${binaryPath}` }
   }
-
   const stale = await staleBinaryReason(
     binaryPath,
-    "comment-checker",
-    options.expectedVersion ?? getCommentCheckerVersionFromCachePath(binaryPath),
+    binaryName,
+    options.expectedVersion ?? options.cacheVersion(binaryPath),
     options.timeoutMs,
   )
   if (stale) {
     debugLog(stale)
-    return didNotRunComment(stale)
+    return { reason: stale }
   }
+  return { binaryPath }
+}
+
+export async function runCommentChecker(input: HookInput, options: RunOptions = {}): Promise<CheckResult> {
+  const preamble = await binaryPreamble({
+    binaryName: "comment-checker",
+    binaryPath: options.cliPath ?? getCommentCheckerPathSync(),
+    expectedVersion: options.expectedVersion,
+    cacheVersion: getCommentCheckerVersionFromCachePath,
+    timeoutMs: options.timeoutMs,
+  })
+  if ("reason" in preamble) return didNotRunComment(preamble.reason)
+  const { binaryPath } = preamble
 
   const jsonInput = JSON.stringify(input)
   debugLog("running comment-checker for", input.tool_name, input.tool_input.file_path ?? "", `${jsonInput.length} bytes`)
@@ -403,28 +443,15 @@ export function parseTestCheckerFindings(stderr: string, fallbackFile?: string):
 //   spawn/ENOENT/timeout/other exit -> did-not-run, so the caller can say so
 //                           instead of reporting a silent "no findings"
 export async function runTestChecker(input: HookInput, options: RunTestOptions = {}): Promise<TestCheckerResult> {
-  const binaryPath = options.cliPath ?? getTestCheckerPathSync()
-
-  if (!binaryPath) {
-    debugLog("test-checker binary not found")
-    return { kind: "did-not-run", reason: "binary not found" }
-  }
-
-  if (!existsSync(binaryPath)) {
-    debugLog("test-checker binary does not exist:", binaryPath)
-    return { kind: "did-not-run", reason: `binary not found at ${binaryPath}` }
-  }
-
-  const stale = await staleBinaryReason(
-    binaryPath,
-    "test-checker",
-    options.expectedVersion ?? getTestCheckerVersionFromCachePath(binaryPath),
-    options.timeoutMs,
-  )
-  if (stale) {
-    debugLog(stale)
-    return { kind: "did-not-run", reason: stale }
-  }
+  const preamble = await binaryPreamble({
+    binaryName: "test-checker",
+    binaryPath: options.cliPath ?? getTestCheckerPathSync(),
+    expectedVersion: options.expectedVersion,
+    cacheVersion: getTestCheckerVersionFromCachePath,
+    timeoutMs: options.timeoutMs,
+  })
+  if ("reason" in preamble) return { kind: "did-not-run", reason: preamble.reason }
+  const { binaryPath } = preamble
 
   const jsonInput = JSON.stringify(input)
   debugLog("running test-checker for", input.tool_name, input.tool_input.file_path ?? "", `${jsonInput.length} bytes`)
@@ -439,16 +466,7 @@ export async function runTestChecker(input: HookInput, options: RunTestOptions =
   const { stdout, stderr, exitCode } = outcome
   debugLog("test-checker exit code:", exitCode, "stdout length:", stdout.length, "stderr length:", stderr.length)
 
-  if (exitCode === 0) {
-    const summary = parseCleanupSummary(stderr)
-    const withheld = parseWithheldNotice(stderr)
-    return {
-      kind: "findings",
-      findings: [],
-      ...(summary ? { summary } : {}),
-      ...(withheld ? { withheld } : {}),
-    }
-  }
+  if (exitCode === 0) return findingsResult([], stderr)
   if (exitCode !== 2) {
     debugLog("unexpected test-checker exit code:", exitCode, "stderr:", firstLine(stderr))
     const detail = firstLine(stderr)
@@ -460,6 +478,10 @@ export async function runTestChecker(input: HookInput, options: RunTestOptions =
     debugLog("no parseable <finding> in test-checker stderr")
     return { kind: "did-not-run", reason: "exited with code 2 but output could not be parsed" }
   }
+  return findingsResult(findings, stderr)
+}
+
+function findingsResult(findings: TestCheckerFinding[], stderr: string): TestCheckerResult {
   const summary = parseCleanupSummary(stderr)
   const withheld = parseWithheldNotice(stderr)
   return {

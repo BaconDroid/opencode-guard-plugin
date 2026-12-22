@@ -1,4 +1,5 @@
 import type { MinConfidence, StripPolicy } from "./core/config";
+import type { ExtractedChange } from "./core/diff";
 import type { CheckResult, HookInput, TestCheckerFinding, TestCheckerResult } from "./types";
 export declare function commentHookInput(options: {
     sessionID: string;
@@ -12,6 +13,11 @@ export declare function testCheckerHookInput(options: {
     cwd: string;
     isTestFile: boolean;
     toolInput: HookInput["tool_input"];
+}): HookInput;
+export declare function changeTestCheckerHookInput(change: Pick<ExtractedChange, "filePath" | "isNew" | "oldText" | "newText">, options: {
+    sessionID: string;
+    cwd: string;
+    isTestFile: boolean;
 }): HookInput;
 export declare function getCommentCheckerPath(): Promise<string | null>;
 export declare function getCommentCheckerPathSync(): string | null;
