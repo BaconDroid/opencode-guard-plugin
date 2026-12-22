@@ -72,7 +72,6 @@ type BeforeInput = { tool: string; sessionID: string; callID: string }
 type AfterOutput = { title: string; output: string; metadata: unknown }
 
 interface CommentCheckerHooks {
-  event?: (input: { event: { type: string } }) => Promise<void>
   tool?: Record<string, unknown>
   "tool.execute.before": (input: BeforeInput, output: { args: Record<string, unknown> }) => Promise<void>
   "tool.execute.after": (input: BeforeInput, output: AfterOutput) => Promise<void>
@@ -105,9 +104,6 @@ function createHost(options?: unknown, existingCommands: { name: string; descrip
   const tools: any[] = []
   const commands: any[] = []
   const prompts: any[] = []
-  const idles: string[] = []
-  let wake: (() => void) | undefined
-  let subscribeCalls = 0
 
   const ctx = {
     location: { directory: process.cwd() },
@@ -143,24 +139,6 @@ function createHost(options?: unknown, existingCommands: { name: string; descrip
         return { dispose: async () => {} }
       },
     },
-    event: {
-      subscribe: (subscribeOptions?: { signal?: AbortSignal }) => {
-        subscribeCalls += 1
-        const signal = subscribeOptions?.signal
-        return (async function* () {
-          while (!signal?.aborted) {
-            if (idles.length === 0) {
-              await new Promise<void>(resolve => {
-                wake = resolve
-                signal?.addEventListener("abort", () => resolve(), { once: true })
-              })
-              continue
-            }
-            yield { type: "session.idle", data: { sessionID: idles.shift() } }
-          }
-        })()
-      },
-    },
   }
 
   return {
@@ -171,21 +149,16 @@ function createHost(options?: unknown, existingCommands: { name: string; descrip
     prompts,
     before: (event: any) => hooks["execute.before"]!(event),
     after: (event: any) => hooks["execute.after"]!(event),
-    subscribeCalls: () => subscribeCalls,
-    pushIdle: (sessionID: string) => {
-      idles.push(sessionID)
-      wake?.()
-    },
   }
 }
 
 async function newV2Session(
   options?: unknown,
   existingCommands?: { name: string; description?: string }[],
-): Promise<{ cleanup: (() => void) | void } & ReturnType<typeof createHost>> {
+): Promise<ReturnType<typeof createHost>> {
   const host = createHost(options, existingCommands)
-  const cleanup = await (CommentCheckerPlugin as any).setup(host.ctx)
-  return { ...host, cleanup }
+  await (CommentCheckerPlugin as any).setup(host.ctx)
+  return host
 }
 
 async function cliInvocations(): Promise<Invocation[]> {
@@ -903,7 +876,6 @@ test("registers the guard tools", async () => {
   const hooks = await newSession()
   expect(hooks.tool!.guard_audit).toBeDefined()
   expect(hooks.tool!.guard_cleanup).toBeDefined()
-  expect(hooks.tool!.guard_parse).toBeDefined()
 })
 
 test("default export is a v2 plugin definition", () => {
@@ -917,35 +889,27 @@ test("registers the guard tools on the v2 tool domain", async () => {
   expect(host.tools.map(tool => tool.name)).toEqual([
     "guard_audit",
     "guard_cleanup",
-    "guard_parse",
   ])
   for (const tool of host.tools) {
     expect(tool.input).toMatchObject({ type: "object" })
     expect(typeof tool.execute).toBe("function")
   }
-
-  const parser = host.tools.find(tool => tool.name === "guard_parse")!
-  await expect(parser.execute({})).resolves.toMatchObject({ content: expect.stringContaining("disabled") })
-  host.cleanup?.()
 })
 
 test("registers the guard commands without overwriting existing commands", async () => {
   const host = await newV2Session(undefined, [{ name: "build", description: "build it" }])
   expect(host.commands.map(command => command.name)).toEqual(["guard-audit", "guard-cleanup"])
   expect(host.existingCommands).toEqual([{ name: "build", description: "build it" }])
-  host.cleanup?.()
 })
 
 test("leaves an existing /guard-audit command alone", async () => {
   const host = await newV2Session(undefined, [{ name: "guard-audit", description: "mine" }])
   expect(host.commands.map(command => command.name)).toEqual(["guard-cleanup"])
-  host.cleanup?.()
 })
 
 test("leaves an existing /guard-cleanup command alone", async () => {
   const host = await newV2Session(undefined, [{ name: "guard-cleanup", description: "mine" }])
   expect(host.commands.map(command => command.name)).toEqual(["guard-audit"])
-  host.cleanup?.()
 })
 
 test("registers neither guard command when both already exist", async () => {
@@ -954,7 +918,6 @@ test("registers neither guard command when both already exist", async () => {
     { name: "guard-cleanup", description: "mine" },
   ])
   expect(host.commands).toHaveLength(0)
-  host.cleanup?.()
 })
 
 test("the /guard-audit command prompts the session with the audit template", async () => {
@@ -965,7 +928,6 @@ test("the /guard-audit command prompts the session with the audit template", asy
   expect(host.prompts).toHaveLength(1)
   expect(host.prompts[0]).toMatchObject({ sessionID: "session-audit", delivery: "steer" })
   expect(host.prompts[0].text).toContain("guard_audit")
-  host.cleanup?.()
 })
 
 test("the /guard-cleanup command prompts the session with the cleanup template", async () => {
@@ -977,7 +939,6 @@ test("the /guard-cleanup command prompts the session with the cleanup template",
   expect(host.prompts[0]).toMatchObject({ sessionID: "session-cleanup", delivery: "steer" })
   expect(host.prompts[0].text).toContain("guard_cleanup")
   expect(host.prompts[0].text).toContain(".test-checker.json")
-  host.cleanup?.()
 })
 
 test("v2 execute.after appends the warning to result.content", async () => {
@@ -1003,7 +964,6 @@ test("v2 execute.after appends the warning to result.content", async () => {
   const calls = await cliInvocations()
   expect(calls).toHaveLength(1)
   expect(calls[0]!.input.tool_input.file_path).toBe("/tmp/v2-file.ts")
-  host.cleanup?.()
 })
 
 test("v2 execute.after maps the patch tool name and file metadata to the guard contract", async () => {
@@ -1040,27 +1000,6 @@ test("v2 execute.after maps the patch tool name and file metadata to the guard c
   expect(calls).toHaveLength(1)
   expect(calls[0]!.input.tool_input.file_path.endsWith("src/a.ts")).toBe(true)
   expect(calls[0]!.input.tool_name).toBe("apply_patch")
-  host.cleanup?.()
-})
-
-test("v2 session.idle events reach the idle analyzers without touching a later result", async () => {
-  const host = await newV2Session({ comment_checker: { tools: ["none"] } })
-  expect(host.subscribeCalls()).toBe(1)
-  host.pushIdle("session-idle")
-
-  const event: any = {
-    tool: "bash",
-    sessionID: "session-idle",
-    agent: "build",
-    messageID: "message-idle",
-    id: "v2-idle-1",
-    input: { command: "true" },
-    status: "completed",
-    result: { content: [{ type: "text", text: "bash output" }], metadata: undefined },
-  }
-  await host.after(event)
-  expect(event.result.content).toEqual([{ type: "text", text: "bash output" }])
-  host.cleanup?.()
 })
 
 test("test guard warns on a focused test without clobbering the output", async () => {
@@ -1091,20 +1030,6 @@ test("restricts the test guard to the configured tools", async () => {
   })
   await hooks["tool.execute.after"]({ tool: "write", sessionID: "s", callID: "tg-tools-w" }, writeResult)
   expect(writeResult.output).toContain("skip-focus-added")
-})
-
-test("event hook ignores session.idle when mutation is disabled", async () => {
-  const hooks = await newSession({ comment_checker: { tools: ["none"] } })
-  await expect(hooks.event?.({ event: { type: "session.idle" } })).resolves.toBeUndefined()
-})
-
-test("session.idle with disabled analyzers queues no advisory note", async () => {
-  const hooks = await newSession({ comment_checker: { tools: ["none"] } })
-  await hooks.event?.({ event: { type: "session.idle" } })
-
-  const output = writeOutput("bash output")
-  await hooks["tool.execute.after"]({ tool: "bash", sessionID: "s", callID: "idle-note" }, output)
-  expect(output.output).toBe("bash output")
 })
 
 test("test guard after hook never throws on malformed metadata", async () => {

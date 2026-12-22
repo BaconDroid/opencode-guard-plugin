@@ -17,17 +17,11 @@ import {
   asTools,
   resolveOption,
   resolveRuleConfig,
-  type CommandAdapterConfig,
   type GuardBaseConfig,
   type ResolveInputs,
 } from "./core/config"
 import { CallMemo } from "./core/call-memo"
 import { createTestGuard, type ResolvedTestGuard } from "./core/dispatch"
-import { AdvisoryQueue, appendAdvisories } from "./core/advisory-queue"
-import { AnalyzerRegistry } from "./core/analyzer"
-import { createIdleAnalyzer } from "./core/idle-advisory"
-import { createGuardParseTool, createParserAdapter, type ParserAdapterConfig } from "./core/parser-adapter"
-import { createMutationAdapter, type MutationConfig } from "./core/mutation"
 import { createCommentGuard, type ResolvedCommentConfig } from "./rules/comments"
 import { DEFAULT_TEST_PATTERNS } from "./rules/tests/patterns"
 import { buildRuleChecks } from "./rules/tests"
@@ -59,7 +53,6 @@ export interface GuardTool {
 /** The hook surface both guards are written against; unchanged from V1. */
 export interface CommentCheckerHooks {
   tool?: Record<string, GuardTool>
-  event?: (input: { event: { type: string; properties?: { sessionID?: string } } }) => Promise<void>
   "tool.execute.before"?: (input: ToolExecuteInput, output: { args: Record<string, unknown> }) => Promise<void>
   "tool.execute.after"?: (input: ToolExecuteInput, output: ToolExecuteOutput) => Promise<void>
 }
@@ -184,33 +177,6 @@ const resolvedCommentConfig: ResolvedCommentConfig = {
   minConfidence: "low",
 }
 
-function asOptionalBoolean(value: unknown): boolean | undefined {
-  return value === undefined ? undefined : asBoolean(value, false)
-}
-
-function subConfigInputs(
-  options: Record<string, unknown> | undefined,
-  config: Record<string, unknown> | undefined,
-  key: string,
-): ResolveInputs {
-  return { options: asRecord(options?.[key]), config: asRecord(config?.[key]) }
-}
-
-// `enabled` and `timeout_ms`, shared by the command adapters.
-function resolveAdapterBase(
-  target: { enabled: boolean; timeoutMs?: number },
-  envPrefix: string,
-  inputs: ResolveInputs,
-): void {
-  target.enabled = resolveOption(asOptionalBoolean, `${envPrefix}_ENABLED`, "enabled", inputs) ?? false
-  target.timeoutMs = resolveOption(value => asCount(value, 1), `${envPrefix}_TIMEOUT_MS`, "timeout_ms", inputs)
-}
-
-function resolveCommandAdapter(target: CommandAdapterConfig, envPrefix: string, inputs: ResolveInputs): void {
-  resolveAdapterBase(target, envPrefix, inputs)
-  target.command = resolveOption(asString, `${envPrefix}_COMMAND`, "command", inputs)
-}
-
 // Fields shared by both guards, resolved with the env > options > config
 // precedence.
 function resolveGuardBase(
@@ -309,10 +275,6 @@ const resolvedTestGuard: ResolvedTestGuard = {
   minConfidence: "medium",
 }
 
-const resolvedMutation: MutationConfig = { enabled: false }
-
-const resolvedParser: ParserAdapterConfig = { enabled: false }
-
 function resolveTestGuardConfiguration(config?: unknown): void {
   const options = asRecord(asRecord(pluginOptions)?.test_guard)
   const fromConfig = asRecord(asRecord(config)?.test_guard)
@@ -326,9 +288,6 @@ function resolveTestGuardConfiguration(config?: unknown): void {
   resolvedTestGuard.testCommand = resolveOption(asString, "TEST_GUARD_TEST_COMMAND", "test_command", inputs)
 
   resolvedTestGuard.engine = resolveOption(asEngine, "TEST_GUARD_ENGINE", "engine", inputs) ?? "binary"
-
-  resolveCommandAdapter(resolvedMutation, "TEST_GUARD_MUTATION", subConfigInputs(options, fromConfig, "mutation"))
-  resolveCommandAdapter(resolvedParser, "TEST_GUARD_PARSER", subConfigInputs(options, fromConfig, "parser"))
 
   resolvedTestGuard.checks = resolveRuleConfig(DEFAULT_TEST_CHECKS, {
     envPrefix: "TEST_GUARD_",
@@ -355,32 +314,11 @@ export async function createHooks(input: PluginHooksInput, options?: unknown): P
   const testGuard = createTestGuard(() => resolvedTestGuard, { memo })
   const auditTool = createGuardAuditTool({ directory: projectDirectory, getConfig: () => resolvedTestGuard })
   const cleanupTool = createGuardCleanupTool({ directory: projectDirectory, getConfig: () => resolvedTestGuard })
-  const parser = createParserAdapter({
-    directory: projectDirectory,
-    getConfig: () => resolvedParser,
-    getTestPatterns: () => resolvedTestGuard.testPatterns,
-  })
-  const parseTool = createGuardParseTool(parser)
-  const mutation = createMutationAdapter({ getConfig: () => resolvedMutation })
-
-  const analyzers = new AnalyzerRegistry()
-  analyzers.register(createIdleAnalyzer("mutation", mutation))
-  analyzers.register(createIdleAnalyzer("parser", parser))
-  const advisories = new AdvisoryQueue()
 
   return {
     tool: {
       guard_audit: auditTool,
       guard_cleanup: cleanupTool,
-      guard_parse: parseTool,
-    },
-    event: async ({ event }) => {
-      if (event.type !== "session.idle") return
-      const sessionID = event.properties?.sessionID ?? ""
-      const results = await analyzers.run("idle", { tool: "", sessionID })
-      for (const result of results) {
-        if (result.note) advisories.queue(result.note)
-      }
     },
     "tool.execute.before": async (input, output) => {
       testGuard.before(input, output)
@@ -389,7 +327,6 @@ export async function createHooks(input: PluginHooksInput, options?: unknown): P
     "tool.execute.after": async (input, output) => {
       await commentGuard.after(input, output)
       await testGuard.after(input, output)
-      appendAdvisories(output, advisories.consume())
     },
   }
 }
@@ -414,7 +351,7 @@ export const CommentCheckerPlugin = Plugin.define({
       if (event.status === "error") {
         // V2 reports a failure as a tagged error with no result to append to.
         // Synthesise the V1 error text so the guards still skip the check (and
-        // their per-call bookkeeping runs), then keep any advisory visible.
+        // their per-call bookkeeping runs), then keep any appended text visible.
         const failure = `Error: ${event.error.message}`
         const output: ToolExecuteOutput = { title: "", output: failure, metadata: {} }
         await hooks["tool.execute.after"]?.(input, output)
@@ -423,7 +360,7 @@ export const CommentCheckerPlugin = Plugin.define({
           try {
             ;(event.error as { message: string }).message += delta
           } catch {
-            // A frozen host error loses an idle advisory; never fail the hook.
+            // A frozen host error cannot receive appended text; never fail the hook.
           }
         }
         return
@@ -452,25 +389,6 @@ export const CommentCheckerPlugin = Plugin.define({
         })
       }
     })
-
-    const controller = new AbortController()
-    void (async () => {
-      try {
-        for await (const event of ctx.event.subscribe({ signal: controller.signal })) {
-          if (event.type !== "session.idle") continue
-          const sessionID = (event as { data?: { sessionID?: string } }).data?.sessionID ?? ""
-          try {
-            await hooks.event?.({ event: { type: event.type, properties: { sessionID } } })
-          } catch (error) {
-            console.error("[opencode-guard-plugin] idle advisory failed:", error)
-          }
-        }
-      } catch (error) {
-        if (!controller.signal.aborted) {
-          console.error("[opencode-guard-plugin] event subscription failed:", error)
-        }
-      }
-    })()
 
     // V1 registered `/guard-audit` by mutating the config in the `config` hook.
     // V2 has no config hook; commands are registered on the command domain, and
@@ -501,8 +419,6 @@ export const CommentCheckerPlugin = Plugin.define({
         }
       })
     }
-
-    return () => controller.abort()
   },
 })
 

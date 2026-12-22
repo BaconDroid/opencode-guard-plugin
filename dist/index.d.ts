@@ -13,14 +13,6 @@ export interface GuardTool {
 /** The hook surface both guards are written against; unchanged from V1. */
 export interface CommentCheckerHooks {
     tool?: Record<string, GuardTool>;
-    event?: (input: {
-        event: {
-            type: string;
-            properties?: {
-                sessionID?: string;
-            };
-        };
-    }) => Promise<void>;
     "tool.execute.before"?: (input: ToolExecuteInput, output: {
         args: Record<string, unknown>;
     }) => Promise<void>;

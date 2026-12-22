@@ -3,7 +3,7 @@ import type { ExtractedChange } from "./diff";
 import type { Finding } from "./feedback";
 import type { RunTestOptions } from "../cli";
 import type { HookInput, TestCheckerResult } from "../types";
-export type AnalyzerTrigger = "after" | "idle" | "on-demand";
+export type AnalyzerTrigger = "after";
 export interface AnalyzerContext {
     tool: string;
     sessionID: string;
@@ -17,7 +17,6 @@ export interface AnalyzerResult {
     bypasses?: Bypass[];
     didNotRun?: string;
     fallbackUsed?: boolean;
-    note?: string;
     summary?: string;
     notice?: string;
 }

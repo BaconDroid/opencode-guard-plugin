@@ -29,6 +29,6 @@ convention-following, non-superseded ideas; cite origin and license in code.
 | Blocking severity | The guards report, they never block or rewrite: severity is `off` or `warn`, and `guard validate-config` rejects `"block"`. |
 | Aggregate smell count / coverage gate | Smell detectors are low precision and coverage does not correlate with test effectiveness. |
 | Oracle / reference-based category | Needs a reference implementation to judge against; none is trusted. |
-| Bundled AST parser | AST precision comes from the downloaded binary or the user-provided parser adapter; bundling a parser is a dependency and a runtime cost the advisory guard does not earn. |
+| Bundled AST parser | AST precision comes from the downloaded binary; bundling a parser is a dependency and a runtime cost the advisory guard does not earn. |
 | Model call of any kind | Listed under "Never shared" in `docs/design-constraints.md`: the guard must not call out to a model. |
 | Java support | Unsupported; other unsupported languages are ignored rather than matched with unvalidated rules. |

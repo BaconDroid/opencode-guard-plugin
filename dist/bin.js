@@ -2704,18 +2704,6 @@ function validateTestGuard(record, path, errors) {
   if (record.append_prompt !== undefined && asString(record.append_prompt) === undefined) {
     errors.push(`${path}.append_prompt must be a non-empty string`);
   }
-  if (record.mutation !== undefined) {
-    if (!isRecord(record.mutation))
-      errors.push(`${path}.mutation must be an object`);
-    else
-      validateMutation(record.mutation, `${path}.mutation`, errors);
-  }
-  if (record.parser !== undefined) {
-    if (!isRecord(record.parser))
-      errors.push(`${path}.parser must be an object`);
-    else
-      validateParser(record.parser, `${path}.parser`, errors);
-  }
   rejectUnknown(record, [
     "enabled",
     "test_patterns",
@@ -2727,34 +2715,12 @@ function validateTestGuard(record, path, errors) {
     "append_prompt",
     "tools",
     "engine",
-    "mutation",
-    "parser",
     "timeout_ms",
     "auto_fix",
     "strip_policy",
     "min_confidence",
     "failure_notice"
   ], path, errors);
-}
-function validateMutation(record, path, errors) {
-  if (record.enabled !== undefined && typeof record.enabled !== "boolean")
-    errors.push(`${path}.enabled must be a boolean`);
-  if (record.command !== undefined && asString(record.command) === undefined)
-    errors.push(`${path}.command must be a non-empty string`);
-  if (record.timeout_ms !== undefined && asCount(record.timeout_ms, 1) === undefined) {
-    errors.push(`${path}.timeout_ms must be an integer >= 1`);
-  }
-  rejectUnknown(record, ["enabled", "command", "timeout_ms"], path, errors);
-}
-function validateParser(record, path, errors) {
-  if (record.enabled !== undefined && typeof record.enabled !== "boolean")
-    errors.push(`${path}.enabled must be a boolean`);
-  if (record.command !== undefined && asString(record.command) === undefined)
-    errors.push(`${path}.command must be a non-empty string`);
-  if (record.timeout_ms !== undefined && asCount(record.timeout_ms, 1) === undefined) {
-    errors.push(`${path}.timeout_ms must be an integer >= 1`);
-  }
-  rejectUnknown(record, ["enabled", "command", "timeout_ms"], path, errors);
 }
 function rejectUnknown(record, known, path, errors) {
   for (const key of Object.keys(record)) {
@@ -2800,14 +2766,9 @@ function detectTestCommand(directory) {
 }
 
 // src/audit.ts
-import { tool as tool2 } from "@opencode-ai/plugin";
+import { tool } from "@opencode-ai/plugin";
 import { readdirSync as readdirSync2, statSync } from "fs";
 import { isAbsolute as isAbsolute3, join as join4, relative as relative3, sep as sep2 } from "path";
-
-// src/core/idle-advisory.ts
-import { tool } from "@opencode-ai/plugin";
-
-// src/audit.ts
 var EXCLUDED_DIRS = new Set(["node_modules", ".git", "dist", "build", "vendor", ".cache", "coverage"]);
 var SECRET_PATTERNS = [/(?:^|\/)\.env(?:\.|$)/, /\.pem$/, /\.key$/, /(?:^|\/)id_(?:rsa|ed25519)$/, /\.p12$/];
 var MAX_FILES = 500;
@@ -2897,36 +2858,43 @@ function listRepositoryFiles(directory, paths) {
   walk(directory, collected, MAX_FILES);
   return collected;
 }
-var COMMENT_LINE_NUMBER = /<comment\s+line-number="(\d+)"[^>]*>([\s\S]*?)<\/comment>/g;
-var COMMENT_TEXT_NUMBER = /<comment\s+[^>]*?number="(\d+)"[^>]*>([\s\S]*?)<\/comment>/g;
+var COMMENT_BLOCK = /<comment\s+([^>]*)>([\s\S]*?)<\/comment>/g;
+function parseCommentAttributes(attrText) {
+  const attributes = {};
+  const regex = /([A-Za-z_][\w:.-]*)\s*=\s*"([^"]*)"/g;
+  let match;
+  while ((match = regex.exec(attrText)) !== null) {
+    attributes[match[1]] = decodeXml(match[2]);
+  }
+  return attributes;
+}
 function parseCommentsXml(xml) {
   const comments = [];
-  for (const regex of [COMMENT_LINE_NUMBER, COMMENT_TEXT_NUMBER]) {
-    let match;
-    const re = new RegExp(regex.source, "g");
-    while ((match = re.exec(xml)) !== null) {
-      comments.push({ line: Number(match[1]), text: decodeXml(match[2]).trim() });
-    }
-    if (comments.length > 0)
-      break;
+  const re = new RegExp(COMMENT_BLOCK.source, "g");
+  let match;
+  while ((match = re.exec(xml)) !== null) {
+    const attributes = parseCommentAttributes(match[1]);
+    const line = Number(attributes["line-number"] ?? attributes.number);
+    if (!Number.isFinite(line))
+      continue;
+    const reason = attributes.reason;
+    const severity = attributes.severity;
+    comments.push({
+      line,
+      text: decodeXml(match[2]).trim(),
+      ...reason ? { reason } : {},
+      ...severity ? { severity } : {}
+    });
   }
   return comments;
 }
-var REMOVE_COMMENT_PATTERNS = [
-  /^\s*(?:\/\/|#|\*|--)\s*[a-z_$][\w$]*\s*\(/i,
-  /\b(?:changed|updated|added|removed|refactored|now|temporarily|for now)\b/i,
-  /^(?:note|todo|fixme|hack|xxx)\b/i,
-  /^(?:increment|initialize|set|get|declare|loop|call|check|create)\b/i
-];
-var WHY_COMMENT_PATTERNS = [
-  /\b(?:because|why|workaround|bug|security|performance|regex|math|business|legacy|backward|compat|intentional|race|lock|retry)\b/i
-];
-function classifyComment(text) {
-  if (text.trim().length === 0)
+function classifyComment(comment) {
+  if (comment.text.trim().length === 0)
     return { action: "remove", confidence: "high" };
-  if (REMOVE_COMMENT_PATTERNS.some((pattern) => pattern.test(text)))
+  const severity = (comment.severity ?? "").toLowerCase();
+  if (severity === "high")
     return { action: "remove", confidence: "high" };
-  if (WHY_COMMENT_PATTERNS.some((pattern) => pattern.test(text)))
+  if (severity === "medium")
     return { action: "adjust", confidence: "medium" };
   return { action: "remove", confidence: "low" };
 }
@@ -3023,7 +2991,7 @@ async function auditComments(file, deps = {}) {
   for (const comment of outcome.findings) {
     if (!validExcerpt(comment.text))
       continue;
-    const { action, confidence } = classifyComment(comment.text);
+    const { action, confidence } = classifyComment(comment);
     findings.push({ filePath: file.filePath, line: comment.line, action, confidence, text: comment.text });
   }
   return outcome.didNotRun ? { findings, didNotRun: outcome.didNotRun } : { findings };
@@ -3163,7 +3131,7 @@ async function runAudit(options, deps = {}) {
 }
 
 // src/cleanup.ts
-import { tool as tool3 } from "@opencode-ai/plugin";
+import { tool as tool2 } from "@opencode-ai/plugin";
 import { spawnSync } from "child_process";
 import { existsSync as existsSync5, readFileSync as readFileSync5 } from "fs";
 import { relative as relative4 } from "path";

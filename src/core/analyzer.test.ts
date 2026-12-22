@@ -1,14 +1,14 @@
 import { test, expect } from "bun:test"
 import { AnalyzerRegistry, type Analyzer, type AnalyzerContext } from "./analyzer"
 
-const ctx: AnalyzerContext = { tool: "write", sessionID: "s", directory: "/work" }
+const ctx: AnalyzerContext = { tool: "write", sessionID: "s" }
 
 function analyzer(id: string, options: Partial<Analyzer> = {}): Analyzer {
   return {
     id,
-    trigger: "idle",
+    trigger: "after",
     isEnabled: () => true,
-    analyze: () => ({ note: id }),
+    analyze: () => ({ raw: id }),
     ...options,
   }
 }
@@ -16,12 +16,10 @@ function analyzer(id: string, options: Partial<Analyzer> = {}): Analyzer {
 test("returns registered analyzers for a trigger in registration order", () => {
   const registry = new AnalyzerRegistry()
   registry.register(analyzer("a"))
-  registry.register(analyzer("b", { trigger: "after" }))
+  registry.register(analyzer("b"))
   registry.register(analyzer("c"))
 
-  expect(registry.forTrigger("idle").map(item => item.id)).toEqual(["a", "c"])
-  expect(registry.forTrigger("after").map(item => item.id)).toEqual(["b"])
-  expect(registry.forTrigger("on-demand")).toEqual([])
+  expect(registry.forTrigger("after").map(item => item.id)).toEqual(["a", "b", "c"])
 })
 
 test("run collects results in registration order", async () => {
@@ -29,8 +27,8 @@ test("run collects results in registration order", async () => {
   registry.register(analyzer("a"))
   registry.register(analyzer("b"))
 
-  const results = await registry.run("idle", ctx)
-  expect(results.map(result => result.note)).toEqual(["a", "b"])
+  const results = await registry.run("after", ctx)
+  expect(results.map(result => result.raw)).toEqual(["a", "b"])
 })
 
 test("skips a disabled analyzer", async () => {
@@ -38,8 +36,8 @@ test("skips a disabled analyzer", async () => {
   registry.register(analyzer("off", { isEnabled: () => false }))
   registry.register(analyzer("on"))
 
-  const results = await registry.run("idle", ctx)
-  expect(results.map(result => result.note)).toEqual(["on"])
+  const results = await registry.run("after", ctx)
+  expect(results.map(result => result.raw)).toEqual(["on"])
 })
 
 test("swallows an analyzer error and keeps running the rest (fail-open)", async () => {
@@ -47,7 +45,7 @@ test("swallows an analyzer error and keeps running the rest (fail-open)", async 
   registry.register(analyzer("boom", { analyze: () => { throw new Error("boom") } }))
   registry.register(analyzer("ok"))
 
-  await expect(registry.run("idle", ctx)).resolves.toEqual([{ note: "ok" }])
+  await expect(registry.run("after", ctx)).resolves.toEqual([{ raw: "ok" }])
 })
 
 test("swallows an isEnabled error (fail-open)", async () => {
@@ -55,7 +53,7 @@ test("swallows an isEnabled error (fail-open)", async () => {
   registry.register(analyzer("boom", { isEnabled: () => { throw new Error("boom") } }))
   registry.register(analyzer("ok"))
 
-  await expect(registry.run("idle", ctx)).resolves.toEqual([{ note: "ok" }])
+  await expect(registry.run("after", ctx)).resolves.toEqual([{ raw: "ok" }])
 })
 
 test("never throws when every analyzer fails", async () => {
@@ -63,5 +61,5 @@ test("never throws when every analyzer fails", async () => {
   registry.register(analyzer("a", { analyze: () => { throw new Error("a") } }))
   registry.register(analyzer("b", { analyze: () => Promise.reject(new Error("b")) }))
 
-  await expect(registry.run("idle", ctx)).resolves.toEqual([])
+  await expect(registry.run("after", ctx)).resolves.toEqual([])
 })
