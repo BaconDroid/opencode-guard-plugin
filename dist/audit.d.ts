@@ -1,11 +1,13 @@
 import type { TestCheckerRunner } from "./core/analyzer";
 import { type Language } from "./core/diff";
 import type { ResolvedTestGuard } from "./core/dispatch";
+export declare const MAX_FILES = 500;
 export interface AuditFile {
     filePath: string;
     display: string;
     language: Language;
     isTestFile?: boolean;
+    testEligible?: boolean;
 }
 export interface CommentFinding {
     filePath: string;
@@ -24,9 +26,16 @@ export interface AuditReport {
     skipped: string[];
     didNotRun: string[];
     generatedAt: string;
+    truncated?: boolean;
     testCommand?: string | null;
 }
 export declare function isSecretFile(filePath: string): boolean;
+export interface RepositoryFileList {
+    files: string[];
+    truncated: boolean;
+    skipped: string[];
+}
+export declare function enumerateRepositoryFiles(directory: string, paths: string[] | undefined): RepositoryFileList;
 export declare function listRepositoryFiles(directory: string, paths: string[] | undefined): string[];
 export interface ParsedComment {
     line: number;
@@ -48,6 +57,7 @@ export declare function auditTestFile(file: AuditFile, includeAdvisory: boolean,
     didNotRun?: string;
 }>;
 export interface CommentAuditDeps {
+    directory?: string;
     runCheck?: (filePath: string, content: string) => Promise<CheckOutcome>;
 }
 export interface TestAuditDeps {
@@ -64,7 +74,7 @@ export declare function auditComments(file: AuditFile, deps?: CommentAuditDeps):
     findings: CommentFinding[];
     didNotRun?: string;
 }>;
-export declare function renderAudit(report: AuditReport, format?: "markdown" | "json"): string;
+export declare function renderAudit(report: AuditReport, format?: "markdown" | "json", directory?: string): string;
 export interface AuditRunOptions {
     scope: "comments" | "tests" | "both";
     paths?: string[];
@@ -74,6 +84,8 @@ export interface AuditRunOptions {
     getConfig: () => ResolvedTestGuard;
 }
 export declare function runAudit(options: AuditRunOptions, deps?: AuditDeps): Promise<string>;
+export declare function parsePathsArgument(paths: string[] | undefined): string[] | null | undefined;
+export declare function requirePathsArgument(paths: string[] | undefined): string[] | undefined;
 export declare function createGuardAuditTool(options: {
     directory: string;
     getConfig: () => ResolvedTestGuard;

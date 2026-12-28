@@ -34,6 +34,7 @@ export interface CleanupReport {
     stripPolicy: StripPolicy;
     reportedPolicy?: string;
     propose?: boolean;
+    truncated?: boolean;
 }
 export type CleanupRun = {
     kind: "output";

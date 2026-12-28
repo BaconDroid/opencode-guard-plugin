@@ -1,12 +1,8 @@
-// On-demand, read-only audit of EXISTING comments and tests. The agent runs it
-// itself (custom tool `guard_audit`) to get a cleanup plan, then applies edits.
-//
-// Guardrails (plan section 8): read-only, report first, fail-open, never log
-// file content.
+// Read-only audit of comments and tests; never edits or logs content.
 
 import { tool } from "@opencode-ai/plugin"
-import { lstatSync, readFileSync, readdirSync, statSync } from "node:fs"
-import { isAbsolute, join, relative, sep } from "node:path"
+import { lstatSync, readdirSync, statSync } from "node:fs"
+import { isAbsolute, join, relative, resolve, sep } from "node:path"
 import { commentHookInput, getCommentCheckerPath, runCommentChecker, runTestChecker, testCheckerHookInput } from "./cli"
 import type { TestCheckerRunner } from "./core/analyzer"
 import { detectLanguage, isSupportedLanguage, readFileIfExists, type Language } from "./core/diff"
@@ -26,15 +22,15 @@ import type { TestCheckerResult } from "./types"
 
 const EXCLUDED_DIRS = new Set(["node_modules", ".git", "dist", "build", "vendor", ".cache", "coverage"])
 const SECRET_PATTERNS = [/(?:^|\/)\.env(?:\.|$)/, /\.pem$/, /\.key$/, /(?:^|\/)id_(?:rsa|ed25519)$/, /\.p12$/]
-const MAX_FILES = 500
+export const MAX_FILES = 500
 
 export interface AuditFile {
   filePath: string
   display: string
   language: Language
-  // Harness files are selected without language resolution but are not test
-  // files; unset means the caller pre-selected the file as a test.
+  // Harness files are selected without language resolution but are not test files.
   isTestFile?: boolean
+  testEligible?: boolean
 }
 
 export interface CommentFinding {
@@ -56,6 +52,7 @@ export interface AuditReport {
   skipped: string[]
   didNotRun: string[]
   generatedAt: string
+  truncated?: boolean
   testCommand?: string | null
 }
 
@@ -63,92 +60,479 @@ export function isSecretFile(filePath: string): boolean {
   return SECRET_PATTERNS.some(pattern => pattern.test(filePath))
 }
 
-function walk(dir: string, out: string[], limit: number): void {
+interface SkipEntry {
+  path: string
+  reason: string
+  isDirectory: boolean
+}
+
+function formatSkip(entry: SkipEntry): string {
+  return `${entry.path} (${entry.reason}; skipped)`
+}
+
+function describePath(root: string, candidate: string): string {
+  const rel = relative(root, candidate)
+  return rel.length > 0 && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel) ? rel : candidate
+}
+
+function recordSkip(
+  skipped: SkipEntry[] | undefined,
+  root: string,
+  candidate: string,
+  reason: string,
+  isDirectory: boolean,
+): void {
+  skipped?.push({ path: describePath(root, candidate), reason, isDirectory })
+}
+
+function isSymlinkDirectory(filePath: string): boolean {
+  try {
+    return statSync(filePath).isDirectory()
+  } catch {
+    return true
+  }
+}
+
+const UTF8_STRICT = new TextDecoder("utf-8", { fatal: true })
+const UTF8_LOSSY = new TextDecoder("utf-8")
+const INVALID_UTF8_REASON = "invalid UTF-8 filename"
+function recordInvalidPath(skipped: SkipEntry[] | undefined): void {
+  skipped?.push({ path: "<invalid UTF-8 path>", reason: INVALID_UTF8_REASON, isDirectory: false })
+}
+function shouldReportInvalidPath(lossyRel: string, ignoredGlob: string | undefined, isDirectory: boolean): boolean {
+  const relevant = ignoredGlob !== undefined && globRelevantSkippedPath(ignoredGlob, lossyRel, isDirectory)
+  return isIgnoredPath(lossyRel) ? relevant : ignoredGlob === undefined || relevant
+}
+function rawEntryIsDirectory(dir: string, raw: Uint8Array): boolean {
+  try {
+    const base = dir.endsWith(sep) ? dir : dir + sep
+    return lstatSync(Buffer.concat([Buffer.from(base), raw])).isDirectory()
+  } catch {
+    return false
+  }
+}
+function walk(
+  dir: string,
+  out: string[],
+  limit: number,
+  skipped?: SkipEntry[],
+  root: string = dir,
+  ignoredGlob?: string,
+  seen?: Set<string>,
+): void {
   if (out.length >= limit) return
   let entries: string[]
+  const invalidEntries: Uint8Array[] = []
   try {
-    entries = readdirSync(dir)
+    entries = []
+    for (const raw of readdirSync(dir, { encoding: "buffer" })) {
+      try {
+        entries.push(UTF8_STRICT.decode(raw))
+      } catch {
+        invalidEntries.push(raw)
+      }
+    }
+    entries.sort()
   } catch {
+    recordSkip(skipped, root, dir, "unreadable directory", true)
     return
+  }
+  for (const raw of invalidEntries) {
+    const lossyRel = describePath(root, join(dir, UTF8_LOSSY.decode(raw)))
+    const isDirectory = rawEntryIsDirectory(dir, raw)
+    if (shouldReportInvalidPath(lossyRel, ignoredGlob, isDirectory)) recordInvalidPath(skipped)
   }
   for (const entry of entries) {
     if (out.length >= limit) return
-    if (entry.startsWith(".") && entry !== ".env.example") continue
+    const hidden = entry.startsWith(".") && entry !== ".env.example"
+    if (hidden && !ignoredGlob) continue
     const full = join(dir, entry)
     let stat
     try {
       stat = lstatSync(full)
-    } catch {
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+        recordSkip(skipped, root, full, "unreadable path", true)
+      }
       continue
     }
-    if (stat.isSymbolicLink()) continue
-    if (stat.isDirectory()) {
-      if (EXCLUDED_DIRS.has(entry)) continue
-      walk(full, out, limit)
-    } else if (stat.isFile()) {
+    if (stat.isSymbolicLink()) {
+      recordSkip(skipped, root, full, "symlink", isSymlinkDirectory(full))
+      continue
+    }
+    if (stat.isDirectory() || hidden) {
+      const excluded = hidden || (stat.isDirectory() && EXCLUDED_DIRS.has(entry))
+      if (excluded) {
+        if (ignoredGlob && globRelevantSkippedPath(ignoredGlob, describePath(root, full), stat.isDirectory())) {
+          recordSkip(skipped, root, full, "excluded or hidden path", stat.isDirectory())
+        }
+        continue
+      }
+    }
+    if (stat.isDirectory()) walk(full, out, limit, skipped, root, ignoredGlob, seen)
+    else if (stat.isFile()) {
+      if (seen?.has(full)) continue
       out.push(full)
+      seen?.add(full)
     }
   }
 }
 
-function gitTrackedFiles(directory: string): string[] | undefined {
-  try {
-    const result = Bun.spawnSync(["git", "ls-files"], { cwd: directory, stdout: "pipe", stderr: "ignore" })
-    if (result.exitCode === 0) {
-      return result.stdout
-        .toString()
-        .split("\n")
-        .filter(line => line.trim().length > 0)
-        .map(line => join(directory, line))
+function isWithinDirectory(directory: string, candidate: string): string | undefined {
+  const rel = relative(directory, candidate)
+  if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return undefined
+  return rel
+}
+
+// Reject symlinked or outside paths before reading; missing paths stay eligible for reporting.
+function pathRejectionReason(directory: string, candidate: string): string | undefined {
+  const rel = isWithinDirectory(directory, candidate)
+  if (rel === undefined) return "outside repository"
+  if (rel.length === 0) return undefined
+  let current = directory
+  const segments = rel.split(sep)
+  for (let i = 0; i < segments.length; i++) {
+    current = join(current, segments[i]!)
+    let stat
+    try {
+      stat = lstatSync(current)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined
+      return "unreadable path"
     }
-  } catch {
-    // fall through to directory walk
+    if (stat.isSymbolicLink()) return "symlink"
+    if (i < segments.length - 1 && !stat.isDirectory()) return "path ancestor is not a directory"
   }
   return undefined
 }
 
-function expandGlobEntry(directory: string, pattern: string): string[] {
-  const candidates = gitTrackedFiles(directory) ?? (() => {
-    const files: string[] = []
-    walk(directory, files, MAX_FILES)
-    return files
-  })()
-  const prefix = directory.endsWith(sep) ? directory : directory + sep
+function isIgnoredPath(relPath: string, isDirectory = false): boolean {
+  const segments = relPath.replace(/\\/g, "/").split("/")
+  for (let index = 0; index < segments.length; index++) {
+    const segment = segments[index]!
+    const last = index === segments.length - 1
+    if ((!last || isDirectory) && EXCLUDED_DIRS.has(segment)) return true
+    if (segment.startsWith(".") && !(segment === ".env.example" && last && !isDirectory)) return true
+  }
+  return false
+}
+function splitNulEntries(data: Uint8Array): Uint8Array[] {
+  const entries: Uint8Array[] = []
+  let start = 0
+  for (let index = 0; index <= data.length; index++) {
+    if (index < data.length && data[index] !== 0) continue
+    if (index > start) entries.push(data.subarray(start, index))
+    start = index + 1
+  }
+  return entries
+}
+interface TrackedEntry {
+  raw: Uint8Array
+  line?: string
+}
+
+function readGitTrackedEntries(directory: string): TrackedEntry[] | undefined {
+  try {
+    const result = Bun.spawnSync(["git", "ls-files", "-z"], { cwd: directory, stdout: "pipe", stderr: "ignore" })
+    if (result.exitCode !== 0) return undefined
+    return splitNulEntries(result.stdout).map(raw => {
+      try {
+        return { raw, line: UTF8_STRICT.decode(raw) }
+      } catch {
+        return { raw }
+      }
+    })
+  } catch {
+    return undefined
+  }
+}
+
+function collectTrackedFiles(
+  directory: string,
+  entries: TrackedEntry[],
+  skipped: SkipEntry[] | undefined,
+  options: {
+    ignoredGlob?: string
+    match?: (relPath: string) => boolean
+    limit: number
+    seen?: Set<string>
+  },
+): string[] {
+  const files: string[] = []
+  for (const entry of entries) {
+    if (files.length >= options.limit) break
+    if (entry.line === undefined) {
+      if (shouldReportInvalidPath(UTF8_LOSSY.decode(entry.raw), options.ignoredGlob, false)) {
+        recordInvalidPath(skipped)
+      }
+      continue
+    }
+    const filePath = join(directory, entry.line)
+    const rel = describePath(directory, filePath)
+    if (isIgnoredPath(rel)) {
+      if (options.ignoredGlob && globRelevantSkippedPath(options.ignoredGlob, rel, false)) {
+        recordSkip(skipped, directory, filePath, "excluded or hidden path", false)
+      }
+      continue
+    }
+    if (options.match && !options.match(rel)) continue
+    if (options.seen?.has(filePath)) continue
+    const issue = pathRejectionReason(directory, filePath)
+    if (issue) {
+      const isDirectory = issue === "symlink" ? isSymlinkDirectory(filePath) : true
+      recordSkip(skipped, directory, filePath, issue, isDirectory)
+      continue
+    }
+    try {
+      if (lstatSync(filePath).isFile()) {
+        files.push(filePath)
+        options.seen?.add(filePath)
+      } else recordSkip(skipped, directory, filePath, "not a regular file", true)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        files.push(filePath)
+        options.seen?.add(filePath)
+      } else recordSkip(skipped, directory, filePath, "unreadable path", true)
+    }
+  }
+  return files
+}
+
+function globPatternCanMatchDescendant(patternSegments: string[], directorySegments: string[]): boolean {
+  const match = (patternIndex: number, directoryIndex: number): boolean => {
+    if (directoryIndex === directorySegments.length) return patternIndex < patternSegments.length
+    if (patternIndex === patternSegments.length) return false
+    const patternSegment = patternSegments[patternIndex]!
+    if (patternSegment === "**") {
+      return match(patternIndex + 1, directoryIndex) || match(patternIndex, directoryIndex + 1)
+    }
+    return (
+      matchesGlob(patternSegment, directorySegments[directoryIndex]!) &&
+      match(patternIndex + 1, directoryIndex + 1)
+    )
+  }
+  return match(0, 0)
+}
+
+function globEmbeddedDoubleStar(pattern: string): boolean {
+  return pattern.split("/").some(segment => segment !== "**" && segment.includes("**"))
+}
+
+function globWithinFixedPrefix(pattern: string, path: string): boolean {
+  const wildcard = pattern.search(/[*?]/)
+  const literal = wildcard === -1 ? pattern : pattern.slice(0, wildcard)
+  const slash = literal.lastIndexOf("/")
+  if (slash < 0) return true
+  const prefix = literal.slice(0, slash + 1)
+  const prefixDir = prefix.slice(0, -1)
+  return path === prefixDir || path.startsWith(prefix) || prefix.startsWith(`${path}/`)
+}
+
+function globRelevantSkippedPath(pattern: string, path: string, isDirectory: boolean): boolean {
   const normalizedPattern = pattern.replace(/\\/g, "/")
-  return candidates.filter(file => {
-    const relative = file.startsWith(prefix) ? file.slice(prefix.length) : file
-    return matchesGlob(normalizedPattern, relative.replace(/\\/g, "/"))
+  const normalizedPath = path.replace(/\\/g, "/")
+  if (matchesGlob(normalizedPattern, normalizedPath)) return true
+  if (!isDirectory) return false
+  if (globEmbeddedDoubleStar(normalizedPattern)) return globWithinFixedPrefix(normalizedPattern, normalizedPath)
+  return globPatternCanMatchDescendant(normalizedPattern.split("/"), normalizedPath.split("/"))
+}
+
+function normalizeGlobPattern(directory: string, entry: string): { pattern: string } | { reason: string } {
+  if (entry.split(/[\\/]/).includes("..")) return { reason: "outside repository" }
+  const abs = resolve(directory, entry)
+  if (isWithinDirectory(directory, abs) === undefined) return { reason: "outside repository" }
+  const issue = pathRejectionReason(directory, abs)
+  if (issue) return { reason: issue }
+  const pattern = relative(directory, abs).replace(/\\/g, "/")
+  if (pattern.length === 0) return { reason: "outside repository" }
+  return { pattern }
+}
+function globLiteralDirectoryPrefix(pattern: string): string | undefined {
+  const wildcard = pattern.search(/[*?]/)
+  if (wildcard === -1) return undefined
+  const literal = pattern.slice(0, wildcard)
+  const slash = literal.lastIndexOf("/")
+  if (slash <= 0) return undefined
+  return literal.slice(0, slash)
+}
+
+function checkGlobPrefix(
+  directory: string,
+  pattern: string,
+  skipped: SkipEntry[],
+): "stop" | undefined {
+  const prefixRel = globLiteralDirectoryPrefix(pattern)
+  if (!prefixRel) return undefined
+  const prefixPath = join(directory, prefixRel)
+  let stat
+  try {
+    stat = lstatSync(prefixPath)
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === "ENOENT") recordSkip(skipped, directory, prefixPath, "missing", true)
+    else recordSkip(skipped, directory, prefixPath, "unreadable path", true)
+    return "stop"
+  }
+  if (stat.isSymbolicLink()) {
+    recordSkip(skipped, directory, prefixPath, "symlink", isSymlinkDirectory(prefixPath))
+    return "stop"
+  }
+  if (!stat.isDirectory()) {
+    recordSkip(skipped, directory, prefixPath, "path ancestor is not a directory", false)
+    return "stop"
+  }
+  if (isIgnoredPath(prefixRel, true)) {
+    recordSkip(skipped, directory, prefixPath, "excluded or hidden path", true)
+  }
+  return undefined
+}
+
+function expandGlobEntry(
+  directory: string,
+  pattern: string,
+  skipped: SkipEntry[],
+  limit: number,
+  getTrackedEntries: () => TrackedEntry[] | undefined,
+  seen: Set<string>,
+): { files: string[]; capped: boolean } {
+  limit = Math.max(0, limit)
+  const localSkipped: SkipEntry[] = []
+  const mergeSkipped = () => {
+    const seenSkipped = new Set(skipped.map(formatSkip))
+    for (const entry of localSkipped) {
+      if (
+        entry.reason !== INVALID_UTF8_REASON &&
+        entry.path !== directory &&
+        !globRelevantSkippedPath(pattern, entry.path, entry.isDirectory)
+      ) {
+        continue
+      }
+      const formatted = formatSkip(entry)
+      if (seenSkipped.has(formatted)) continue
+      seenSkipped.add(formatted)
+      skipped.push(entry)
+    }
+  }
+  if (checkGlobPrefix(directory, pattern, localSkipped) === "stop") {
+    mergeSkipped()
+    return { files: [], capped: false }
+  }
+  const tracked = getTrackedEntries()
+  if (tracked) {
+    const files = collectTrackedFiles(directory, tracked, localSkipped, {
+      ignoredGlob: pattern,
+      match: rel => matchesGlob(pattern, rel),
+      limit,
+      seen,
+    })
+    mergeSkipped()
+    return { files, capped: false }
+  }
+  const candidates: string[] = []
+  walk(directory, candidates, MAX_FILES + 1, localSkipped, directory, pattern)
+  const capped = candidates.length > MAX_FILES
+  const prefix = directory.endsWith(sep) ? directory : directory + sep
+  const matched = candidates.filter(file => {
+    const rel = file.startsWith(prefix) ? file.slice(prefix.length) : file
+    return matchesGlob(pattern, rel.replace(/\\/g, "/")) && !seen.has(file)
   })
+  const files = matched.slice(0, limit)
+  for (const file of files) seen.add(file)
+  mergeSkipped()
+  return { files, capped }
+}
+
+export interface RepositoryFileList {
+  files: string[]
+  truncated: boolean
+  skipped: string[]
+}
+
+export function enumerateRepositoryFiles(directory: string, paths: string[] | undefined): RepositoryFileList {
+  const normalizedPaths = requirePathsArgument(paths)
+  directory = resolve(directory)
+  const collected: string[] = []
+  const skipped: SkipEntry[] = []
+  const limit = MAX_FILES + 1
+  if (normalizedPaths) {
+    let globCapped = false
+    const seen = new Set<string>()
+    let cachedTracked: TrackedEntry[] | undefined | null = null
+    const getTrackedEntries = () => {
+      if (cachedTracked === null) cachedTracked = readGitTrackedEntries(directory)
+      return cachedTracked
+    }
+    for (const entry of normalizedPaths) {
+      if (collected.length >= limit) break
+      if (/[*?]/.test(entry)) {
+        const normalized = normalizeGlobPattern(directory, entry)
+        if ("reason" in normalized) {
+          recordSkip(skipped, directory, resolve(directory, entry), normalized.reason, false)
+          continue
+        }
+        const expanded = expandGlobEntry(
+          directory,
+          normalized.pattern,
+          skipped,
+          Math.max(0, limit - collected.length),
+          getTrackedEntries,
+          seen,
+        )
+        collected.push(...expanded.files)
+        if (expanded.capped) globCapped = true
+        if (collected.length >= limit) break
+        continue
+      }
+      const abs = resolve(directory, entry)
+      const issue = pathRejectionReason(directory, abs)
+      if (issue) {
+        recordSkip(skipped, directory, abs, issue, true)
+        continue
+      }
+      try {
+        const stat = lstatSync(abs)
+        if (stat.isDirectory()) walk(abs, collected, limit, skipped, directory, undefined, seen)
+        else if (stat.isFile()) {
+          if (collected.length < limit && !seen.has(abs)) {
+            seen.add(abs)
+            collected.push(abs)
+          }
+        } else recordSkip(skipped, directory, abs, "not a regular file", true)
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+          recordSkip(skipped, directory, abs, "missing", false)
+        } else {
+          recordSkip(skipped, directory, abs, "unreadable path", true)
+        }
+      }
+    }
+    return {
+      files: collected.slice(0, MAX_FILES),
+      truncated: collected.length > MAX_FILES || globCapped,
+      skipped: skipped.map(formatSkip),
+    }
+  }
+
+  const trackedEntries = readGitTrackedEntries(directory)
+  if (trackedEntries) {
+    const tracked = collectTrackedFiles(directory, trackedEntries, skipped, { limit })
+    return {
+      files: tracked.slice(0, MAX_FILES),
+      truncated: tracked.length > MAX_FILES,
+      skipped: skipped.map(formatSkip),
+    }
+  }
+
+  walk(directory, collected, limit, skipped, directory)
+  return {
+    files: collected.slice(0, MAX_FILES),
+    truncated: collected.length > MAX_FILES,
+    skipped: skipped.map(formatSkip),
+  }
 }
 
 export function listRepositoryFiles(directory: string, paths: string[] | undefined): string[] {
-  const collected: string[] = []
-  if (paths && paths.length > 0) {
-    for (const entry of paths) {
-      if (/[*?]/.test(entry)) {
-        collected.push(...expandGlobEntry(directory, entry))
-        if (collected.length >= MAX_FILES) break
-        continue
-      }
-      const abs = isAbsolute(entry) ? entry : join(directory, entry)
-      const rel = relative(directory, abs)
-      if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) continue
-      try {
-        const stat = statSync(abs)
-        if (stat.isDirectory()) walk(abs, collected, MAX_FILES)
-        else if (stat.isFile()) collected.push(abs)
-      } catch {
-        // missing path is reported as skipped by the caller
-      }
-    }
-    return collected.slice(0, MAX_FILES)
-  }
-
-  const tracked = gitTrackedFiles(directory)
-  if (tracked) return tracked.slice(0, MAX_FILES)
-
-  walk(directory, collected, MAX_FILES)
-  return collected
+  return enumerateRepositoryFiles(directory, paths).files
 }
 
 const COMMENT_BLOCK = /<comment\s+([^>]*)>([\s\S]*?)<\/comment>/g
@@ -201,7 +585,7 @@ export async function auditTestFile(
   deps: TestAuditDeps = {},
 ): Promise<{ findings: TestAuditFinding[]; didNotRun?: string }> {
   const content = readFileIfExists(file.filePath)
-  if (content === undefined) return { findings: [] }
+  if (content === undefined) return { findings: [], didNotRun: "file is missing or unreadable" }
   const input = testCheckerHookInput({
     sessionID: "guard-audit",
     toolName: "Write",
@@ -235,6 +619,7 @@ export async function auditTestFile(
 }
 
 export interface CommentAuditDeps {
+  directory?: string
   runCheck?: (filePath: string, content: string) => Promise<CheckOutcome>
 }
 
@@ -245,14 +630,13 @@ export interface TestAuditDeps {
 
 export interface AuditDeps extends CommentAuditDeps, TestAuditDeps {}
 
-// A check run, or the reason it did not happen. Collapsing both into an empty list would report
-// a missing binary as a clean file, which is the silent pass both CONCEPTS.md files forbid.
+// Keep did-not-run separate: an empty list would look like a clean file.
 export interface CheckOutcome {
   findings: ParsedComment[]
   didNotRun?: string
 }
 
-async function defaultRunCheck(filePath: string, content: string): Promise<CheckOutcome> {
+async function defaultRunCheck(filePath: string, content: string, directory: string): Promise<CheckOutcome> {
   const cliPath = await getCommentCheckerPath()
   if (!cliPath) {
     return { findings: [], didNotRun: "comment-checker binary not found" }
@@ -261,7 +645,7 @@ async function defaultRunCheck(filePath: string, content: string): Promise<Check
     commentHookInput({
       sessionID: "guard-audit",
       toolName: "Write",
-      cwd: process.cwd(),
+      cwd: directory,
       toolInput: { file_path: filePath, content },
     }),
   )
@@ -275,8 +659,10 @@ export async function auditComments(
   deps: CommentAuditDeps = {},
 ): Promise<{ findings: CommentFinding[]; didNotRun?: string }> {
   const content = readFileIfExists(file.filePath)
-  if (content === undefined) return { findings: [] }
-  const runCheck = deps.runCheck ?? defaultRunCheck
+  if (content === undefined) return { findings: [], didNotRun: "file is missing or unreadable" }
+  const directory = deps.directory ?? process.cwd()
+  const runCheck =
+    deps.runCheck ?? ((filePath: string, text: string) => defaultRunCheck(filePath, text, directory))
   let outcome: CheckOutcome
   try {
     outcome = await runCheck(file.filePath, content)
@@ -292,7 +678,11 @@ export async function auditComments(
   return outcome.didNotRun ? { findings, didNotRun: outcome.didNotRun } : { findings }
 }
 
-export function renderAudit(report: AuditReport, format: "markdown" | "json" = "markdown"): string {
+export function renderAudit(
+  report: AuditReport,
+  format: "markdown" | "json" = "markdown",
+  directory: string = process.cwd(),
+): string {
   if (format === "json") return JSON.stringify(report, null, 2)
 
   const lines: string[] = []
@@ -300,6 +690,7 @@ export function renderAudit(report: AuditReport, format: "markdown" | "json" = "
   lines.push("")
   lines.push(`Scope: ${report.scope} — generated ${report.generatedAt}`)
   if (report.testCommand) lines.push(`Test command: \`${report.testCommand}\``)
+  if (report.truncated) lines.push(`Scope was truncated at the ${MAX_FILES}-file safety cap; results are incomplete.`)
   lines.push("")
 
   if (report.comments.length > 0) {
@@ -308,7 +699,7 @@ export function renderAudit(report: AuditReport, format: "markdown" | "json" = "
       "Comments",
       ["file:line", "action", "confidence", "excerpt"],
       report.comments.map(finding => [
-        `${display(finding.filePath)}:${finding.line}`,
+        `${display(finding.filePath, directory)}:${finding.line}`,
         finding.action,
         finding.confidence,
         finding.text,
@@ -322,7 +713,7 @@ export function renderAudit(report: AuditReport, format: "markdown" | "json" = "
       "Tests",
       ["file:line", "rule", "action", "confidence", "excerpt"],
       report.tests.map(finding => [
-        `${display(finding.filePath)}:${finding.line}`,
+        `${display(finding.filePath, directory)}:${finding.line}`,
         finding.rule,
         finding.action,
         finding.confidence,
@@ -351,7 +742,11 @@ export function renderAudit(report: AuditReport, format: "markdown" | "json" = "
     lines.push(
       report.didNotRun.length > 0
         ? "No findings, but the check did not run - see Did not run above."
-        : "No findings. Nothing to clean up.",
+        : report.truncated
+          ? "No findings in the truncated file subset; the scope is incomplete."
+          : report.skipped.length > 0
+            ? "No findings in the files checked; see Skipped above."
+            : "No findings. Nothing to clean up.",
     )
   } else {
     const high = [...report.comments, ...report.tests].filter(finding => finding.confidence === "high")
@@ -367,8 +762,8 @@ export function renderAudit(report: AuditReport, format: "markdown" | "json" = "
   return lines.join("\n")
 }
 
-function display(filePath: string): string {
-  return relative(process.cwd(), filePath) || filePath
+function display(filePath: string, directory: string): string {
+  return relative(directory, filePath) || filePath
 }
 
 export interface AuditRunOptions {
@@ -381,26 +776,33 @@ export interface AuditRunOptions {
 }
 
 export async function runAudit(options: AuditRunOptions, deps: AuditDeps = {}): Promise<string> {
+  const paths = requirePathsArgument(options.paths)
   const scope = options.scope ?? "both"
   const format = options.format ?? "markdown"
   const includeAdvisory = options.includeAdvisory ?? false
   const config = tryResolveConfig(options.getConfig)
 
   const testPatterns = config?.testPatterns ?? []
-  const skipped: string[] = []
-  const files = listRepositoryFiles(options.directory, options.paths)
+  const { files, truncated, skipped } = enumerateRepositoryFiles(options.directory, paths)
 
   const audited: AuditFile[] = []
   for (const filePath of files) {
     if (isSecretFile(filePath)) {
-      skipped.push(`${display(filePath)} (secret file pattern)`)
+      skipped.push(`${display(filePath, options.directory)} (secret file pattern)`)
       continue
     }
     const language = detectLanguage(filePath)
+    const commentEligible = isSupportedLanguage(language)
     const nonTestGate = isHarnessPath(filePath) || isTestConfigPath(filePath)
-    if (!isSupportedLanguage(language) && !(nonTestGate && scope !== "comments")) continue
-    if (scope !== "comments" && !isSelectedTestPath(filePath, testPatterns)) continue
-    audited.push({ filePath, display: display(filePath), language, isTestFile: isTestFileForAnalysis(filePath, testPatterns) })
+    const testEligible = scope !== "comments" && isSelectedTestPath(filePath, testPatterns)
+    if (!commentEligible && !(nonTestGate && testEligible)) continue
+    audited.push({
+      filePath,
+      display: display(filePath, options.directory),
+      language,
+      isTestFile: isTestFileForAnalysis(filePath, testPatterns),
+      testEligible,
+    })
   }
 
   const comments: CommentFinding[] = []
@@ -410,11 +812,11 @@ export async function runAudit(options: AuditRunOptions, deps: AuditDeps = {}): 
   for (const file of audited) {
     try {
       if (scope === "comments" || scope === "both") {
-        const outcome = await auditComments(file, deps)
+        const outcome = await auditComments(file, { ...deps, directory: deps.directory ?? options.directory })
         comments.push(...outcome.findings)
         if (outcome.didNotRun) didNotRun.add(`${file.display}: ${outcome.didNotRun}`)
       }
-      if (scope === "tests" || scope === "both") {
+      if ((scope === "tests" || scope === "both") && file.testEligible) {
         const outcome = await auditTestFile(file, includeAdvisory, {
           directory: options.directory,
           ...(deps.runTest ? { runTest: deps.runTest } : {}),
@@ -435,13 +837,26 @@ export async function runAudit(options: AuditRunOptions, deps: AuditDeps = {}): 
       skipped,
       didNotRun: [...didNotRun],
       generatedAt: new Date().toISOString(),
+      truncated,
       testCommand: config?.testCommand ?? detectTestCommand(options.directory),
     },
     format,
+    options.directory,
   )
 }
 
-// The tool closes over the plugin directory and resolved config.
+export function parsePathsArgument(paths: string[] | undefined): string[] | null | undefined {
+  if (paths === undefined) return undefined
+  const parsed = paths.map(path => path.trim()).filter(Boolean)
+  return parsed.length > 0 ? parsed : null
+}
+
+export function requirePathsArgument(paths: string[] | undefined): string[] | undefined {
+  const parsed = parsePathsArgument(paths)
+  if (parsed === null) throw new Error("--paths requires at least one non-empty path")
+  return parsed
+}
+
 export function createGuardAuditTool(options: {
   directory: string
   getConfig: () => ResolvedTestGuard
@@ -449,7 +864,7 @@ export function createGuardAuditTool(options: {
 }) {
   return tool({
     description:
-      "Read-only audit of existing comments and tests. Produces a cleanup plan (markdown or json) that the agent applies afterwards. Never modifies files.",
+      "Read-only audit of existing comments and tests. Produces review data (markdown or json); never modifies files or applies its plan.",
     args: {
       scope: tool.schema.enum(["comments", "tests", "both"]).optional(),
       paths: tool.schema.array(tool.schema.string()).optional(),
@@ -473,6 +888,6 @@ export function createGuardAuditTool(options: {
 
 export const GUARD_AUDIT_COMMAND = {
   template:
-    "Use the guard_audit tool to audit the current repository's existing comments and tests, then apply the cleanup plan it returns. Report what you changed.",
+    "Use the guard_audit tool to audit existing comments and tests in read-only mode. Treat findings as review data, re-read and verify each target, and get user authorization before any edit. Never auto-apply the plan.",
   description: "Audit existing comments and tests and produce a cleanup plan",
 }
