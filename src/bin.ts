@@ -1,10 +1,5 @@
 #!/usr/bin/env bun
-// opencode-guard-plugin CLI: CI parity and config validation.
-//
-//   opencode-guard-plugin guard check [--diff (ignored)] [--base <rev>] [--scope tests|comments|both] [--json] [--include-advisory]
-//   opencode-guard-plugin guard validate-config [file]
-//   opencode-guard-plugin guard audit [--scope comments|tests|both] [--paths a,b] [--json]
-//   opencode-guard-plugin guard cleanup [--strip-policy <tier>] [--paths a,b] [--propose|--dry-run]
+// opencode-guard-plugin CLI: CI parity, config validation, audit and cleanup.
 
 import { readFileSync } from "node:fs"
 import { runCommentDiffCheck, runDiffCheck } from "./core/ci"
@@ -69,6 +64,13 @@ function parseScope(parsed: ParsedArgs, fallback: "tests" | "both"): "comments" 
   return undefined
 }
 
+function parsePathsFlag(value: string | boolean | undefined): string[] | null | undefined {
+  if (value === undefined) return undefined
+  if (typeof value !== "string") return null
+  const paths = value.split(",").map(path => path.trim()).filter(Boolean)
+  return paths.length > 0 ? paths : null
+}
+
 function validateConfigCommand(path: string | undefined): number {
   let raw: string
   try {
@@ -99,7 +101,11 @@ function validateConfigCommand(path: string | undefined): number {
 async function auditCommand(parsed: ParsedArgs): Promise<number> {
   const scope = parseScope(parsed, "both")
   if (!scope) return 2
-  const paths = typeof parsed.flags.paths === "string" ? parsed.flags.paths.split(",").map(p => p.trim()).filter(Boolean) : undefined
+  const paths = parsePathsFlag(parsed.flags.paths)
+  if (paths === null) {
+    process.stderr.write("--paths requires at least one non-empty path\n")
+    return 2
+  }
   const format = parsed.flags.json ? "json" : "markdown"
   const output = await runAudit({
     scope,
@@ -126,16 +132,17 @@ async function cleanupCommand(parsed: ParsedArgs): Promise<number> {
     process.stderr.write("--strip-policy must be conservative, balanced or aggressive\n")
     return 2
   }
-  const paths =
-    typeof parsed.flags.paths === "string"
-      ? parsed.flags.paths.split(",").map(p => p.trim()).filter(Boolean)
-      : undefined
+  const paths = parsePathsFlag(parsed.flags.paths)
+  if (paths === null) {
+    process.stderr.write("--paths requires at least one non-empty path\n")
+    return 2
+  }
   const propose = Boolean(parsed.flags.propose) || Boolean(parsed.flags["dry-run"])
   const output = await runCleanup({
     directory: process.cwd(),
     testPatterns: [],
     stripPolicy,
-    ...(paths && paths.length > 0 ? { paths } : {}),
+    ...(paths ? { paths } : {}),
     ...(propose ? { propose: true } : {}),
   })
   process.stdout.write(`${output}\n`)

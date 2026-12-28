@@ -307,8 +307,8 @@ Env vars mirror the comment guard: `TEST_GUARD_ENABLED`,
 ### Audit
 
 A read-only custom tool `guard_audit` (plus the `/guard-audit` command)
-reviews EXISTING comments and tests and returns a cleanup plan the agent
-applies afterwards:
+reviews existing comments and tests and returns review data for a cleanup plan.
+The agent must verify targets and obtain user authorization before any edit;
 
 ```jsonc
 { "scope": "both", "paths": ["src/", "tests/"], "format": "markdown", "include_advisory": false }
@@ -382,29 +382,22 @@ flag is still accepted for compatibility and has no effect. `--scope` defaults t
 changed files, and `both` runs both.
 
 `guard cleanup` walks the repository's test files, runs the test-checker
-`--strip --strip-policy <level>` pass on each, and prints the removed and
-kept-awaiting-approval items. `--propose` (alias `--dry-run`) passes `--propose`
-and writes nothing; `--paths` restricts the walk to the comma-separated globs.
-The binary's own confidence gate applies: cleanup no longer widens it with
-`--min-confidence low`. Each file is re-read after the run, and a reported
-removal that left the content unchanged is surfaced as a warning. The `guard_cleanup`
-tool uses `test_guard.strip_policy`; the CLI flag uses `--strip-policy` and
-falls back to `TEST_GUARD_STRIP_POLICY`, otherwise `balanced`: `conservative`
-takes only the proven tier, `balanced` adds the audited heuristics, and
-`aggressive` also takes the low-confidence telemetry such as `echo-test` and
+`--strip --strip-policy <level>` pass on each, and prints removed and
+kept-awaiting-approval items. `--propose` (alias `--dry-run`) writes nothing;
+`--paths` restricts the walk to comma-separated globs. The binary's own
+confidence gate applies (cleanup does not pass `--min-confidence`). Each file is
+re-read after the run, and a reported removal that left the content unchanged
+is a warning. The `guard_cleanup` tool uses `test_guard.strip_policy`; the CLI
+flag `--strip-policy` falls back to `TEST_GUARD_STRIP_POLICY`, then `balanced`:
+`conservative` takes only the proven tier, `balanced` adds audited heuristics,
+and `aggressive` also takes low-confidence telemetry such as `echo-test` and
 `mirror-implementation-test`.
 
-The flag needs a `test-checker` build that implements `--strip-policy`; 0.5.0 is
-the first release that does (the current release is 0.7.0, and comment-checker is
-0.12.0). A build without it drops the unknown argument and
-removes every approved candidate, which is `aggressive` but not a narrower tier;
-the cleanup report names that case instead of letting it pass as the configured
-level. The binary echoes the level it applied, so a missing or different level
-produces a warning line above the results.
-Harness/config files are selected by the shared gate and listed as skipped
-because `--strip` runs on test bodies. It exits 0 on success, including when
-nothing was approved or removed. A missing binary is reported and treated as a
-no-op rather than a failure.
+`--strip-policy` needs test-checker 0.5.0 or newer (current: 0.7.0;
+comment-checker 0.12.0). Older builds drop the unknown flag and remove every
+approved candidate; the report names a missing or different echoed level.
+Harness/config files are skipped, a missing binary is a no-op, and the command
+exits 0 on success including when nothing was removed.
 
 ### Language matrix and limits
 
@@ -420,13 +413,10 @@ audit, CI and cleanup select those test files too.
 The `test-checker` binary is mandatory. When it is missing, stale, unparseable
 or failing, the guard reports did-not-run and checks nothing.
 
-`guard cleanup` requires a test-checker release that includes `--strip`.
-Builds older than 0.5.0 are refused before any removal pass runs (see
-[Auto-fix](#auto-fix)). The stale-binary warning covers an older cached binary
-on the hook path. A binary that reports 0.5.0 or newer but predates `--strip`
-ignores the flag and prints no cleanup summary, so the cleanup reports that the
-binary predates `--strip` and rewrites nothing (fail-open). Upgrade the
-test-checker release and run the cleanup again.
+`guard cleanup` refuses test-checker older than 0.5.0 before any removal pass
+(see [Auto-fix](#auto-fix)). The stale-binary warning covers an older cached
+hook binary. A newer binary that predates `--strip` prints no cleanup summary,
+so cleanup reports that and rewrites nothing (fail-open); upgrade and rerun.
 
 ## Debug
 

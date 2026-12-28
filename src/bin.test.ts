@@ -1,5 +1,5 @@
 import { test, expect, afterEach } from "bun:test"
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -332,4 +332,38 @@ test("guard cleanup refuses a removal pass on test-checker older than 0.5.0", as
   const recorded = await Bun.file(argsPath).text()
   expect(recorded).not.toContain("--strip")
   expect(recorded).not.toContain("--propose")
+})
+
+test("guard audit and cleanup reject missing or empty --paths without scanning", () => {
+  const dir = tempDir("guard-bin-paths-required-")
+  writeFileSync(join(dir, "a.test.ts"), "test('a', () => {\n  expect(1).toBe(1)\n})\n")
+  const callsPath = join(dir, "calls.txt")
+  const binary = writeCleanupStub(
+    dir,
+    [
+      "#!/bin/sh",
+      'if [ "$1" = "--version" ]; then echo "test-checker 0.6.0"; exit 0; fi',
+      `printf 'call\\n' >> '${callsPath}'`,
+      "cat > /dev/null",
+      "printf '%s\\n' '[test-checker] cleanup pass: 0 removed, 0 kept awaiting approval.' >&2",
+      "exit 0",
+      "",
+    ].join("\n"),
+  )
+  const cases: Array<[string, string[]]> = [
+    ["audit", ["--paths"]],
+    ["audit", ["--paths="]],
+    ["audit", ["--paths", " , "]],
+    ["cleanup", ["--paths"]],
+    ["cleanup", ["--paths="]],
+    ["cleanup", ["--paths", " , "]],
+  ]
+
+  for (const [command, args] of cases) {
+    const result = runCli(["guard", command, ...args], dir, { TC_BINARY: binary })
+    expect(result.exitCode).toBe(2)
+    expect(result.stderr).toContain("--paths")
+    expect(result.stdout).toBe("")
+  }
+  expect(existsSync(callsPath)).toBe(false)
 })

@@ -1,16 +1,10 @@
-// On-demand cleanup pass over EXISTING test files. This module classifies the
-// files, feeds the real `test-checker --strip` run a whole-file payload, and
-// renders what the binary reports. The approval gate lives in the binary: only
-// candidates covered by a committed `.test-checker.json` `remove` entry are
-// rewritten. The plugin never edits a file itself and never relaxes the gate.
-//
-// Fail-open: a missing, stale or pre-`--strip` binary reports why nothing was
-// rewritten instead of failing the command or throwing into the host.
+// On-demand cleanup over existing tests: delegates `--strip` to test-checker and renders its report.
+// The binary owns the approval gate; the plugin never rewrites files. Missing/stale binaries fail open.
 
 import { tool } from "@opencode-ai/plugin"
 import { existsSync, readFileSync } from "node:fs"
 import { relative } from "node:path"
-import { isSecretFile, listRepositoryFiles } from "./audit"
+import { enumerateRepositoryFiles, isSecretFile, MAX_FILES, requirePathsArgument } from "./audit"
 import { getTestCheckerPath, removalVersionReason, testCheckerHookInput } from "./cli"
 import type { StripPolicy } from "./core/config"
 import { detectLanguage, isSupportedLanguage } from "./core/diff"
@@ -23,10 +17,7 @@ import type { HookInput } from "./types"
 
 const CLEANUP_TIMEOUT_MS = 30_000
 
-// The binary appends this summary to stderr for every `--strip` run. Its
-// absence is how an older binary (unknown `--strip`) is detected. The summary
-// gained a ` (<policy>)` suffix when `--strip-policy` shipped, so the marker
-// stops before it and the suffix is what proves the binary honoured the flag.
+// Summary is absent on pre-`--strip` binaries; the policy suffix proves `--strip-policy` was honoured.
 const SUMMARY_MARKER = "[test-checker] cleanup pass"
 const SUMMARY_LINE = /\[test-checker\] cleanup pass(?: \(([a-z]+)\))?:/
 
@@ -43,11 +34,8 @@ export interface CleanupStderrSummary {
   removed: CleanupItem[]
   kept: CleanupItem[]
   note?: string
-  // False when stderr carried no `[test-checker] cleanup pass:` summary, which
-  // is the expected output of a binary that predates `--strip`.
+  // False when stderr lacks the cleanup-pass summary (binary predates --strip).
   summary: boolean
-  // The policy the binary named in its summary; absent when it predates
-  // `--strip-policy` and so applied its own default.
   policy?: string
 }
 
@@ -60,9 +48,7 @@ export interface CleanupFileReport {
   note?: string
   error?: string
   policy?: string
-  // Whether the file on disk differed after the binary ran.
   contentChanged?: boolean
-  // Set when the run's reported effect does not match the file on disk.
   warning?: string
 }
 
@@ -74,11 +60,10 @@ export interface CleanupReport {
   unsupported: boolean
   generatedAt: string
   stripPolicy: StripPolicy
-  // The policy the binary echoed back, when it echoes one at all: a build that
-  // predates `--strip-policy` ignores the flag and reports no level.
+  // Policy echoed by the binary; absent when it predates --strip-policy.
   reportedPolicy?: string
-  // True when the binary was asked to propose removals instead of writing.
   propose?: boolean
+  truncated?: boolean
 }
 
 export type CleanupRun =
@@ -97,15 +82,13 @@ export interface CleanupDeps {
 
 export interface CleanupOptions {
   directory: string
-  // Empty means `DEFAULT_TEST_PATTERNS`; a resolved test guard passes its
-  // configured `test_patterns` instead.
+  // Empty means DEFAULT_TEST_PATTERNS.
   testPatterns?: string[]
   paths?: string[]
   cliPath?: string
   timeoutMs?: number
-  // `balanced` unless a configured test guard asks for another tier.
+  // Defaults to balanced.
   stripPolicy?: StripPolicy
-  // Dry run: pass `--propose` so the binary reports what it would remove and writes nothing.
   propose?: boolean
 }
 
@@ -141,8 +124,7 @@ export function parseCleanupSummary(stderr: string): CleanupStderrSummary {
   return { removed, kept, ...(note ? { note } : {}), summary, ...(policy ? { policy } : {}) }
 }
 
-// Same payload shape as the live analyzer's `buildTestCheckerInput`: a whole
-// file Write. The binary reads the file on disk as the source of truth.
+// Whole-file Write payload; the binary reads the file on disk.
 function cleanupPayload(filePath: string, cwd: string, content: string): HookInput {
   return testCheckerHookInput({
     sessionID: "guard-cleanup",
@@ -194,15 +176,16 @@ function display(filePath: string, directory: string): string {
 }
 
 export async function collectCleanup(options: CleanupOptions, deps: CleanupDeps = {}): Promise<CleanupReport> {
+  const paths = requirePathsArgument(options.paths)
   const directory = options.directory
   const testPatterns = options.testPatterns ?? []
   const run = deps.run ?? defaultRun
   const policy = options.stripPolicy ?? "balanced"
   const propose = options.propose === true
 
-  const skipped: string[] = []
   const testFiles: string[] = []
-  for (const filePath of listRepositoryFiles(directory, options.paths)) {
+  const { files: repositoryFiles, truncated, skipped } = enumerateRepositoryFiles(directory, paths)
+  for (const filePath of repositoryFiles) {
     if (isSecretFile(filePath)) {
       skipped.push(`${display(filePath, directory)} (secret file pattern)`)
       continue
@@ -226,6 +209,7 @@ export async function collectCleanup(options: CleanupOptions, deps: CleanupDeps 
       unsupported: false,
       generatedAt: new Date().toISOString(),
       stripPolicy: policy,
+      ...(truncated ? { truncated: true } : {}),
     }
   }
 
@@ -306,6 +290,7 @@ export async function collectCleanup(options: CleanupOptions, deps: CleanupDeps 
     generatedAt: new Date().toISOString(),
     stripPolicy: policy,
     ...(reportedPolicy ? { reportedPolicy } : {}),
+    ...(truncated ? { truncated: true } : {}),
     ...(propose ? { propose: true } : {}),
   }
 }
@@ -316,6 +301,10 @@ export function renderCleanup(report: CleanupReport): string {
   lines.push("")
   lines.push(`Generated ${report.generatedAt}`)
   lines.push("")
+  if (report.truncated) {
+    lines.push(`The file list was truncated at the ${MAX_FILES}-file safety cap; these results cover only part of the scope.`)
+    lines.push("")
+  }
 
   const removed = report.files.reduce((count, file) => count + file.removed.length, 0)
   const kept = report.files.reduce((count, file) => count + file.kept.length, 0)
@@ -327,7 +316,13 @@ export function renderCleanup(report: CleanupReport): string {
   }
 
   if (report.files.length === 0) {
-    lines.push("No test files found. Nothing to clean up.")
+    lines.push(
+      report.truncated
+        ? `No test files found in the truncated subset of ${MAX_FILES} files; the scope is incomplete.`
+        : report.skipped.length > 0
+          ? "No test files were checked; see Skipped above."
+          : "No test files found. Nothing to clean up.",
+    )
     appendSkipped(lines, report.skipped)
     return lines.join("\n")
   }
@@ -351,8 +346,7 @@ export function renderCleanup(report: CleanupReport): string {
   lines.push("")
 
   if (report.reportedPolicy === undefined) {
-    // A build without the flag removes every approved candidate, which is
-    // `aggressive`; asking for that tier is already what happens.
+    // Builds without the flag remove every approved candidate (aggressive).
     if (report.stripPolicy !== "aggressive") {
       lines.push(
         `The installed test-checker did not echo a \`--strip-policy\` level, so it predates the flag and removed every approved candidate instead of honouring \`${report.stripPolicy}\`. Upgrade it to enforce the configured tier.`,
@@ -403,7 +397,13 @@ export function renderCleanup(report: CleanupReport): string {
   )
 
   if (removed === 0 && kept === 0 && errors.length === 0 && noSummary.length === 0) {
-    lines.push("No cleanup candidates. Nothing to clean up.")
+    lines.push(
+      report.truncated
+        ? "No cleanup candidates in the truncated subset; the scope is incomplete."
+        : report.skipped.length > 0
+          ? "No cleanup candidates in the files checked; see Skipped above."
+          : "No cleanup candidates. Nothing to clean up.",
+    )
   }
 
   appendSkipped(lines, report.skipped)
@@ -445,6 +445,7 @@ export function createGuardCleanupTool(options: {
       propose: tool.schema.boolean().optional(),
     },
     execute: async args => {
+      const paths = requirePathsArgument(args?.paths)
       try {
         const config = tryResolveConfig(options.getConfig)
         return await runCleanup(
@@ -452,7 +453,7 @@ export function createGuardCleanupTool(options: {
             directory: options.directory,
             testPatterns: config?.testPatterns ?? [],
             stripPolicy: config?.stripPolicy,
-            ...(args?.paths ? { paths: args.paths } : {}),
+            ...(paths ? { paths } : {}),
             ...(args?.propose ? { propose: args.propose } : {}),
           },
           options.deps,

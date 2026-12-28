@@ -110,9 +110,10 @@ product, not just the implementation.
   The one deletion path is the checker binary's `--strip` pass (`cleanup` or
   opt-in `auto_fix`), which removes only what the repo config's `remove` entries
   approve; it is off in the live hook by default.
-- Audit is read-only and bounded: git-tracked files where available, excluded
-  dependency and vendor directories, a 500-file cap, secret-file patterns
-  skipped, and no file content in logs. Debug logging never prints tool payloads:
-  it records the tool name, file path and payload length only.
+- Audit is read-only and bounded: git-tracked files where available,
+  dependency/vendor and hidden paths excluded by default, a 500-file cap,
+  secret-file patterns skipped, and no file content in logs. Explicit globs that
+  target excluded or hidden paths report them as skipped. Debug logging records
+  only tool name, file path and payload length.
 - Each rule ships three tests: a positive, a negative that stays silent, and an
   anti-false-positive case.

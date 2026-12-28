@@ -2370,7 +2370,7 @@ function createCommentGuard(getConfig, deps = {}) {
 // src/audit.ts
 import { tool } from "@opencode-ai/plugin";
 import { lstatSync, readdirSync as readdirSync2, statSync } from "fs";
-import { isAbsolute as isAbsolute2, join as join3, relative as relative2, sep as sep2 } from "path";
+import { isAbsolute as isAbsolute2, join as join3, relative as relative2, resolve, sep as sep2 } from "path";
 
 // src/core/test-command.ts
 import { join as join2 } from "path";
@@ -2412,90 +2412,435 @@ var MAX_FILES = 500;
 function isSecretFile(filePath) {
   return SECRET_PATTERNS.some((pattern) => pattern.test(filePath));
 }
-function walk(dir, out, limit) {
+function formatSkip(entry) {
+  return `${entry.path} (${entry.reason}; skipped)`;
+}
+function describePath(root, candidate) {
+  const rel = relative2(root, candidate);
+  return rel.length > 0 && rel !== ".." && !rel.startsWith(`..${sep2}`) && !isAbsolute2(rel) ? rel : candidate;
+}
+function recordSkip(skipped, root, candidate, reason, isDirectory) {
+  skipped?.push({ path: describePath(root, candidate), reason, isDirectory });
+}
+function isSymlinkDirectory(filePath) {
+  try {
+    return statSync(filePath).isDirectory();
+  } catch {
+    return true;
+  }
+}
+var UTF8_STRICT = new TextDecoder("utf-8", { fatal: true });
+var UTF8_LOSSY = new TextDecoder("utf-8");
+var INVALID_UTF8_REASON = "invalid UTF-8 filename";
+function recordInvalidPath(skipped) {
+  skipped?.push({ path: "<invalid UTF-8 path>", reason: INVALID_UTF8_REASON, isDirectory: false });
+}
+function shouldReportInvalidPath(lossyRel, ignoredGlob, isDirectory) {
+  const relevant = ignoredGlob !== undefined && globRelevantSkippedPath(ignoredGlob, lossyRel, isDirectory);
+  return isIgnoredPath(lossyRel) ? relevant : ignoredGlob === undefined || relevant;
+}
+function rawEntryIsDirectory(dir, raw) {
+  try {
+    const base = dir.endsWith(sep2) ? dir : dir + sep2;
+    return lstatSync(Buffer.concat([Buffer.from(base), raw])).isDirectory();
+  } catch {
+    return false;
+  }
+}
+function walk(dir, out, limit, skipped, root = dir, ignoredGlob, seen) {
   if (out.length >= limit)
     return;
   let entries;
+  const invalidEntries = [];
   try {
-    entries = readdirSync2(dir);
+    entries = [];
+    for (const raw of readdirSync2(dir, { encoding: "buffer" })) {
+      try {
+        entries.push(UTF8_STRICT.decode(raw));
+      } catch {
+        invalidEntries.push(raw);
+      }
+    }
+    entries.sort();
   } catch {
+    recordSkip(skipped, root, dir, "unreadable directory", true);
     return;
+  }
+  for (const raw of invalidEntries) {
+    const lossyRel = describePath(root, join3(dir, UTF8_LOSSY.decode(raw)));
+    const isDirectory = rawEntryIsDirectory(dir, raw);
+    if (shouldReportInvalidPath(lossyRel, ignoredGlob, isDirectory))
+      recordInvalidPath(skipped);
   }
   for (const entry of entries) {
     if (out.length >= limit)
       return;
-    if (entry.startsWith(".") && entry !== ".env.example")
+    const hidden = entry.startsWith(".") && entry !== ".env.example";
+    if (hidden && !ignoredGlob)
       continue;
     const full = join3(dir, entry);
     let stat;
     try {
       stat = lstatSync(full);
-    } catch {
+    } catch (error) {
+      if (error.code !== "ENOENT") {
+        recordSkip(skipped, root, full, "unreadable path", true);
+      }
       continue;
     }
-    if (stat.isSymbolicLink())
+    if (stat.isSymbolicLink()) {
+      recordSkip(skipped, root, full, "symlink", isSymlinkDirectory(full));
       continue;
-    if (stat.isDirectory()) {
-      if (EXCLUDED_DIRS.has(entry))
+    }
+    if (stat.isDirectory() || hidden) {
+      const excluded = hidden || stat.isDirectory() && EXCLUDED_DIRS.has(entry);
+      if (excluded) {
+        if (ignoredGlob && globRelevantSkippedPath(ignoredGlob, describePath(root, full), stat.isDirectory())) {
+          recordSkip(skipped, root, full, "excluded or hidden path", stat.isDirectory());
+        }
         continue;
-      walk(full, out, limit);
-    } else if (stat.isFile()) {
+      }
+    }
+    if (stat.isDirectory())
+      walk(full, out, limit, skipped, root, ignoredGlob, seen);
+    else if (stat.isFile()) {
+      if (seen?.has(full))
+        continue;
       out.push(full);
+      seen?.add(full);
     }
   }
 }
-function gitTrackedFiles(directory) {
-  try {
-    const result = Bun.spawnSync(["git", "ls-files"], { cwd: directory, stdout: "pipe", stderr: "ignore" });
-    if (result.exitCode === 0) {
-      return result.stdout.toString().split(`
-`).filter((line) => line.trim().length > 0).map((line) => join3(directory, line));
+function isWithinDirectory(directory, candidate) {
+  const rel = relative2(directory, candidate);
+  if (rel === ".." || rel.startsWith(`..${sep2}`) || isAbsolute2(rel))
+    return;
+  return rel;
+}
+function pathRejectionReason(directory, candidate) {
+  const rel = isWithinDirectory(directory, candidate);
+  if (rel === undefined)
+    return "outside repository";
+  if (rel.length === 0)
+    return;
+  let current = directory;
+  const segments = rel.split(sep2);
+  for (let i = 0;i < segments.length; i++) {
+    current = join3(current, segments[i]);
+    let stat;
+    try {
+      stat = lstatSync(current);
+    } catch (error) {
+      if (error.code === "ENOENT")
+        return;
+      return "unreadable path";
     }
-  } catch {}
+    if (stat.isSymbolicLink())
+      return "symlink";
+    if (i < segments.length - 1 && !stat.isDirectory())
+      return "path ancestor is not a directory";
+  }
   return;
 }
-function expandGlobEntry(directory, pattern) {
-  const candidates = gitTrackedFiles(directory) ?? (() => {
-    const files = [];
-    walk(directory, files, MAX_FILES);
-    return files;
-  })();
-  const prefix = directory.endsWith(sep2) ? directory : directory + sep2;
-  const normalizedPattern = pattern.replace(/\\/g, "/");
-  return candidates.filter((file) => {
-    const relative = file.startsWith(prefix) ? file.slice(prefix.length) : file;
-    return matchesGlob(normalizedPattern, relative.replace(/\\/g, "/"));
-  });
+function isIgnoredPath(relPath, isDirectory = false) {
+  const segments = relPath.replace(/\\/g, "/").split("/");
+  for (let index = 0;index < segments.length; index++) {
+    const segment = segments[index];
+    const last = index === segments.length - 1;
+    if ((!last || isDirectory) && EXCLUDED_DIRS.has(segment))
+      return true;
+    if (segment.startsWith(".") && !(segment === ".env.example" && last && !isDirectory))
+      return true;
+  }
+  return false;
 }
-function listRepositoryFiles(directory, paths) {
+function splitNulEntries(data) {
+  const entries = [];
+  let start = 0;
+  for (let index = 0;index <= data.length; index++) {
+    if (index < data.length && data[index] !== 0)
+      continue;
+    if (index > start)
+      entries.push(data.subarray(start, index));
+    start = index + 1;
+  }
+  return entries;
+}
+function readGitTrackedEntries(directory) {
+  try {
+    const result = Bun.spawnSync(["git", "ls-files", "-z"], { cwd: directory, stdout: "pipe", stderr: "ignore" });
+    if (result.exitCode !== 0)
+      return;
+    return splitNulEntries(result.stdout).map((raw) => {
+      try {
+        return { raw, line: UTF8_STRICT.decode(raw) };
+      } catch {
+        return { raw };
+      }
+    });
+  } catch {
+    return;
+  }
+}
+function collectTrackedFiles(directory, entries, skipped, options) {
+  const files = [];
+  for (const entry of entries) {
+    if (files.length >= options.limit)
+      break;
+    if (entry.line === undefined) {
+      if (shouldReportInvalidPath(UTF8_LOSSY.decode(entry.raw), options.ignoredGlob, false)) {
+        recordInvalidPath(skipped);
+      }
+      continue;
+    }
+    const filePath = join3(directory, entry.line);
+    const rel = describePath(directory, filePath);
+    if (isIgnoredPath(rel)) {
+      if (options.ignoredGlob && globRelevantSkippedPath(options.ignoredGlob, rel, false)) {
+        recordSkip(skipped, directory, filePath, "excluded or hidden path", false);
+      }
+      continue;
+    }
+    if (options.match && !options.match(rel))
+      continue;
+    if (options.seen?.has(filePath))
+      continue;
+    const issue = pathRejectionReason(directory, filePath);
+    if (issue) {
+      const isDirectory = issue === "symlink" ? isSymlinkDirectory(filePath) : true;
+      recordSkip(skipped, directory, filePath, issue, isDirectory);
+      continue;
+    }
+    try {
+      if (lstatSync(filePath).isFile()) {
+        files.push(filePath);
+        options.seen?.add(filePath);
+      } else
+        recordSkip(skipped, directory, filePath, "not a regular file", true);
+    } catch (error) {
+      if (error.code === "ENOENT") {
+        files.push(filePath);
+        options.seen?.add(filePath);
+      } else
+        recordSkip(skipped, directory, filePath, "unreadable path", true);
+    }
+  }
+  return files;
+}
+function globPatternCanMatchDescendant(patternSegments, directorySegments) {
+  const match = (patternIndex, directoryIndex) => {
+    if (directoryIndex === directorySegments.length)
+      return patternIndex < patternSegments.length;
+    if (patternIndex === patternSegments.length)
+      return false;
+    const patternSegment = patternSegments[patternIndex];
+    if (patternSegment === "**") {
+      return match(patternIndex + 1, directoryIndex) || match(patternIndex, directoryIndex + 1);
+    }
+    return matchesGlob(patternSegment, directorySegments[directoryIndex]) && match(patternIndex + 1, directoryIndex + 1);
+  };
+  return match(0, 0);
+}
+function globEmbeddedDoubleStar(pattern) {
+  return pattern.split("/").some((segment) => segment !== "**" && segment.includes("**"));
+}
+function globWithinFixedPrefix(pattern, path) {
+  const wildcard = pattern.search(/[*?]/);
+  const literal = wildcard === -1 ? pattern : pattern.slice(0, wildcard);
+  const slash = literal.lastIndexOf("/");
+  if (slash < 0)
+    return true;
+  const prefix = literal.slice(0, slash + 1);
+  const prefixDir = prefix.slice(0, -1);
+  return path === prefixDir || path.startsWith(prefix) || prefix.startsWith(`${path}/`);
+}
+function globRelevantSkippedPath(pattern, path, isDirectory) {
+  const normalizedPattern = pattern.replace(/\\/g, "/");
+  const normalizedPath = path.replace(/\\/g, "/");
+  if (matchesGlob(normalizedPattern, normalizedPath))
+    return true;
+  if (!isDirectory)
+    return false;
+  if (globEmbeddedDoubleStar(normalizedPattern))
+    return globWithinFixedPrefix(normalizedPattern, normalizedPath);
+  return globPatternCanMatchDescendant(normalizedPattern.split("/"), normalizedPath.split("/"));
+}
+function normalizeGlobPattern(directory, entry) {
+  if (entry.split(/[\\/]/).includes(".."))
+    return { reason: "outside repository" };
+  const abs = resolve(directory, entry);
+  if (isWithinDirectory(directory, abs) === undefined)
+    return { reason: "outside repository" };
+  const issue = pathRejectionReason(directory, abs);
+  if (issue)
+    return { reason: issue };
+  const pattern = relative2(directory, abs).replace(/\\/g, "/");
+  if (pattern.length === 0)
+    return { reason: "outside repository" };
+  return { pattern };
+}
+function globLiteralDirectoryPrefix(pattern) {
+  const wildcard = pattern.search(/[*?]/);
+  if (wildcard === -1)
+    return;
+  const literal = pattern.slice(0, wildcard);
+  const slash = literal.lastIndexOf("/");
+  if (slash <= 0)
+    return;
+  return literal.slice(0, slash);
+}
+function checkGlobPrefix(directory, pattern, skipped) {
+  const prefixRel = globLiteralDirectoryPrefix(pattern);
+  if (!prefixRel)
+    return;
+  const prefixPath = join3(directory, prefixRel);
+  let stat;
+  try {
+    stat = lstatSync(prefixPath);
+  } catch (error) {
+    const code = error.code;
+    if (code === "ENOENT")
+      recordSkip(skipped, directory, prefixPath, "missing", true);
+    else
+      recordSkip(skipped, directory, prefixPath, "unreadable path", true);
+    return "stop";
+  }
+  if (stat.isSymbolicLink()) {
+    recordSkip(skipped, directory, prefixPath, "symlink", isSymlinkDirectory(prefixPath));
+    return "stop";
+  }
+  if (!stat.isDirectory()) {
+    recordSkip(skipped, directory, prefixPath, "path ancestor is not a directory", false);
+    return "stop";
+  }
+  if (isIgnoredPath(prefixRel, true)) {
+    recordSkip(skipped, directory, prefixPath, "excluded or hidden path", true);
+  }
+  return;
+}
+function expandGlobEntry(directory, pattern, skipped, limit, getTrackedEntries, seen) {
+  limit = Math.max(0, limit);
+  const localSkipped = [];
+  const mergeSkipped = () => {
+    const seenSkipped = new Set(skipped.map(formatSkip));
+    for (const entry of localSkipped) {
+      if (entry.reason !== INVALID_UTF8_REASON && entry.path !== directory && !globRelevantSkippedPath(pattern, entry.path, entry.isDirectory)) {
+        continue;
+      }
+      const formatted = formatSkip(entry);
+      if (seenSkipped.has(formatted))
+        continue;
+      seenSkipped.add(formatted);
+      skipped.push(entry);
+    }
+  };
+  if (checkGlobPrefix(directory, pattern, localSkipped) === "stop") {
+    mergeSkipped();
+    return { files: [], capped: false };
+  }
+  const tracked = getTrackedEntries();
+  if (tracked) {
+    const files = collectTrackedFiles(directory, tracked, localSkipped, {
+      ignoredGlob: pattern,
+      match: (rel) => matchesGlob(pattern, rel),
+      limit,
+      seen
+    });
+    mergeSkipped();
+    return { files, capped: false };
+  }
+  const candidates = [];
+  walk(directory, candidates, MAX_FILES + 1, localSkipped, directory, pattern);
+  const capped = candidates.length > MAX_FILES;
+  const prefix = directory.endsWith(sep2) ? directory : directory + sep2;
+  const matched = candidates.filter((file) => {
+    const rel = file.startsWith(prefix) ? file.slice(prefix.length) : file;
+    return matchesGlob(pattern, rel.replace(/\\/g, "/")) && !seen.has(file);
+  });
+  const files = matched.slice(0, limit);
+  for (const file of files)
+    seen.add(file);
+  mergeSkipped();
+  return { files, capped };
+}
+function enumerateRepositoryFiles(directory, paths) {
+  const normalizedPaths = requirePathsArgument(paths);
+  directory = resolve(directory);
   const collected = [];
-  if (paths && paths.length > 0) {
-    for (const entry of paths) {
+  const skipped = [];
+  const limit = MAX_FILES + 1;
+  if (normalizedPaths) {
+    let globCapped = false;
+    const seen = new Set;
+    let cachedTracked = null;
+    const getTrackedEntries = () => {
+      if (cachedTracked === null)
+        cachedTracked = readGitTrackedEntries(directory);
+      return cachedTracked;
+    };
+    for (const entry of normalizedPaths) {
+      if (collected.length >= limit)
+        break;
       if (/[*?]/.test(entry)) {
-        collected.push(...expandGlobEntry(directory, entry));
-        if (collected.length >= MAX_FILES)
+        const normalized = normalizeGlobPattern(directory, entry);
+        if ("reason" in normalized) {
+          recordSkip(skipped, directory, resolve(directory, entry), normalized.reason, false);
+          continue;
+        }
+        const expanded = expandGlobEntry(directory, normalized.pattern, skipped, Math.max(0, limit - collected.length), getTrackedEntries, seen);
+        collected.push(...expanded.files);
+        if (expanded.capped)
+          globCapped = true;
+        if (collected.length >= limit)
           break;
         continue;
       }
-      const abs = isAbsolute2(entry) ? entry : join3(directory, entry);
-      const rel = relative2(directory, abs);
-      if (rel === ".." || rel.startsWith(`..${sep2}`) || isAbsolute2(rel))
+      const abs = resolve(directory, entry);
+      const issue = pathRejectionReason(directory, abs);
+      if (issue) {
+        recordSkip(skipped, directory, abs, issue, true);
         continue;
+      }
       try {
-        const stat = statSync(abs);
+        const stat = lstatSync(abs);
         if (stat.isDirectory())
-          walk(abs, collected, MAX_FILES);
-        else if (stat.isFile())
-          collected.push(abs);
-      } catch {}
+          walk(abs, collected, limit, skipped, directory, undefined, seen);
+        else if (stat.isFile()) {
+          if (collected.length < limit && !seen.has(abs)) {
+            seen.add(abs);
+            collected.push(abs);
+          }
+        } else
+          recordSkip(skipped, directory, abs, "not a regular file", true);
+      } catch (error) {
+        if (error.code === "ENOENT") {
+          recordSkip(skipped, directory, abs, "missing", false);
+        } else {
+          recordSkip(skipped, directory, abs, "unreadable path", true);
+        }
+      }
     }
-    return collected.slice(0, MAX_FILES);
+    return {
+      files: collected.slice(0, MAX_FILES),
+      truncated: collected.length > MAX_FILES || globCapped,
+      skipped: skipped.map(formatSkip)
+    };
   }
-  const tracked = gitTrackedFiles(directory);
-  if (tracked)
-    return tracked.slice(0, MAX_FILES);
-  walk(directory, collected, MAX_FILES);
-  return collected;
+  const trackedEntries = readGitTrackedEntries(directory);
+  if (trackedEntries) {
+    const tracked = collectTrackedFiles(directory, trackedEntries, skipped, { limit });
+    return {
+      files: tracked.slice(0, MAX_FILES),
+      truncated: tracked.length > MAX_FILES,
+      skipped: skipped.map(formatSkip)
+    };
+  }
+  walk(directory, collected, limit, skipped, directory);
+  return {
+    files: collected.slice(0, MAX_FILES),
+    truncated: collected.length > MAX_FILES,
+    skipped: skipped.map(formatSkip)
+  };
 }
 var COMMENT_BLOCK = /<comment\s+([^>]*)>([\s\S]*?)<\/comment>/g;
 function parseCommentsXml(xml) {
@@ -2534,7 +2879,7 @@ function validExcerpt(text) {
 async function auditTestFile(file, includeAdvisory, deps = {}) {
   const content = readFileIfExists(file.filePath);
   if (content === undefined)
-    return { findings: [] };
+    return { findings: [], didNotRun: "file is missing or unreadable" };
   const input = testCheckerHookInput({
     sessionID: "guard-audit",
     toolName: "Write",
@@ -2567,7 +2912,7 @@ async function auditTestFile(file, includeAdvisory, deps = {}) {
   }
   return { findings };
 }
-async function defaultRunCheck(filePath, content) {
+async function defaultRunCheck(filePath, content, directory) {
   const cliPath = await getCommentCheckerPath();
   if (!cliPath) {
     return { findings: [], didNotRun: "comment-checker binary not found" };
@@ -2575,7 +2920,7 @@ async function defaultRunCheck(filePath, content) {
   const result = await runCommentChecker(commentHookInput({
     sessionID: "guard-audit",
     toolName: "Write",
-    cwd: process.cwd(),
+    cwd: directory,
     toolInput: { file_path: filePath, content }
   }));
   if (result.didNotRun)
@@ -2587,8 +2932,9 @@ async function defaultRunCheck(filePath, content) {
 async function auditComments(file, deps = {}) {
   const content = readFileIfExists(file.filePath);
   if (content === undefined)
-    return { findings: [] };
-  const runCheck = deps.runCheck ?? defaultRunCheck;
+    return { findings: [], didNotRun: "file is missing or unreadable" };
+  const directory = deps.directory ?? process.cwd();
+  const runCheck = deps.runCheck ?? ((filePath, text) => defaultRunCheck(filePath, text, directory));
   let outcome;
   try {
     outcome = await runCheck(file.filePath, content);
@@ -2604,7 +2950,7 @@ async function auditComments(file, deps = {}) {
   }
   return outcome.didNotRun ? { findings, didNotRun: outcome.didNotRun } : { findings };
 }
-function renderAudit(report, format = "markdown") {
+function renderAudit(report, format = "markdown", directory = process.cwd()) {
   if (format === "json")
     return JSON.stringify(report, null, 2);
   const lines = [];
@@ -2613,10 +2959,12 @@ function renderAudit(report, format = "markdown") {
   lines.push(`Scope: ${report.scope} \u2014 generated ${report.generatedAt}`);
   if (report.testCommand)
     lines.push(`Test command: \`${report.testCommand}\``);
+  if (report.truncated)
+    lines.push(`Scope was truncated at the ${MAX_FILES}-file safety cap; results are incomplete.`);
   lines.push("");
   if (report.comments.length > 0) {
     appendTable(lines, "Comments", ["file:line", "action", "confidence", "excerpt"], report.comments.map((finding) => [
-      `${display(finding.filePath)}:${finding.line}`,
+      `${display(finding.filePath, directory)}:${finding.line}`,
       finding.action,
       finding.confidence,
       finding.text
@@ -2624,7 +2972,7 @@ function renderAudit(report, format = "markdown") {
   }
   if (report.tests.length > 0) {
     appendTable(lines, "Tests", ["file:line", "rule", "action", "confidence", "excerpt"], report.tests.map((finding) => [
-      `${display(finding.filePath)}:${finding.line}`,
+      `${display(finding.filePath, directory)}:${finding.line}`,
       finding.rule,
       finding.action,
       finding.confidence,
@@ -2638,7 +2986,7 @@ function renderAudit(report, format = "markdown") {
     lines.push("");
   }
   if (report.comments.length === 0 && report.tests.length === 0) {
-    lines.push(report.didNotRun.length > 0 ? "No findings, but the check did not run - see Did not run above." : "No findings. Nothing to clean up.");
+    lines.push(report.didNotRun.length > 0 ? "No findings, but the check did not run - see Did not run above." : report.truncated ? "No findings in the truncated file subset; the scope is incomplete." : report.skipped.length > 0 ? "No findings in the files checked; see Skipped above." : "No findings. Nothing to clean up.");
   } else {
     const high = [...report.comments, ...report.tests].filter((finding) => finding.confidence === "high");
     if (high.length === 0) {
@@ -2650,30 +2998,36 @@ function renderAudit(report, format = "markdown") {
   return lines.join(`
 `);
 }
-function display(filePath) {
-  return relative2(process.cwd(), filePath) || filePath;
+function display(filePath, directory) {
+  return relative2(directory, filePath) || filePath;
 }
 async function runAudit(options, deps = {}) {
+  const paths = requirePathsArgument(options.paths);
   const scope = options.scope ?? "both";
   const format = options.format ?? "markdown";
   const includeAdvisory = options.includeAdvisory ?? false;
   const config = tryResolveConfig(options.getConfig);
   const testPatterns = config?.testPatterns ?? [];
-  const skipped = [];
-  const files = listRepositoryFiles(options.directory, options.paths);
+  const { files, truncated, skipped } = enumerateRepositoryFiles(options.directory, paths);
   const audited = [];
   for (const filePath of files) {
     if (isSecretFile(filePath)) {
-      skipped.push(`${display(filePath)} (secret file pattern)`);
+      skipped.push(`${display(filePath, options.directory)} (secret file pattern)`);
       continue;
     }
     const language = detectLanguage(filePath);
+    const commentEligible = isSupportedLanguage(language);
     const nonTestGate = isHarnessPath(filePath) || isTestConfigPath(filePath);
-    if (!isSupportedLanguage(language) && !(nonTestGate && scope !== "comments"))
+    const testEligible = scope !== "comments" && isSelectedTestPath(filePath, testPatterns);
+    if (!commentEligible && !(nonTestGate && testEligible))
       continue;
-    if (scope !== "comments" && !isSelectedTestPath(filePath, testPatterns))
-      continue;
-    audited.push({ filePath, display: display(filePath), language, isTestFile: isTestFileForAnalysis(filePath, testPatterns) });
+    audited.push({
+      filePath,
+      display: display(filePath, options.directory),
+      language,
+      isTestFile: isTestFileForAnalysis(filePath, testPatterns),
+      testEligible
+    });
   }
   const comments = [];
   const tests = [];
@@ -2681,12 +3035,12 @@ async function runAudit(options, deps = {}) {
   for (const file of audited) {
     try {
       if (scope === "comments" || scope === "both") {
-        const outcome = await auditComments(file, deps);
+        const outcome = await auditComments(file, { ...deps, directory: deps.directory ?? options.directory });
         comments.push(...outcome.findings);
         if (outcome.didNotRun)
           didNotRun.add(`${file.display}: ${outcome.didNotRun}`);
       }
-      if (scope === "tests" || scope === "both") {
+      if ((scope === "tests" || scope === "both") && file.testEligible) {
         const outcome = await auditTestFile(file, includeAdvisory, {
           directory: options.directory,
           ...deps.runTest ? { runTest: deps.runTest } : {}
@@ -2706,12 +3060,25 @@ async function runAudit(options, deps = {}) {
     skipped,
     didNotRun: [...didNotRun],
     generatedAt: new Date().toISOString(),
+    truncated,
     testCommand: config?.testCommand ?? detectTestCommand(options.directory)
-  }, format);
+  }, format, options.directory);
+}
+function parsePathsArgument(paths) {
+  if (paths === undefined)
+    return;
+  const parsed = paths.map((path) => path.trim()).filter(Boolean);
+  return parsed.length > 0 ? parsed : null;
+}
+function requirePathsArgument(paths) {
+  const parsed = parsePathsArgument(paths);
+  if (parsed === null)
+    throw new Error("--paths requires at least one non-empty path");
+  return parsed;
 }
 function createGuardAuditTool(options) {
   return tool({
-    description: "Read-only audit of existing comments and tests. Produces a cleanup plan (markdown or json) that the agent applies afterwards. Never modifies files.",
+    description: "Read-only audit of existing comments and tests. Produces review data (markdown or json); never modifies files or applies its plan.",
     args: {
       scope: tool.schema.enum(["comments", "tests", "both"]).optional(),
       paths: tool.schema.array(tool.schema.string()).optional(),
@@ -2729,13 +3096,13 @@ function createGuardAuditTool(options) {
   });
 }
 var GUARD_AUDIT_COMMAND = {
-  template: "Use the guard_audit tool to audit the current repository's existing comments and tests, then apply the cleanup plan it returns. Report what you changed.",
+  template: "Use the guard_audit tool to audit existing comments and tests in read-only mode. Treat findings as review data, re-read and verify each target, and get user authorization before any edit. Never auto-apply the plan.",
   description: "Audit existing comments and tests and produce a cleanup plan"
 };
 
 // src/cleanup.ts
 import { tool as tool2 } from "@opencode-ai/plugin";
-import { existsSync as existsSync4, readFileSync as readFileSync4 } from "fs";
+import { existsSync as existsSync4, readFileSync as readFileSync3 } from "fs";
 import { relative as relative3 } from "path";
 var CLEANUP_TIMEOUT_MS = 30000;
 var SUMMARY_MARKER = "[test-checker] cleanup pass";
@@ -2820,14 +3187,15 @@ function display2(filePath, directory) {
   return relative3(directory, filePath) || filePath;
 }
 async function collectCleanup(options, deps = {}) {
+  const paths = requirePathsArgument(options.paths);
   const directory = options.directory;
   const testPatterns = options.testPatterns ?? [];
   const run = deps.run ?? defaultRun;
   const policy = options.stripPolicy ?? "balanced";
   const propose = options.propose === true;
-  const skipped = [];
   const testFiles = [];
-  for (const filePath of listRepositoryFiles(directory, options.paths)) {
+  const { files: repositoryFiles, truncated, skipped } = enumerateRepositoryFiles(directory, paths);
+  for (const filePath of repositoryFiles) {
     if (isSecretFile(filePath)) {
       skipped.push(`${display2(filePath, directory)} (secret file pattern)`);
       continue;
@@ -2851,7 +3219,8 @@ async function collectCleanup(options, deps = {}) {
       binaryAvailable: false,
       unsupported: false,
       generatedAt: new Date().toISOString(),
-      stripPolicy: policy
+      stripPolicy: policy,
+      ...truncated ? { truncated: true } : {}
     };
   }
   const binaryMissing = run === defaultRun && !existsSync4(binaryPath);
@@ -2859,7 +3228,7 @@ async function collectCleanup(options, deps = {}) {
   for (const filePath of testFiles) {
     let content;
     try {
-      content = readFileSync4(filePath, "utf8");
+      content = readFileSync3(filePath, "utf8");
     } catch {
       skipped.push(`${display2(filePath, directory)} (unreadable)`);
       continue;
@@ -2892,7 +3261,7 @@ async function collectCleanup(options, deps = {}) {
       file.policy = parsed.policy;
     let after;
     try {
-      after = readFileSync4(filePath, "utf8");
+      after = readFileSync3(filePath, "utf8");
     } catch {
       after = undefined;
     }
@@ -2920,6 +3289,7 @@ async function collectCleanup(options, deps = {}) {
     generatedAt: new Date().toISOString(),
     stripPolicy: policy,
     ...reportedPolicy ? { reportedPolicy } : {},
+    ...truncated ? { truncated: true } : {},
     ...propose ? { propose: true } : {}
   };
 }
@@ -2929,6 +3299,10 @@ function renderCleanup(report) {
   lines.push("");
   lines.push(`Generated ${report.generatedAt}`);
   lines.push("");
+  if (report.truncated) {
+    lines.push(`The file list was truncated at the ${MAX_FILES}-file safety cap; these results cover only part of the scope.`);
+    lines.push("");
+  }
   const removed = report.files.reduce((count, file) => count + file.removed.length, 0);
   const kept = report.files.reduce((count, file) => count + file.kept.length, 0);
   if (!report.binaryAvailable) {
@@ -2938,7 +3312,7 @@ function renderCleanup(report) {
 `);
   }
   if (report.files.length === 0) {
-    lines.push("No test files found. Nothing to clean up.");
+    lines.push(report.truncated ? `No test files found in the truncated subset of ${MAX_FILES} files; the scope is incomplete.` : report.skipped.length > 0 ? "No test files were checked; see Skipped above." : "No test files found. Nothing to clean up.");
     appendSkipped(lines, report.skipped);
     return lines.join(`
 `);
@@ -2976,7 +3350,7 @@ function renderCleanup(report) {
   appendSection(lines, "No cleanup summary", noSummary.map((file) => `- \`${file.display}\``), "These files got no cleanup summary from the binary, which happens when it predates `--strip`. Nothing was rewritten.");
   appendSection(lines, "Warnings", report.files.filter((file) => file.warning).map((file) => `- \`${file.display}\`: warning: ${file.warning}`));
   if (removed === 0 && kept === 0 && errors.length === 0 && noSummary.length === 0) {
-    lines.push("No cleanup candidates. Nothing to clean up.");
+    lines.push(report.truncated ? "No cleanup candidates in the truncated subset; the scope is incomplete." : report.skipped.length > 0 ? "No cleanup candidates in the files checked; see Skipped above." : "No cleanup candidates. Nothing to clean up.");
   }
   appendSkipped(lines, report.skipped);
   return lines.join(`
@@ -3006,13 +3380,14 @@ function createGuardCleanupTool(options) {
       propose: tool2.schema.boolean().optional()
     },
     execute: async (args) => {
+      const paths = requirePathsArgument(args?.paths);
       try {
         const config = tryResolveConfig(options.getConfig);
         return await runCleanup({
           directory: options.directory,
           testPatterns: config?.testPatterns ?? [],
           stripPolicy: config?.stripPolicy,
-          ...args?.paths ? { paths: args.paths } : {},
+          ...paths ? { paths } : {},
           ...args?.propose ? { propose: args.propose } : {}
         }, options.deps);
       } catch (err) {
