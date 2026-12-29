@@ -2372,7 +2372,7 @@ import { tool } from "@opencode-ai/plugin";
 import { lstatSync, readdirSync as readdirSync2, statSync } from "fs";
 import { isAbsolute as isAbsolute2, join as join3, relative as relative2, resolve, sep as sep2 } from "path";
 
-// src/core/test-command.ts
+// src/core/command-detection.ts
 import { join as join2 } from "path";
 var CANDIDATES = [
   { file: "pytest.ini", command: "pytest" },

@@ -1750,7 +1750,7 @@ function textHasBypass(text, matchers) {
   return scanBypass(text, matchers).hasMarker;
 }
 
-// src/core/test-command.ts
+// src/core/command-detection.ts
 import { join as join3 } from "path";
 var CANDIDATES = [
   { file: "pytest.ini", command: "pytest" },
