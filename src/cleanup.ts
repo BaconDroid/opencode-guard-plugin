@@ -1,5 +1,3 @@
-// On-demand cleanup over existing tests: delegates `--strip` to test-checker and renders its report.
-// The binary owns the approval gate; the plugin never rewrites files. Missing/stale binaries fail open.
 
 import { tool } from "@opencode-ai/plugin"
 import { existsSync, readFileSync } from "node:fs"
@@ -17,7 +15,6 @@ import type { HookInput } from "./types"
 
 const CLEANUP_TIMEOUT_MS = 30_000
 
-// Summary is absent on pre-`--strip` binaries; the policy suffix proves `--strip-policy` was honoured.
 const SUMMARY_MARKER = "[test-checker] cleanup pass"
 const SUMMARY_LINE = /\[test-checker\] cleanup pass(?: \(([a-z]+)\))?:/
 
@@ -34,7 +31,6 @@ export interface CleanupStderrSummary {
   removed: CleanupItem[]
   kept: CleanupItem[]
   note?: string
-  // False when stderr lacks the cleanup-pass summary (binary predates --strip).
   summary: boolean
   policy?: string
 }
@@ -60,7 +56,6 @@ export interface CleanupReport {
   unsupported: boolean
   generatedAt: string
   stripPolicy: StripPolicy
-  // Policy echoed by the binary; absent when it predates --strip-policy.
   reportedPolicy?: string
   propose?: boolean
   truncated?: boolean
@@ -82,12 +77,10 @@ export interface CleanupDeps {
 
 export interface CleanupOptions {
   directory: string
-  // Empty means DEFAULT_TEST_PATTERNS.
   testPatterns?: string[]
   paths?: string[]
   cliPath?: string
   timeoutMs?: number
-  // Defaults to balanced.
   stripPolicy?: StripPolicy
   propose?: boolean
 }
@@ -124,7 +117,6 @@ export function parseCleanupSummary(stderr: string): CleanupStderrSummary {
   return { removed, kept, ...(note ? { note } : {}), summary, ...(policy ? { policy } : {}) }
 }
 
-// Whole-file Write payload; the binary reads the file on disk.
 function cleanupPayload(filePath: string, cwd: string, content: string): HookInput {
   return testCheckerHookInput({
     sessionID: "guard-cleanup",
@@ -346,7 +338,6 @@ export function renderCleanup(report: CleanupReport): string {
   lines.push("")
 
   if (report.reportedPolicy === undefined) {
-    // Builds without the flag remove every approved candidate (aggressive).
     if (report.stripPolicy !== "aggressive") {
       lines.push(
         `The installed test-checker did not echo a \`--strip-policy\` level, so it predates the flag and removed every approved candidate instead of honouring \`${report.stripPolicy}\`. Upgrade it to enforce the configured tier.`,

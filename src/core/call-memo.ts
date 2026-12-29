@@ -1,6 +1,3 @@
-// One preimage read and one change extraction per tool call. Both guards used
-// to read the same file and diff the same edit separately; they share this memo
-// instead, keyed by the call id the host gives the tool invocation.
 
 import { readFileIfExists, type ExtractedChange } from "./diff"
 import { PendingCallStore } from "./pending"

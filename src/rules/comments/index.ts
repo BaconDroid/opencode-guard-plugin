@@ -1,6 +1,3 @@
-// Comment guard: runs the comment-checker binary on added lines and appends
-// its warning to the tool output, with opt-in bypass markers. Extracted from
-// `index.ts` so the test guard can reuse the shared modules.
 
 import { APPLY_PATCH_TOOL_NAME, DEFAULT_CLI_TIMEOUT_MS, DEFAULT_DEDUP_WINDOW_MS } from "../../constants"
 import { commentHookInput, getCommentCheckerPath, runCommentChecker, type RunOptions } from "../../cli"
@@ -22,10 +19,6 @@ import type { CheckResult, HookInput, ToolExecuteInput, ToolExecuteOutput, ToolG
 
 const debugLog = createDebugLog("comment-guard", commentDebugEnabled())
 
-// Inline/file bypass, mirroring the test guard's `test-guard: allow` /
-// `test-guard-disable-file`. A comment whose added lines are all within
-// +/-2 lines of an allow marker suppresses the file's warning; a file-level
-// disable marker suppresses it outright.
 const MATCHERS = bypassMatchers("comment-guard")
 
 function bypassState(
@@ -45,7 +38,6 @@ function bypassState(
     lineNumbers.push(index >= 0 ? index + 1 : 0)
   }
 
-  // Comment policy: a disable-file marker, or every added comment covered.
   const suppress =
     diskDisabled || bypass.fileDisabled || (lineNumbers.length > 0 && lineNumbers.every(line => bypass.covers(line)))
   return { suppress, notes: bypass.notes }
@@ -66,15 +58,10 @@ export interface ResolvedCommentConfig extends GuardBaseConfig {
 
 const COMMENT_RULE = "comment"
 
-// Every comment opener any shipped grammar (including injected script/style
-// regions) recognizes. A file whose whole text contains none of these cannot
-// yield a comment node, so the spawn is skipped; anything else spawns.
 const COMMENT_OPENERS = /\/\/|\/\*|#|--|<!--|\{-|\(\*|=begin|"""|'''/
 const CHECKER_CONFIG_FILE = ".comment-checker.json"
 const COMMENT_STRIP_MARKER = "[comment-checker] strip:"
 
-// `fullText` is the whole post-change file when known. `undefined` fails open
-// (spawn) so an unread file is never skipped.
 function mayContainComment(change: ExtractedChange, fullText: string | undefined): boolean {
   if (change.filePath.split(/[\\/]/).pop() === CHECKER_CONFIG_FILE) return true
   if (change.language === "unknown" || fullText === undefined) return true
@@ -98,9 +85,6 @@ export const DEFAULT_COMMENT_CONFIG: ResolvedCommentConfig = {
   failureNotice: "once",
 }
 
-// Wraps the comment-checker binary as an analyzer. It only produces the raw CLI
-// message (or the reason it could not run); the guard keeps its budget, bypass
-// handling and raw append.
 export type CommentCheckRunner = (input: HookInput, options?: RunOptions) => Promise<CheckResult>
 export type CommentCheckerPathResolver = () => Promise<string | null>
 
@@ -158,7 +142,6 @@ export function createCommentGuard(
   const pendingCalls = new PendingCallStore<PendingToolCall>()
   const budget = new GuardBudget()
   const analyzer = createCommentBinaryAnalyzer(getConfig, deps.runCheck, deps.resolvePath)
-  // One "did not run" warning per session, independent of the finding budget.
   const didNotRunWarned = new SessionOnce()
   const noticeWarned = new SessionOnce()
   const memo = deps.memo

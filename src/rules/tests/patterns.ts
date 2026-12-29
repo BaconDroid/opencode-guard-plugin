@@ -1,8 +1,3 @@
-// Test-path classification helpers mirroring the `test-checker` binary.
-//
-// The generated contract copies test-checker's `eval/path-predicates.json`,
-// which is itself generated from `src/language.rs`. `source` and `ref` record
-// the checkout it came from; `scripts/generate-path-predicates.mjs` rewrites it.
 
 import { matchesAnyGlob } from "../../core/glob"
 import pathPredicateContract from "./path-predicates.json"
@@ -13,10 +8,6 @@ export interface ExtensionTestNameRule {
   readonly filename_suffixes: readonly string[]
 }
 
-// Test-path truth, matching test-checker's `is_test_path`: a directory segment,
-// a filename prefix, or a filename infix decides. Extension-scoped class-name
-// rules (for example Java `*Test`/`*TestCase`) are consumed here so the plugin
-// selects the same files as the binary for those languages.
 export interface PathPredicateContract {
   readonly source: string
   readonly ref: string
@@ -45,7 +36,6 @@ export const TEST_PATH_TABLE: TestPathTable = {
   filenameInfixes: PATH_PREDICATE_CONTRACT.test_filename_infixes,
 }
 
-// Mirrors test-checker's extension-scoped class-name rules (e.g. Java `*Test`).
 function matchesExtensionNameRules(filePath: string): boolean {
   const normalized = normalizePath(filePath)
   const file = normalized.split("/").pop() ?? ""
@@ -60,14 +50,8 @@ function matchesExtensionNameRules(filePath: string): boolean {
   return false
 }
 
-// `test_patterns` is an override; an empty list selects the built-in table.
-// Keeping the constant keeps the resolved-config shape stable while the table
-// remains the single source of the default selection.
 export const DEFAULT_TEST_PATTERNS: string[] = []
 
-// Paths that carry a test gate but are not test files. The contract mirrors
-// test-checker's `is_harness_path` so the live hook forwards the same paths the
-// binary classifies independently of language.
 export interface HarnessPathTable {
   readonly pathSubstrings: readonly string[]
   readonly filenames: readonly string[]
@@ -80,10 +64,6 @@ export const HARNESS_PATH_TABLE: HarnessPathTable = {
   filenamePrefixes: PATH_PREDICATE_CONTRACT.harness_filename_prefixes,
 }
 
-// The binary recognises its own suppression config before either the config
-// or harness branch runs, and reports `config-edited` for it. The plugin
-// forwards it as a non-test path for the same reason. The contract omits this
-// basename; test-checker defines it in `src/filters.rs:10`.
 export const TEST_CONFIG_BASENAMES: readonly string[] = [".test-checker.json"]
 
 function normalizePath(filePath: string): string {
@@ -125,11 +105,6 @@ export function isTestConfigPath(filePath: string): boolean {
   return TEST_CONFIG_BASENAMES.includes(file)
 }
 
-// One gate for the live hook, audit, CI and cleanup. A path is selected when it
-// is a test file, a harness/config file, or the suppression config. Harness
-// wins when a path is both (for example `tests/conftest.py`): the binary
-// handles the harness branch before the test branch, so the guard must not
-// treat it as a test.
 export function isSelectedTestPath(filePath: string, patterns: string[]): boolean {
   return isHarnessPath(filePath) || isTestConfigPath(filePath) || isTestPath(filePath, patterns)
 }

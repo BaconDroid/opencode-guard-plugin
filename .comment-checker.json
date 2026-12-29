@@ -1,0 +1,9 @@
+{
+  "remove": [
+    {
+      "glob": "**",
+      "reasons": ["commented-out-code", "vacuous-todo", "unnecessary-comment"],
+      "reason": "User approved aggressive removal of flagged comments in the guard plugin repository."
+    }
+  ]
+}

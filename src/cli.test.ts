@@ -234,7 +234,6 @@ test("caches the binary per comment-checker version and drops the stale versions
   expect(existsSync(join(cacheRoot, "latest.json"))).toBe(true)
 })
 
-// --- test-checker (stderr `<findings>` XML contract) ---
 
 type FakeTestKind = "findings" | "no-xml" | "clean" | "exit1" | "exit127" | "hang" | "skip-budget" | "skip-non-code"
 
@@ -369,7 +368,6 @@ test("parseTestCheckerFindings survives out-of-range numeric entities without dr
   ])
 })
 
-// --- cached binary version check ---
 
 function writeVersionedBinary(path: string, name: string, version: string, checkBody: string): string {
   writeFileSync(

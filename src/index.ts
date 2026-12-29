@@ -28,14 +28,8 @@ import { createGuardAuditTool, GUARD_AUDIT_COMMAND } from "./audit"
 import { createGuardCleanupTool, GUARD_CLEANUP_COMMAND } from "./cleanup"
 import type { ToolExecuteInput, ToolExecuteOutput } from "./types"
 
-// Single source of truth: every binary rule id warns by default.
 const DEFAULT_TEST_CHECKS = buildRuleChecks()
 
-// --- V2 host adapters -------------------------------------------------------
-//
-// The guards are written against the V1 hook contract (see `CommentCheckerHooks`)
-// and their tests pin that shape. `setup` is the only place that knows about the
-// V2 host event shapes; these helpers keep that translation in one spot.
 
 export interface PluginHooksInput {
   directory?: string
@@ -55,8 +49,6 @@ export interface CommentCheckerHooks {
   "tool.execute.after"?: (input: ToolExecuteInput, output: ToolExecuteOutput) => Promise<void>
 }
 
-// V2 renamed three built-in tools. The guards, `DEFAULT_TRIGGER_TOOLS` and the
-// documented `tools` option all use the V1 names, so both sides are canonicalised.
 const V2_TOOL_ALIASES: Record<string, string> = {
   patch: "apply_patch",
   shell: "bash",
@@ -81,7 +73,6 @@ function canonicalToolList(value: unknown): unknown {
   return value
 }
 
-/** Accept either spelling of the `tools` option so one config works on both hosts. */
 function canonicalizeOptions(options: unknown): unknown {
   if (!options || typeof options !== "object" || Array.isArray(options)) return options
   const source = options as Record<string, unknown>
@@ -103,9 +94,6 @@ const PATCH_STATUS_TO_TYPE: Record<string, string> = {
   modified: "update",
 }
 
-// V2's patch tool reports `metadata.files[]` as `{ file, status, ... }`; the
-// guards read the V1 `{ type, filePath, movePath, ... }` shape. Normalising at
-// the host boundary keeps `src/core/diff.ts` on a single contract.
 function canonicalPatchMetadata(metadata: unknown, directory: string): unknown {
   if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) return metadata
   const record = metadata as Record<string, unknown>
@@ -129,9 +117,6 @@ function canonicalPatchMetadata(metadata: unknown, directory: string): unknown {
   }
 }
 
-// The model-visible body of a V2 tool result (`result.content`) is the V1
-// `output.output` display string the guards append to. The host normalises it to
-// a content array before `execute.after` fires; a bare string is tolerated too.
 function resultText(result: { content?: unknown; output?: unknown }): string {
   const content = result.content
   if (typeof content === "string") return content
@@ -147,9 +132,6 @@ function resultText(result: { content?: unknown; output?: unknown }): string {
   return typeof result.output === "string" ? result.output : ""
 }
 
-// The guards only append, so the write-back is the appended delta as its own
-// text part (or the full text when an append cannot be proven). Host objects are
-// never mutated in place.
 function rewriteContent(content: unknown, before: string, after: string): unknown {
   if (after === before) return content
   if (typeof content === "string") return after
@@ -170,8 +152,6 @@ const resolvedCommentConfig: ResolvedCommentConfig = {
   triggerTools: new Set(DEFAULT_TRIGGER_TOOLS),
 }
 
-// Fields shared by both guards, resolved with the env > options > config
-// precedence.
 function resolveGuardBase(
   target: GuardBaseConfig,
   envPrefix: string,
@@ -318,8 +298,6 @@ export async function createHooks(input: PluginHooksInput, options?: unknown): P
   }
 }
 
-// OpenCode V2 entrypoint. `setup` is the only adapter between the V2 host event
-// shapes and the V1 hook contract the guards are written against.
 export const CommentCheckerPlugin = Plugin.define({
   id: "opencode-guard-plugin",
   async setup(ctx) {
@@ -336,9 +314,6 @@ export const CommentCheckerPlugin = Plugin.define({
       const input = { tool: canonicalToolName(event.tool), sessionID: event.sessionID, callID: event.id }
 
       if (event.status === "error") {
-        // V2 reports a failure as a tagged error with no result to append to.
-        // Synthesise the V1 error text so the guards still skip the check (and
-        // their per-call bookkeeping runs), then keep any appended text visible.
         const failure = `Error: ${event.error.message}`
         const output: ToolExecuteOutput = { title: "", output: failure, metadata: {} }
         await hooks["tool.execute.after"]?.(input, output)
@@ -347,7 +322,6 @@ export const CommentCheckerPlugin = Plugin.define({
           try {
             ;(event.error as { message: string }).message += delta
           } catch {
-            // A frozen host error cannot receive appended text; never fail the hook.
           }
         }
         return
@@ -377,9 +351,6 @@ export const CommentCheckerPlugin = Plugin.define({
       }
     })
 
-    // V1 registered `/guard-audit` by mutating the config in the `config` hook.
-    // V2 has no config hook; commands are registered on the command domain, and
-    // an existing command of the same name is left alone.
     const listed = await ctx.command.list()
     const commands: unknown[] = Array.isArray(listed)
       ? listed

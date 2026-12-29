@@ -1,4 +1,3 @@
-// Read-only audit of comments and tests; never edits or logs content.
 
 import { tool } from "@opencode-ai/plugin"
 import { lstatSync, readdirSync, statSync } from "node:fs"
@@ -28,7 +27,6 @@ export interface AuditFile {
   filePath: string
   display: string
   language: Language
-  // Harness files are selected without language resolution but are not test files.
   isTestFile?: boolean
   testEligible?: boolean
 }
@@ -184,7 +182,6 @@ function isWithinDirectory(directory: string, candidate: string): string | undef
   return rel
 }
 
-// Reject symlinked or outside paths before reading; missing paths stay eligible for reporting.
 function pathRejectionReason(directory: string, candidate: string): string | undefined {
   const rel = isWithinDirectory(directory, candidate)
   if (rel === undefined) return "outside repository"
@@ -630,7 +627,6 @@ export interface TestAuditDeps {
 
 export interface AuditDeps extends CommentAuditDeps, TestAuditDeps {}
 
-// Keep did-not-run separate: an empty list would look like a clean file.
 export interface CheckOutcome {
   findings: ParsedComment[]
   didNotRun?: string

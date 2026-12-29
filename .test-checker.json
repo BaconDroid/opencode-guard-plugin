@@ -1,0 +1,18 @@
+{
+  "remove": [
+    {
+      "glob": "**/*.test.ts",
+      "rules": [
+        "duplicate-test",
+        "near-duplicate-test",
+        "tautological-assertion",
+        "no-assertion",
+        "source-grep-test",
+        "gutted-test",
+        "echo-test",
+        "mirror-implementation-test"
+      ],
+      "reason": "User approved automatic aggressive removal of all flagged test candidates in the guard plugin repository."
+    }
+  ]
+}

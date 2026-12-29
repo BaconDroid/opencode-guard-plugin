@@ -1,18 +1,6 @@
-// Config resolution shared by the comment guard and the test guard.
-//
-// opencode validates its config against a fixed schema and drops unknown
-// top-level keys, so `comment_checker` / `test_guard` never reach the plugin as
-// config. Plugin options are therefore passed as the second element of the
-// plugin tuple:
-//   "plugin": [["opencode-guard-plugin", { "comment_checker": {...}, "test_guard": {...} }]]
-//
-// Precedence for every option: environment > tuple options > a config object
-// when one is supplied.
 
 export type Severity = "off" | "warn"
 
-// Removal tier the checker takes on its own; mirrors `--strip-policy`, whose
-// default is `balanced`.
 function asEnum<T extends string>(value: unknown, allowed: readonly T[]): T | undefined {
   if (typeof value !== "string") return undefined
   const normalized = value.trim().toLowerCase()
@@ -43,8 +31,6 @@ export function asAutoFix(value: unknown): AutoFix | undefined {
   return asEnum<AutoFix>(value, ["off", "propose", "apply"])
 }
 
-// Options shared by both guards, resolved with the env > options > config
-// precedence. Each guard extends it with its own fields.
 export interface GuardBaseConfig {
   enabled: boolean
   customPrompt?: string
@@ -106,8 +92,6 @@ export interface ResolveInputs {
   config?: Record<string, unknown>
 }
 
-// Resolves one option with the env > options > config precedence. `legacyEnvKeys`
-// are consulted after the canonical env key and before the tuple options.
 export function resolveOption<T>(
   coerce: (value: unknown) => T | undefined,
   envKey: string,
@@ -126,14 +110,9 @@ export interface RuleConfigSources {
   envPrefix: string
   options?: Record<string, unknown>
   config?: Record<string, unknown>
-  // Legacy rule id -> current rule ids. An explicit override on a legacy id
-  // also applies to its current ids unless those were configured themselves.
   aliases?: Readonly<Record<string, readonly string[]>>
 }
 
-// Resolves a map of rule id -> severity. Defaults come from the schema; each
-// rule can be overridden through TEST_GUARD_CHECK_<RULE> env, options.checks or
-// config.checks.
 export function resolveRuleConfig(
   schema: Record<string, Severity>,
   sources: RuleConfigSources,

@@ -1,7 +1,3 @@
-// Renders guard findings into the tool output.
-//
-// The message is always appended (never replacing existing content) behind an
-// idempotent marker so coexistence with other plugins cannot duplicate it.
 
 import type { Severity } from "./config"
 
@@ -14,9 +10,6 @@ export interface Finding {
   message: string
   severity: Severity
   excerpt: string
-  // Present for findings reported by the binary. The binary's own
-  // confidence gate already ran, so this is carried through for the reader
-  // instead of being folded into the plugin's warn/off severity.
   confidence?: string
 }
 
@@ -53,23 +46,16 @@ export function renderFeedback(findings: Finding[], options: FeedbackOptions = {
   return options.appendPrompt ? `${rendered}\n\n${options.appendPrompt}` : rendered
 }
 
-// Appends a guard message to the tool output, behind an optional idempotent
-// marker. The test guard passes its marker; the comment guard appends raw (no
-// marker). Idempotent only when a marker is given.
 export function appendGuardMessage(output: { output: string }, message: string, marker?: string): void {
   if (message.length === 0) return
   if (marker && output.output.includes(marker)) return
   output.output += marker ? `\n\n${marker}\n${message}` : `\n\n${message}`
 }
 
-// The user-facing warning for a checker binary that could not run. Both guards
-// share it so the wording (and the reason on the next line) stays identical.
 export function didNotRunMessage(tool: string, reason: string): string {
   return `${tool} did not run — nothing checked this write.\n${reason}`
 }
 
-// Appends feedback to the tool output. Idempotent: a second call with the same
-// marker does not duplicate the message.
 export function appendFeedback(output: { output: string }, message: string): void {
   appendGuardMessage(output, message, TEST_GUARD_MARKER)
 }

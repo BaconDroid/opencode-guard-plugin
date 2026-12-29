@@ -1,5 +1,3 @@
-// Scaffolding both guards share: fail-open config resolution, the
-// failed-tool check, once-per-session notices and per-call change extraction.
 
 import { APPLY_PATCH_TOOL_NAME } from "../constants"
 import { bypassMatchers, scanBypass, type BypassMatchers } from "./bypass"
@@ -23,7 +21,6 @@ export function resolveGuardConfig<T>(getResolved: () => T, fallback: T): T {
   return tryResolveConfig(getResolved) ?? fallback
 }
 
-// A notice keyed by session (or session + rule) is emitted once per process.
 export class SessionOnce {
   private readonly seen = new Set<string>()
 
@@ -45,8 +42,6 @@ export function extractAfterChanges(
   return change ? [change] : []
 }
 
-// Every prefix either guard or checker can recognize. Neither binary knows the
-// other side's prefix, so a marker of any kind must keep the file out of `--strip`.
 export const REMOVAL_BLOCKING_MARKERS = bypassMatchers([
   "comment-guard",
   "comment-checker",

@@ -26,16 +26,11 @@ const PLATFORM_MAP: Record<string, PlatformInfo> = {
 }
 
 interface BinarySpec {
-  // Release asset prefix, cache-path segment and log subject.
   label: string
   repo: string
-  // The checkers use separate subdirectories so one checker's stale-cache
-  // cleanup can never remove the other's binary.
   cacheSubdir: string
   binaryName: () => string
   versionEnvVar?: string
-  // Absent means the download is refused when nothing resolves a version,
-  // rather than fetching a stale binary.
   fallbackVersion?: string
   disabledHint: string
 }
@@ -49,8 +44,6 @@ const COMMENT_CHECKER_SPEC: BinarySpec = {
   disabledHint: "Comment checking disabled.",
 }
 
-// The test-checker has no npm package, so `TEST_CHECKER_VERSION` is its only
-// sync version source and there is no fallback version to download.
 const TEST_CHECKER_SPEC: BinarySpec = {
   label: "test-checker",
   repo: "BaconDroid/test-checker",
@@ -96,9 +89,6 @@ export function getCachedTestCheckerPath(version?: string | null): string | null
   return getCachedBinaryPathFor(TEST_CHECKER_SPEC, version)
 }
 
-// The version segment of a cache path (`<cacheDir>/<version>/<binary>`), or
-// null for a binary resolved outside the cache (e.g. a test `cliPath`). Used to
-// compare the binary's own `--version` with the version the plugin pinned.
 function getCachedVersionForPath(binaryPath: string, cacheDir: string): string | null {
   const rel = relative(cacheDir, binaryPath)
   if (rel.length === 0 || isAbsolute(rel) || rel.startsWith(`..${sep}`) || rel === "..") return null
@@ -116,8 +106,6 @@ export function getTestCheckerVersionFromCachePath(binaryPath: string): string |
 
 const VERSION_PATTERN = /^\d+\.\d+\.\d+$/
 
-// A version becomes a cache path segment and part of the asset URL, so only a
-// plain x.y.z passes; anything else could escape the cache directory.
 function isPlainVersion(value: unknown): value is string {
   return typeof value === "string" && VERSION_PATTERN.test(value)
 }
@@ -166,7 +154,6 @@ function getPinnedVersion(spec: BinarySpec): string | null {
 }
 
 function getPreferredVersionSyncFor(spec: BinarySpec): string | null {
-  // An explicit env pin outranks a cached "latest" release.
   return getPinnedVersion(spec) ?? readLatestCache(spec)?.version ?? spec.fallbackVersion ?? null
 }
 

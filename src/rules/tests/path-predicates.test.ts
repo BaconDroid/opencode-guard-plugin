@@ -32,8 +32,6 @@ test("the exported tables are read from the generated contract", () => {
 })
 
 test("detectLanguage reproduces the hand-checked matrix the contract replaced", () => {
-  // The oracle is the pre-contract LANGUAGE_BY_EXTENSION table (the TSLP_LANGUAGES coverage), so
-  // a contract or alias change that reclassifies an extension fails here.
   const expected: ReadonlyArray<readonly [string, Language]> = [
     [".bash", "bash"], [".sh", "bash"], [".bats", "bash"], [".c", "c"], [".h", "c"],
     [".cpp", "cpp"], [".cxx", "cpp"], [".cc", "cpp"], [".hpp", "cpp"], [".hxx", "cpp"],
@@ -55,8 +53,6 @@ test("detectLanguage reproduces the hand-checked matrix the contract replaced", 
 })
 
 test("every extension the contract publishes resolves to a known language", () => {
-  // A pack rename or a new language lands in the contract first; until LANGUAGE_BY_PACK_NAME
-  // names it, detectLanguage would silently return "unknown" - fail here instead.
   const extensions = Object.keys(pathPredicateData.extension_languages)
   expect(extensions.length).toBe(55)
   for (const extension of extensions) {

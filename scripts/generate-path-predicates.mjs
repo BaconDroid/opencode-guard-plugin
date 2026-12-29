@@ -1,17 +1,4 @@
 #!/usr/bin/env node
-// Regenerates src/rules/tests/path-predicates.json from the test-checker contract.
-//
-// The test-checker binary is the source of truth for the test/harness path
-// predicates. Its committed `eval/path-predicates.json` is generated from the
-// Rust tables in `src/language.rs`, so this script copies that contract and
-// records the checkout it came from. Point TC_REPO at a current checkout when
-// ../test-checker is stale/missing:
-//
-//   TC_REPO=/path/to/test-checker node scripts/generate-path-predicates.mjs
-//   TC_REPO=/path/to/test-checker node scripts/generate-path-predicates.mjs --check
-//
-// `--check` compares the predicate body; the recorded `ref` is provenance
-// only, so a sibling commit that leaves the tables intact is not drift.
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { gitHead, repoRoot, runContract, tcRepo } from "./contract-lib.mjs"

@@ -1,8 +1,3 @@
-// Change extraction and diff normalization.
-//
-// Anti-false-positive rules (plan section 6): only added lines are candidates,
-// comments are stripped before counting, real lines ignore blank/comment-only
-// lines, and net-delta semantics are used for removed vs added.
 
 import { existsSync, readFileSync } from "node:fs"
 import pathPredicateData from "../rules/tests/path-predicates.json"
@@ -45,10 +40,6 @@ export type Language =
   | "zig"
   | "unknown"
 
-// The pack's vocabulary as the contract publishes it (`extension_languages`), mapped onto this
-// plugin's Language union. The contract is the source of truth for which extension names which
-// language; this table only translates the pack's names. path-predicates.test.ts fails when the
-// contract grows a name this map does not know.
 const EXTENSION_LANGUAGES: Readonly<Record<string, string>> = pathPredicateData.extension_languages
 
 const LANGUAGE_BY_PACK_NAME: Partial<Record<string, Language>> = {
@@ -123,8 +114,6 @@ export interface RawChange {
   isDelete: boolean
 }
 
-// Multiset line diff. Order is ignored on purpose: the guard rules only need
-// which lines were added or removed, not their exact positions.
 export function diffLines(oldText: string, newText: string): { added: string[]; removed: string[] } {
   const oldLines = oldText.length > 0 ? oldText.split("\n") : []
   const newLines = newText.length > 0 ? newText.split("\n") : []
@@ -200,13 +189,10 @@ const LINE_COMMENT: Partial<Record<Language, string[]>> = {
   unknown: ["//", "#"],
 }
 
-// Heuristic comment stripper. It does not try to be a real parser: the guard
-// rules only need comment/string noise removed before counting assertions.
 export function stripComments(text: string, language: Language): string {
   const markers = LINE_COMMENT[language] ?? ["//"]
 
   let out = text
-  // Block comments (C-like) and Python triple-quoted strings/docstrings.
   out = out.replace(/\/\*[\s\S]*?\*\//g, "")
   if (language === "python") {
     out = out.replace(/"""[\s\S]*?"""/g, "")
@@ -230,7 +216,6 @@ export function stripComments(text: string, language: Language): string {
   return stripped.join("\n")
 }
 
-// Finds a line-comment marker that is not inside a simple quoted string.
 function findCommentIndex(line: string, marker: string): number {
   let quote: string | undefined
   for (let i = 0; i < line.length; i++) {
@@ -262,8 +247,6 @@ export function isCommentLine(line: string, language: Language): boolean {
   return false
 }
 
-// Returns the first string value among `keys`. `firstString` additionally
-// requires it to be non-empty.
 function stringValue(record: Record<string, unknown>, keys: string[], requireNonEmpty: boolean): string | undefined {
   for (const key of keys) {
     const value = record[key]
@@ -280,9 +263,6 @@ export function firstString(record: Record<string, unknown>, ...keys: string[]):
   return stringValue(record, keys, true)
 }
 
-// Reads a file's content, or undefined when it is missing or unreadable. Used
-// for the pre-write content (so only net-new lines are candidates) and for
-// config detection. Never fatal.
 export function readFileIfExists(filePath: string): string | undefined {
   try {
     return existsSync(filePath) ? readFileSync(filePath, "utf8") : undefined
@@ -291,9 +271,6 @@ export function readFileIfExists(filePath: string): string | undefined {
   }
 }
 
-// Derives the old/new text a tool call represents. Shared by the test guard's
-// change extraction and the comment guard's bypass check so the arg handling
-// lives in one place.
 export function changeTextsFromTool(
   tool: string,
   args: Record<string, unknown>,
@@ -329,8 +306,6 @@ export function changeTextsFromTool(
   return undefined
 }
 
-// Extracts a per-file change from a tool call. `preimage` is the on-disk
-// content before the write (used for `write` so only new lines are candidates).
 export function extractToolChange(
   tool: string,
   args: Record<string, unknown>,
@@ -353,7 +328,6 @@ export function extractToolChange(
   })
 }
 
-// apply_patch reports one unified diff per file.
 function splitPatch(patch: string): { oldText: string; newText: string } {
   const removed: string[] = []
   const added: string[] = []

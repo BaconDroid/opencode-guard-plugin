@@ -1,5 +1,3 @@
-// Which tools a guard reacts to. Shared by both guards so the default set and
-// the lookup live in one place.
 
 import { DEFAULT_TRIGGER_TOOLS } from "../constants"
 

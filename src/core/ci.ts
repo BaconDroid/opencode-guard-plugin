@@ -1,5 +1,3 @@
-// CI parity: run the same test guard over a git diff, for pre-merge use
-// (`opencode-guard-plugin guard check --diff`).
 
 import { existsSync, readFileSync } from "node:fs"
 import { isAbsolute, join, relative } from "node:path"
@@ -54,9 +52,6 @@ function readWorktree(filePath: string): string | undefined {
   }
 }
 
-// Changed files the shared gate selects: test files in a supported language,
-// plus harness/config files, which the binary checks without language
-// resolution.
 export function changedTestChanges(directory: string, base: string, testPatterns: string[]): ExtractedChange[] {
   return diffChanges(directory, base).filter(
     change =>
@@ -106,9 +101,6 @@ function assertionLines(lines: string[], language: Language): Set<string> {
   return set
 }
 
-// Anti-FP (plan section 6): a test moved across files must not count as a
-// deleted/gutted test. If every removed assertion reappears in another changed
-// file, the finding is suppressed.
 function isMovedTest(change: ExtractedChange, addedByFile: Map<string, Set<string>>): boolean {
   const removed = assertionLines(change.removedLines, change.language)
   if (removed.size === 0) return false
@@ -217,9 +209,6 @@ export async function runDiffCheck(options: DiffCheckOptions, deps: DiffCheckDep
   }
 }
 
-// CI parity for the comment guard: run the comment-checker binary over the
-// added lines of every supported changed file. Fail-open: a missing binary or
-// an error yields no findings.
 export interface CommentDiffDeps {
   runCheck?: (change: ExtractedChange) => Promise<CheckResult>
 }
@@ -267,7 +256,6 @@ export async function runCommentDiffCheck(
         entries.push({ file, message: result.message })
       }
     } catch {
-      // fail-open: a failing check never breaks the CLI
     }
   }
 

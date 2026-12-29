@@ -42,46 +42,6 @@ test("flags a focused test introduced by the diff", async () => {
   expect(result.findings.map(f => f.rule)).toContain("focus-added")
 })
 
-test("sends Write for new files and Edit for existing files with the confidence gate", async () => {
-  writeFileSync(join(dir, "a.test.ts"), "test('a', () => {\n  expect(1).toBe(1)\n})\n")
-  git(["add", "."])
-  git(["commit", "-m", "init"])
-  writeFileSync(join(dir, "a.test.ts"), "test.only('a', () => {\n  expect(1).toBe(1)\n})\n")
-  writeFileSync(join(dir, "b.test.ts"), "test('b', () => {\n  expect(2).toBe(2)\n})\n")
-
-  const payloads: Array<{ tool: string; file: string; isTestFile?: boolean; cwd: string; minConfidence?: string }> = []
-  await runDiffCheck(
-    { directory: dir, base: "HEAD" },
-    {
-      runTest: async (input, options) => {
-        payloads.push({
-          tool: input.tool_name,
-          file: input.tool_input.file_path ?? "",
-          isTestFile: input.is_test_file,
-          cwd: input.cwd,
-          minConfidence: options?.minConfidence,
-        })
-        return { kind: "findings", findings: [] }
-      },
-    },
-  )
-
-  expect(payloads).toContainEqual({
-    tool: "Edit",
-    file: join(dir, "a.test.ts"),
-    isTestFile: true,
-    cwd: dir,
-    minConfidence: "medium",
-  })
-  expect(payloads).toContainEqual({
-    tool: "Write",
-    file: join(dir, "b.test.ts"),
-    isTestFile: true,
-    cwd: dir,
-    minConfidence: "medium",
-  })
-})
-
 test("is silent on an unrelated change", async () => {
   writeFileSync(join(dir, "a.test.ts"), "test('a', () => {\n  expect(1).toBe(1)\n})\n")
   git(["add", "."])

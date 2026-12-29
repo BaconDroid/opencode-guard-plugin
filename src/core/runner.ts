@@ -1,5 +1,3 @@
-// Generic child-process runner with timeout, generalizing the comment-checker
-// spawn logic in `cli.ts`.
 
 import { spawn } from "bun"
 import { DEFAULT_CLI_TIMEOUT_MS } from "../constants"
@@ -33,7 +31,6 @@ export async function runProcess(args: string[], options: RunnerOptions = {}): P
         try {
           proc.kill()
         } catch {
-          // already exited
         }
         proc.stdout.cancel().catch(() => {})
         proc.stderr.cancel().catch(() => {})

@@ -1,5 +1,3 @@
-// Zero-dependency validator for the plugin tuple options, used by
-// `guard validate-config`.
 
 import { asAutoFix, asCount, asFailureNotice, asLevel, asMinConfidence, asPatterns, asString, asStripPolicy, asTools } from "./config"
 
@@ -19,7 +17,6 @@ export function validateTupleOptions(value: unknown): ValidationResult {
   let options = value as Record<string, unknown>
   const guardKeys = ["comment_guard", "comment_checker", "test_guard"]
   const hasGuardKey = guardKeys.some(key => key in options)
-  // A V2 plugin entry (`{ "package": ..., "options": {...} }`) validates its options object.
   if (!hasGuardKey && isRecord(options.options)) {
     if (options.package !== undefined && typeof options.package !== "string") errors.push("package must be a string")
     for (const key of Object.keys(options)) {
