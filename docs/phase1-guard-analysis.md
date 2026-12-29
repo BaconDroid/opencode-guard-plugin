@@ -56,7 +56,6 @@ Net source line delta from the pass-1 base: plugin 5 462 -> 5 242 prod lines, co
 - Unifying `is_config_path` across repos: behavior differs (basename vs git-root walk).
 - Dropping the prose-word-list regression rows in comment-checker tests: still armor.
 - `rules` alias key in `remove` entries: legacy config compatibility.
-- F8/F9/F10 in the plugin roadmap remain binary product choices.
 
 ## Round 3 (post-Phase-2 base, 2026-12-22)
 

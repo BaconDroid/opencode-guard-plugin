@@ -16,7 +16,7 @@ import {
   isSelectedTestPath,
   isTestConfigPath,
   isTestFileForAnalysis,
-} from "./rules/tests/patterns"
+} from "./rules/test-guard/patterns"
 import type { TestCheckerResult } from "./types"
 
 const EXCLUDED_DIRS = new Set(["node_modules", ".git", "dist", "build", "vendor", ".cache", "coverage"])

@@ -799,7 +799,7 @@ function findingsResult(findings, stderr) {
 
 // src/core/diff.ts
 import { existsSync as existsSync3, readFileSync as readFileSync2 } from "fs";
-// src/rules/tests/path-predicates.json
+// src/rules/test-guard/path-predicates.json
 var path_predicates_default = {
   source: "BaconDroid/test-checker",
   ref: "8b063936b172d90e40a1343ac2e423a2409c8c21",
@@ -1177,7 +1177,7 @@ function matchesAnyGlob(patterns, filePath) {
   return patterns.some((pattern) => matchesGlob(pattern, filePath));
 }
 
-// src/rules/tests/patterns.ts
+// src/rules/test-guard/patterns.ts
 var PATH_PREDICATE_CONTRACT = path_predicates_default;
 var TEST_PATH_TABLE = {
   directorySegments: PATH_PREDICATE_CONTRACT.test_path_segments,
@@ -1238,7 +1238,7 @@ function isTestFileForAnalysis(filePath, patterns) {
   return isTestPath(filePath, patterns) && !isHarnessPath(filePath) && !isTestConfigPath(filePath);
 }
 var PLACEHOLDER_PATTERN = /^(?:<replace:[^>]+>|placeholder|todo|tbd|n\/a|stub)$/i;
-// src/rules/tests/binary-rule-ids.json
+// src/rules/test-guard/binary-rule-ids.json
 var binary_rule_ids_default = {
   source: "BaconDroid/test-checker",
   ref: "16acd2af3bac53150e68a8460a3f70e532c03caa",
@@ -1278,7 +1278,7 @@ var binary_rule_ids_default = {
   ]
 };
 
-// src/rules/tests/rule-ids.ts
+// src/rules/test-guard/rule-ids.ts
 var BINARY_RULE_ID_TABLE = binary_rule_ids_default;
 var BINARY_RULE_IDS = BINARY_RULE_ID_TABLE.rules;
 function buildRuleChecks() {

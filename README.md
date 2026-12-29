@@ -432,14 +432,14 @@ edit them by hand. Set `TC_REPO` to a current checkout when the default
 
 | file                                   | source                                                                            | refresh                         | drift check                     |
 | -------------------------------------- | --------------------------------------------------------------------------------- | ------------------------------- | ------------------------------- |
-| `src/rules/tests/binary-rule-ids.json` | test-checker README `## Rules` paragraph                                          | `npm run rules:generate`        | `npm run check:rule-ids`        |
-| `src/rules/tests/path-predicates.json` | test-checker `eval/path-predicates.json`, itself generated from `src/language.rs` | `npm run rules:path-predicates` | `npm run check:path-predicates` |
+| `src/rules/test-guard/binary-rule-ids.json` | test-checker README `## Rules` paragraph                                          | `npm run rules:generate`        | `npm run check:rule-ids`        |
+| `src/rules/test-guard/path-predicates.json` | test-checker `eval/path-predicates.json`, itself generated from `src/language.rs` | `npm run rules:path-predicates` | `npm run check:path-predicates` |
 
 Each `check:` command compares the contract content: `check:rule-ids` compares
 the id set, and `check:path-predicates` compares the predicate body. The recorded
 `ref` is provenance only, so a sibling commit that leaves the content unchanged
 does not fail the check. The path-predicate artifact records the `source`
-repository and `ref` it came from; `src/rules/tests/patterns.ts` reads its
+repository and `ref` it came from; `src/rules/test-guard/patterns.ts` reads its
 tables, so the test and harness path predicates track the binary instead of a
 hand transcription.
 

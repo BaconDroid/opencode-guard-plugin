@@ -12,9 +12,9 @@ import { allowFailureNotice, extractAfterChanges, outputFailed, REMOVAL_BLOCKING
 import { PendingCallStore, type PendingToolCall } from "./pending"
 import { formatBypassNote, renderAnalyzerResults, renderBypassFooter } from "./result-pipeline"
 import { isTriggeredTool } from "./triggers"
-import { isHarnessPath, isTestConfigPath, isTestFileForAnalysis } from "../rules/tests/patterns"
-import { createTestEngineAnalyzer } from "../rules/tests/analyzer"
-import { resolveRuleSeverity } from "../rules/tests/rule-ids"
+import { isHarnessPath, isTestConfigPath, isTestFileForAnalysis } from "../rules/test-guard/patterns"
+import { createTestEngineAnalyzer } from "../rules/test-guard/analyzer"
+import { resolveRuleSeverity } from "../rules/test-guard/rule-ids"
 import type { ToolExecuteInput, ToolExecuteOutput, ToolGuard } from "../types"
 
 const debugLog = createDebugLog("test-guard", testDebugEnabled())

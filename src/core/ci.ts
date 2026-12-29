@@ -17,8 +17,8 @@ import {
   isSelectedTestPath,
   isTestConfigPath,
   isTestFileForAnalysis,
-} from "../rules/tests/patterns"
-import { buildRuleChecks } from "../rules/tests/rule-ids"
+} from "../rules/test-guard/patterns"
+import { buildRuleChecks } from "../rules/test-guard/rule-ids"
 import type { CheckResult, TestCheckerResult } from "../types"
 
 function run(args: string[], cwd: string): { stdout: string; exitCode: number } {

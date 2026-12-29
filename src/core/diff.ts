@@ -1,6 +1,6 @@
 
 import { existsSync, readFileSync } from "node:fs"
-import pathPredicateData from "../rules/tests/path-predicates.json"
+import pathPredicateData from "../rules/test-guard/path-predicates.json"
 
 export type Language =
   | "js"

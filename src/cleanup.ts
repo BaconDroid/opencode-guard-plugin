@@ -10,7 +10,7 @@ import type { ResolvedTestGuard } from "./core/dispatch"
 import { REMOVAL_BLOCKING_MARKERS, textHasBypass, tryResolveConfig } from "./core/guard-lifecycle"
 import { appendSection, appendTable } from "./core/text"
 import { runProcess } from "./core/runner"
-import { isHarnessPath, isSelectedTestPath, isTestConfigPath } from "./rules/tests/patterns"
+import { isHarnessPath, isSelectedTestPath, isTestConfigPath } from "./rules/test-guard/patterns"
 import type { HookInput } from "./types"
 
 const CLEANUP_TIMEOUT_MS = 30_000

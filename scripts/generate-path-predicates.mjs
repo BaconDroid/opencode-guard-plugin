@@ -4,7 +4,7 @@ import { join } from "node:path"
 import { gitHead, repoRoot, runContract, tcRepo } from "./contract-lib.mjs"
 
 const contractPath = join(tcRepo(), "eval", "path-predicates.json")
-const outputPath = join(repoRoot, "src", "rules", "tests", "path-predicates.json")
+const outputPath = join(repoRoot, "src", "rules", "test-guard", "path-predicates.json")
 
 const ARRAY_FIELDS = [
   "test_path_segments",
