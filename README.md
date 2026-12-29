@@ -284,11 +284,6 @@ The rule-id check is **advisory, not a required check**. CI runs it with
 `continue-on-error: true` after cloning tc main, so a stale checkout of the
 test-checker repo cannot block an unrelated PR.
 
-The real-binary contract test is opt-in: set `TC_BINARY` to the absolute path
-of a local test-checker build you trust (it also overrides the binary used by
-`guard cleanup`), e.g.
-`TC_BINARY=/path/to/test-checker bun test src/rules/tests/real-binary.test.ts`.
-
 Inline bypass: `// test-guard: allow <reason>` (within +/-2 lines of a finding)
 or file-level `// test-guard-disable-file`; markers are surfaced in a "Test
 guard bypass recorded" footer.

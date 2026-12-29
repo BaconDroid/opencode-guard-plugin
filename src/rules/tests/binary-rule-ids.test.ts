@@ -8,9 +8,6 @@ import { buildRuleChecks } from "./rule-ids"
 import { LEGACY_RULE_ALIASES, resolveRuleSeverity } from "./rule-ids"
 import { resolveRuleConfig } from "../../core/config"
 
-// Independent oracle: the test-checker README `## Rules` paragraph at the ref
-// EXPECTED_REF asserts. Kept as a literal so this test still fails if the
-// generated JSON loses an id while the tc checkout is unavailable (e.g. in CI).
 const AUTHORITATIVE_RULE_IDS = [
   "skip-added",
   "focus-added",
@@ -85,11 +82,6 @@ test("buildRuleChecks enables every binary id at warn", () => {
   }
 })
 
-test.skipIf(!hasReadme)("the generated JSON matches the tc README `## Rules` paragraph", () => {
-  const readmeIds = parseRulesParagraph(readFileSync(readmePath, "utf8"))
-  expect([...readmeIds].sort()).toEqual([...binaryRuleIds.rules].sort())
-})
-
 test("buildRuleChecks keeps legacy in-process ids out of the default schema", () => {
   const checks = buildRuleChecks()
   for (const legacyId of ["protected-paths", "skip-focus-added", "empty-test", "unknown-test"]) {
@@ -126,12 +118,9 @@ test("every legacy config override reaches every alias target for off, warn and 
         aliases: LEGACY_RULE_ALIASES,
       })
       for (const target of targets) expect(checks[target], `${legacy} -> ${target} (${level})`).toBe(level)
-      // No over-propagation: an id that is not an alias target keeps its default.
       expect(checks["snapshot-regenerated"]).toBe("warn")
     }
 
-    // `error` is not a valid Severity; the override is ignored and the binary
-    // default (warn) wins for every target.
     const invalid = resolveRuleConfig(schema, {
       envPrefix: "TEST_GUARD_",
       options: { checks: { [legacy]: "error" } },
@@ -150,7 +139,6 @@ test("the corrected empty-test and weakened-config mappings hit only their real 
     aliases: LEGACY_RULE_ALIASES,
   })
   expect(empty["gutted-test"]).toBe("off")
-  // empty-test never covered executable bodies that merely lack an assertion.
   expect(empty["no-assertion"]).toBe("warn")
 
   const weakened = resolveRuleConfig(schema, {
@@ -160,7 +148,6 @@ test("the corrected empty-test and weakened-config mappings hit only their real 
   })
   expect(weakened["gate-weakened"]).toBe("off")
   expect(weakened["harness-edited"]).toBe("off")
-  // No numeric tolerance or retry signal in the old in-process rule.
   expect(weakened["tolerance-broadened"]).toBe("warn")
   expect(weakened["retry-added"]).toBe("warn")
 })

@@ -1,5 +1,3 @@
-// Test-guard orchestration: config-driven rule dispatch shared by the
-// `tool.execute.before` (block) and `tool.execute.after` (warn) hooks.
 
 import { APPLY_PATCH_TOOL_NAME, DEFAULT_DEDUP_WINDOW_MS } from "../constants"
 import { runAnalyzer, type TestCheckerRunner } from "./analyzer"
@@ -55,10 +53,8 @@ export function createTestGuard(
   const budget = new GuardBudget()
   const pending = new PendingCallStore<PendingToolCall>()
   const analyzer = createTestEngineAnalyzer(getResolved, deps.runTestChecker)
-  // One "did not run" warning per session, independent of the finding budget.
   const didNotRunWarned = new SessionOnce()
   const noticeWarned = new SessionOnce()
-  // Unknown ids are logged once per session per id, never once per finding.
   const unknownRuleWarned = new SessionOnce()
   const memo = deps.memo
 
@@ -177,8 +173,6 @@ export function createTestGuard(
           }
 
           for (const [rule, ruleFindings] of grouped) {
-            // Exact config key, then a legacy alias, then warn. A binary id the
-            // plugin does not know must never be silently disabled.
             const resolution = resolveRuleSeverity(resolved.checks, rule)
             if (!resolution.known && unknownRuleWarned.claim(`${input.sessionID}\u0000${rule}`)) {
               debugLog(`unknown test-checker rule id "${rule}" - enabled at warn`)

@@ -23,8 +23,6 @@ import type { CheckResult, HookInput, TestCheckerFinding, TestCheckerResult } fr
 
 const debugLog = createDebugLog("comment-checker:cli", commentDebugEnabled())
 
-// Builds the comment-checker hook payload. Shared by the live hook, the audit
-// and the CI check so the event name and shape stay in one place.
 export function commentHookInput(options: {
   sessionID: string
   toolName: string
@@ -98,8 +96,6 @@ interface BinaryResolver {
   startBackgroundInit: () => void
 }
 
-// Concurrent hook calls share one download: the resolved path and the in-flight
-// init both live per binary for the process lifetime.
 function createBinaryResolver(spec: BinaryResolverSpec): BinaryResolver {
   let resolvedPath: string | null = null
   let initPromise: Promise<string | null> | null = null
@@ -193,9 +189,6 @@ const commentCheckerResolver = createBinaryResolver({
   cleanupStale: cleanupStaleCache,
 })
 
-// The test guard's binary. Unlike the comment-checker there is no npm
-// package to source a version from: the latest-release redirect and the
-// TEST_CHECKER_VERSION env override are the only sources.
 const testCheckerResolver = createBinaryResolver({
   label: "test-checker",
   preferredVersionSync: getPreferredTestCheckerVersionSync,
@@ -244,8 +237,6 @@ export async function resolveTestCheckerPath(
   }
 }
 
-// The checkers only run a removal pass with `--strip`; `--propose` reports the
-// planned removals instead, and `--strip-policy` is ignored without `--strip`.
 interface RemovalOptions {
   strip?: boolean
   propose?: boolean
@@ -257,12 +248,9 @@ export interface RunOptions extends RemovalOptions {
   prompt?: string
   timeoutMs?: number
   minConfidence?: MinConfidence
-  // The version the plugin pinned for this binary. Defaults to the version
-  // segment of a cache path; binaries resolved elsewhere are not checked.
   expectedVersion?: string
 }
 
-// First stderr line, for a compact "did not run" reason.
 function firstLine(text: string): string {
   return text.trim().split("\n")[0]?.trim() ?? ""
 }
@@ -281,8 +269,6 @@ function removalArgs(options: RemovalOptions): string[] {
   return args
 }
 
-// One `--version` probe per binary path per process. The probe result never
-// blocks a check on its own: an unreadable version is treated as "unknown".
 const binaryVersionCache = new Map<string, string | null>()
 
 export type CheckerBinaryName = keyof typeof REMOVAL_MIN_VERSIONS
@@ -329,8 +315,6 @@ export async function removalVersionReason(
   return `removal pass needs ${binaryName} >= ${minimum} (found ${actual ?? "unknown"})`
 }
 
-// Returns a user-facing reason when the cached binary reports a version other
-// than the one the plugin pinned, or null when it is unknown/fresh.
 async function staleBinaryReason(
   binaryPath: string,
   binaryName: string,
@@ -464,12 +448,6 @@ function minConfidenceArgs(options: { minConfidence?: MinConfidence }): string[]
   return options.minConfidence ? ["--min-confidence", options.minConfidence] : []
 }
 
-// Parses the `test-checker` findings XML from stderr:
-//   <findings file="a.ts">
-//     <finding line-number="2" rule="R" confidence="C">message</finding>
-//   </findings>
-// One block per file, possibly several. Returns null when nothing parses, so the
-// caller reports did-not-run instead of a clean pass.
 export function parseTestCheckerFindings(stderr: string, fallbackFile?: string): TestCheckerFinding[] | null {
   const findings: TestCheckerFinding[] = []
   const blockRegex = /<findings\b([^>]*)>([\s\S]*?)<\/findings>/g
@@ -499,13 +477,6 @@ export function parseTestCheckerFindings(stderr: string, fallbackFile?: string):
   return findings.length > 0 ? findings : null
 }
 
-// Runs the test-checker binary on a hook payload.
-//
-//   exit 0 -> findings []  (clean)
-//   exit 2 -> findings     (the `<findings>` XML on stderr, mapped to the
-//                           test-guard shape); if nothing parses, did-not-run
-//   spawn/ENOENT/timeout/other exit -> did-not-run, so the caller can say so
-//                           instead of reporting a silent "no findings"
 export async function runTestChecker(input: HookInput, options: RunTestOptions = {}): Promise<TestCheckerResult> {
   const resolvedPath = await resolveTestCheckerPath(options.cliPath)
   const preamble = await binaryPreamble({

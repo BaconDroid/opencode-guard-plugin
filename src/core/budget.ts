@@ -55,8 +55,6 @@ export class GuardBudget {
     }
   }
 
-  // Pure check: the dedup window and the per-file cap. Does not record the
-  // emit, so a call that produces no finding does not consume the window.
   shouldEmit(sessionID: string, ruleID: string, filePath: string, now = Date.now()): boolean {
     this.cleanup(now)
     const key = this.key(sessionID, ruleID, filePath)
@@ -71,8 +69,6 @@ export class GuardBudget {
     return true
   }
 
-  // Records an emit: opens the dedup window and, when capped, increments the
-  // per-file counter.
   record(sessionID: string, ruleID: string, filePath: string, now = Date.now()): void {
     this.seen.set(this.key(sessionID, ruleID, filePath), now)
     if (this.maxWarningsPerFile <= 0) return
@@ -87,8 +83,6 @@ export class GuardBudget {
     }
   }
 
-  // Keeps a session's per-file counters alive on unrelated activity, so a
-  // reached cap does not expire while the session is still active.
   touch(sessionID: string, now = Date.now()): void {
     const prefix = `${sessionID}\u0000`
     for (const [key, counter] of this.perFile) {

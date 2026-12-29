@@ -1,6 +1,3 @@
-// Shared inline/file bypass markers for both guards. A prefix ("test-guard" or
-// "comment-guard") selects the marker names; what a bypass suppresses stays in
-// each guard's policy.
 
 export const BYPASS_WINDOW = 2
 
@@ -61,7 +58,6 @@ export function scanBypass(text: string, matchers: BypassMatchers): BypassScan {
   return scanBypassLines(text.split("\n"), matchers)
 }
 
-// Lists every bypass marker in the text so it can be surfaced in a summary.
 export function collectBypasses(text: string, matchers: BypassMatchers): Bypass[] {
   return collectBypassLines(text.split("\n"), matchers).notes
 }
@@ -70,9 +66,6 @@ export function isFileDisabled(text: string, matchers: BypassMatchers): boolean 
   return matchers.disableFile.test(text)
 }
 
-// The two bypass tests both guards share: a file-level disable marker, and a
-// per-line allow marker within its window. `notes` lists every marker. What a
-// bypass suppresses (whole file vs per finding) stays in each guard's policy.
 export interface BypassCheck {
   notes: Bypass[]
   fileDisabled: boolean
@@ -92,8 +85,6 @@ export function applyBypassLines(lines: readonly string[], matchers: BypassMatch
   }
 }
 
-// True when an allow marker sits within +/-window lines of the given 1-based
-// line.
 export function withinAllowWindow(
   text: string,
   line: number,

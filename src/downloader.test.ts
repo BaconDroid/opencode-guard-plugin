@@ -85,7 +85,6 @@ test("falls back to the built-in version when the network fails and nothing is c
   expect(await getLatestCommentCheckerVersion()).toBe(COMMENT_CHECKER_FALLBACK_VERSION)
 })
 
-// --- test-checker resolution ---
 
 const TEST_ASSET: Record<string, [string, string]> = {
   "darwin-arm64": ["darwin", "arm64"],

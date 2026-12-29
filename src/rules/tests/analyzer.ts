@@ -1,6 +1,3 @@
-// Adapter that exposes the `test-checker` binary as an analyzer. Dispatch (the
-// live hook), the audit and the CI check all evaluate a change through the
-// binary instead of running in-process rules.
 
 import type { AutoFix, MinConfidence, Severity, StripPolicy } from "../../core/config"
 import type { Finding } from "../../core/feedback"
@@ -18,8 +15,6 @@ export interface TestEngineConfig {
   enabled: boolean
   testPatterns: string[]
   checks: Record<string, Severity>
-  // Audit and CI already selected test files, so they force `isTestFile` true.
-  // When unset, the path is matched against `testPatterns`.
   isTestFile?: boolean
   minConfidence?: MinConfidence
   autoFix?: AutoFix
@@ -28,9 +23,6 @@ export interface TestEngineConfig {
   timeoutMs?: number
 }
 
-// The excerpt shown to the user: the offending source line (comment-stripped,
-// whitespace-collapsed), not the binary's human message. Falls back to the
-// message when the line is 0, out of range or blank.
 function excerptFromSource(change: ExtractedChange, line: number, fallback: string): string {
   if (line <= 0) return fallback
   const lines = change.newText.split("\n")
@@ -55,11 +47,6 @@ function binaryToFindings(
   }))
 }
 
-// The test guard's only detection path: ask the `test-checker` binary about a
-// test, harness or config change. When the binary cannot run or its output is
-// unparseable, the result carries `didNotRun` so the guard can say nothing
-// checked the write. Non-test, non-harness changes are out of the binary's
-// scope and report no findings.
 export function createTestEngineAnalyzer(
   getConfig: () => TestEngineConfig,
   run: TestCheckerRunner = runTestChecker,
@@ -71,10 +58,6 @@ export function createTestEngineAnalyzer(
       if (!change) return {}
       const config = getConfig()
       const isTestFile = config.isTestFile ?? isTestPath(change.filePath, config.testPatterns)
-      // Harness/config edits are not test files, but the binary has rules for
-      // them that only run when it receives the change. Classification here wins
-      // over `isTestFile` so a test-pattern match (e.g. `tests/conftest.py`)
-      // cannot route a harness file down the test-file analysis path.
       const isHarnessFile = isHarnessPath(change.filePath)
       const isConfigFile = isTestConfigPath(change.filePath)
       if (!isTestFile && !isHarnessFile && !isConfigFile) return {}
@@ -98,7 +81,6 @@ export function createTestEngineAnalyzer(
           },
         )
       } catch {
-        // Fail-open: a binary failure reports did-not-run and checks nothing.
         outcome = null
       }
       if (outcome?.kind === "findings") {

@@ -1,5 +1,3 @@
-// Test-command detection (plan section 7). The guard never runs the detected
-// command; it only reports it in audit output. `test_command` overrides it.
 
 import { join } from "node:path"
 import { readFileIfExists } from "./diff"
@@ -24,7 +22,6 @@ export function detectTestCommand(directory: string): string | null {
         return test.trim()
       }
     } catch {
-      // malformed package.json is not fatal
     }
   }
 

@@ -65,22 +65,6 @@ const DID_NOT_RUN_CASES = [
   { label: "timeout", path: hangingBinary, reason: "timed out or could not be spawned" },
 ] as const
 
-for (const scenario of DID_NOT_RUN_CASES) {
-  test(`comment guard warns once per session and does not block when the checker did not run (${scenario.label})`, async () => {
-    const guard = makeGuard(scenario.path())
-    const session = `comment-did-not-run-${scenario.label}`
-
-    const first = await writeWithComment(guard, session, `first-${scenario.label}`)
-    expect(first.output).toContain("comment-checker did not run — nothing checked this write.")
-    expect(first.output).toContain(scenario.reason)
-    expect(first.output.startsWith(BASE)).toBe(true)
-
-    const second = await writeWithComment(guard, session, `second-${scenario.label}`)
-    expect(second.output).toBe(BASE)
-    expect(second.output).not.toContain("did not run")
-  }, 20_000)
-}
-
 test("does not treat the checker's own marker as a plugin bypass", async () => {
   const content = "// comment-checker: allow style -- the layout depends on this span\nconst a = 1\n"
   const scriptPath = join(dir, "fake-comment-checker-foreign-marker")

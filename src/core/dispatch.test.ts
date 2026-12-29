@@ -151,7 +151,6 @@ test("coexists with another plugin without clobbering or duplicating output", as
   const output: Output = { title: "", output: "Wrote file successfully.", metadata: {} }
   const slimMessage = "\n\n[oh-my-opencode-slim] hint"
 
-  // slim-style plugin appends first
   output.output += slimMessage
   await guard.after({ ...INPUT, callID }, output)
 
@@ -225,7 +224,6 @@ test("does not process a pending call older than the TTL", async () => {
   expect(output.output).toBe("Wrote file successfully.")
 })
 
-// --- test-checker "did not run" ---
 
 function fakeTestChecker(name: string, body: string): string {
   const path = join(dir, name)

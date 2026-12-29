@@ -1,14 +1,4 @@
 #!/usr/bin/env node
-// Regenerates src/rules/tests/binary-rule-ids.json from the test-checker README.
-//
-// The test-checker binary is the source of truth for rule ids. Its README
-// `## Rules` paragraph lists every id it can emit, one backticked token each.
-// Point TC_REPO at a current checkout when ../test-checker is stale/missing:
-//
-//   TC_REPO=/path/to/test-checker node scripts/generate-rule-ids.mjs
-//   TC_REPO=/path/to/test-checker node scripts/generate-rule-ids.mjs --check
-//
-// `--check` compares the parsed rule-id set; `ref` is provenance only.
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { gitHead, repoRoot, runContract, tcRepo } from "./contract-lib.mjs"
@@ -20,8 +10,6 @@ export function parseRulesParagraph(markdown) {
   const heading = /^##\s+Rules\s*$/m.exec(markdown)
   if (!heading) throw new Error("README has no `## Rules` heading")
   const afterHeading = markdown.slice(heading.index + heading[0].length)
-  // The ids live in the first paragraph; stop at the first blank line so later
-  // prose in the same section cannot contribute tokens.
   const paragraph = afterHeading.split(/\r?\n\s*\r?\n/).find(part => part.trim().length > 0) ?? ""
   const ids = [...paragraph.matchAll(/`([a-z0-9][a-z0-9-]*)`/g)].map(match => match[1])
   if (ids.length === 0) throw new Error("`## Rules` paragraph contains no backticked ids")

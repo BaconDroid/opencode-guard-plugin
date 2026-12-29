@@ -1,5 +1,4 @@
 #!/usr/bin/env bun
-// opencode-guard-plugin CLI: CI parity, config validation, audit and cleanup.
 
 import { readFileSync } from "node:fs"
 import { runCommentDiffCheck, runDiffCheck } from "./core/ci"

@@ -1,6 +1,3 @@
-// Shared stderr debug logger. Each module passes its own prefix and env flag so
-// the formatting and the enable check live in one place. The flag is read once
-// at module load, matching the previous per-module `DEBUG` constants.
 
 export type DebugLog = (...args: unknown[]) => void
 

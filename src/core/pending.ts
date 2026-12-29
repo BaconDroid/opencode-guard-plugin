@@ -1,11 +1,6 @@
-// Per-call pending store shared by both guards: a `before` records a call and
-// its `after` consumes it. Abandoned calls expire after a TTL so a missed
-// `after` cannot leak forever.
 
 export const PENDING_CALL_TTL = 60_000
 
-// What a guard stores for a pending tool call: the raw args plus the on-disk
-// content read before a write. Both guards use this same payload.
 export interface PendingToolCall {
   args: Record<string, unknown>
   preimage?: string
@@ -32,7 +27,6 @@ export class PendingCallStore<T> {
     return this.entries.get(callID)?.value
   }
 
-  // Returns the value and drops it in one step, for the consume-on-after path.
   take(callID: string): T | undefined {
     const entry = this.entries.get(callID)
     if (!entry) return undefined

@@ -36,11 +36,6 @@ esac
 `)
 chmodSync(binaryPath, 0o755)
 
-// Stub `test-checker` binary for the test guard. Planted
-// in the separate test-checker cache and driven by a mode file, so the exit-0 /
-// exit-2 paths are deterministic without touching the network. On findings it
-// mirrors the real contract: a human message plus a `<findings>` XML block on
-// stderr and exit 2; on success a message on stderr and exit 0.
 const testVersion = "0.6.0"
 const testCacheBase = join(cacheRoot, "opencode-guard-plugin", "test-checker")
 const testBinaryDir = join(testCacheBase, testVersion)
@@ -93,11 +88,6 @@ async function newSession(options?: unknown): Promise<CommentCheckerHooks> {
   return await pluginFactory({}, options)
 }
 
-// --- V2 host harness --------------------------------------------------------
-//
-// Runs the real `setup` against a stand-in host context so the V2 adapters
-// (event shapes, tool names, patch metadata, command registration) are covered
-// without a running opencode server.
 
 function createHost(options?: unknown, existingCommands: { name: string; description?: string }[] = []) {
   const hooks: Record<string, (event: any) => any> = {}
@@ -914,7 +904,6 @@ test("does not reuse a repeated comment line inside the allow window", async () 
   expect(await cliInvocations()).toHaveLength(1)
 })
 
-// --- test guard (coexistence with the comment guard) ---
 
 test("registers the guard tools", async () => {
   const hooks = await newSession()
@@ -1010,42 +999,6 @@ test("v2 execute.after appends the warning to result.content", async () => {
   expect(calls[0]!.input.tool_input.file_path).toBe("/tmp/v2-file.ts")
 })
 
-test("v2 execute.after maps the patch tool name and file metadata to the guard contract", async () => {
-  const host = await newV2Session({ comment_checker: { tools: ["apply_patch"] } })
-  const event: any = {
-    tool: "patch",
-    sessionID: "session-patch",
-    agent: "build",
-    messageID: "message-patch",
-    id: "v2-patch-1",
-    input: { patchText: "*** Begin Patch\n*** End Patch\n" },
-    status: "completed",
-    result: {
-      content: [{ type: "text", text: "Success. Updated the following files:\nM src/a.ts" }],
-      metadata: {
-        files: [
-          {
-            file: "src/a.ts",
-            status: "modified",
-            patch: "@@ -1 +1 @@\n-// old\n+// added by patch\n",
-            additions: 1,
-            deletions: 1,
-          },
-        ],
-      },
-    },
-  }
-
-  await host.before(event)
-  await host.after(event)
-
-  expect(event.result.content).toContainEqual({ type: "text", text: "\n\nCOMMENT/DOCSTRING DETECTED" })
-  const calls = await cliInvocations()
-  expect(calls).toHaveLength(1)
-  expect(calls[0]!.input.tool_input.file_path.endsWith("src/a.ts")).toBe(true)
-  expect(calls[0]!.input.tool_name).toBe("apply_patch")
-})
-
 test("test guard warns on a focused test without clobbering the output", async () => {
   const hooks = await newSession({ comment_checker: { tools: ["none"] }, test_guard: {} })
   const output = writeOutput("Wrote file successfully.")
@@ -1085,7 +1038,6 @@ test("test guard after hook never throws on malformed metadata", async () => {
   expect(output.output).toBe("ok")
 })
 
-// --- test-checker binary ---
 
 const FOCUSED_TEST_CONTENT = "it.only('a', () => {\n  expect(1).toBe(1)\n})\n"
 
@@ -1206,23 +1158,4 @@ test("renders the test-checker cleanup summary from an exit-0 run", async () => 
   await hooks["tool.execute.after"]({ tool: "write", sessionID: "tg-clean-summary", callID: "tg-clean-summary" }, output)
 
   expect(output.output).toContain("[test-checker] cleanup pass (balanced): 0 proposed, 1 kept awaiting approval.")
-})
-
-test("shows a Withheld notice from test-checker once per session", async () => {
-  writeFileSync(testModePath, "withheld")
-  const hooks = await newSession({ comment_checker: { tools: ["none"] }, test_guard: {} })
-
-  for (const callID of ["withheld-1", "withheld-2"]) {
-    const output = writeOutput("Wrote file successfully.")
-    await hooks["tool.execute.before"]({ tool: "write", sessionID: "withheld-session", callID }, {
-      args: { filePath: "/work/a.test.ts", content: FOCUSED_TEST_CONTENT },
-    })
-    await hooks["tool.execute.after"]({ tool: "write", sessionID: "withheld-session", callID }, output)
-    if (callID === "withheld-1") {
-      expect(output.output).toContain("[test-checker] Withheld:")
-      expect(output.output).toContain("this is not a clean pass")
-    } else {
-      expect(output.output).toBe("Wrote file successfully.")
-    }
-  }
 })

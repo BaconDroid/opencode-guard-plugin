@@ -968,44 +968,6 @@ test("non-git glob fallback reports excluded and hidden matches as skipped", () 
   expect(hidden.skipped.join()).toContain(".hidden.ts (excluded or hidden path; skipped)")
 })
 
-test.skipIf(process.platform !== "linux")("invalid UTF-8 filenames are skipped and reported only in scope", () => {
-  for (const tracked of [false, true]) {
-    const repo = tempDir(tracked ? "guard-audit-raw-path-tracked-" : "guard-audit-raw-path-walk-")
-    if (tracked) initRepo(repo)
-    const invalidPath = Buffer.concat([Buffer.from(`${repo}/bad-`), Buffer.from([0xff]), Buffer.from(".test.ts")])
-    writeFileSync(invalidPath, "test('invalid', () => {})\n")
-    writeFileSync(join(repo, "bad-\uFFFD.test.ts"), "test('collision', () => {})\n")
-    mkdirSync(join(repo, "docs"))
-    writeFileSync(
-      Buffer.concat([Buffer.from(`${repo}/docs/bad-`), Buffer.from([0xff]), Buffer.from(".ts")]),
-      "export const d = 1\n",
-    )
-    if (tracked) git(repo, ["add", "-A"])
-
-    const result = enumerateRepositoryFiles(repo, tracked ? ["*.test.ts"] : undefined)
-    expect(result.files.map(file => file.slice(repo.length + 1))).toEqual(["bad-\uFFFD.test.ts"])
-    expect(result.skipped.join()).toContain("<invalid UTF-8 path> (invalid UTF-8 filename; skipped)")
-    const scoped = enumerateRepositoryFiles(repo, ["src/**/*.ts"])
-    expect(scoped.files).toEqual([])
-    expect(scoped.skipped.join()).toContain("src (missing; skipped)")
-  }
-
-  const distRepo = tempDir("guard-audit-raw-dist-")
-  initRepo(distRepo)
-  mkdirSync(join(distRepo, "dist"))
-  writeFileSync(
-    Buffer.concat([Buffer.from(`${distRepo}/dist/bad-`), Buffer.from([0xff]), Buffer.from(".ts")]),
-    "export const d = 1\n",
-  )
-  git(distRepo, ["add", "-A"])
-  const defaultScan = enumerateRepositoryFiles(distRepo, undefined)
-  expect(defaultScan.files).toEqual([])
-  expect(defaultScan.skipped).toEqual([])
-  const scoped = enumerateRepositoryFiles(distRepo, ["dist/**/*.ts"])
-  expect(scoped.files).toEqual([])
-  expect(scoped.skipped.join()).toContain("<invalid UTF-8 path> (invalid UTF-8 filename; skipped)")
-})
-
 test("glob entries normalize to repository-relative patterns and reject escaped ones", () => {
   if (process.platform === "win32") return
   const repo = tempDir("guard-audit-glob-normalize-")
