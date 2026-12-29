@@ -4,7 +4,7 @@ import { join } from "node:path"
 import { gitHead, repoRoot, runContract, tcRepo } from "./contract-lib.mjs"
 
 const readmePath = join(tcRepo(), "README.md")
-const outputPath = join(repoRoot, "src", "rules", "tests", "binary-rule-ids.json")
+const outputPath = join(repoRoot, "src", "rules", "test-guard", "binary-rule-ids.json")
 
 export function parseRulesParagraph(markdown) {
   const heading = /^##\s+Rules\s*$/m.exec(markdown)

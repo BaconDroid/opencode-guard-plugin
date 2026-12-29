@@ -9,14 +9,14 @@ import type { ResolvedTestGuard } from "./core/dispatch"
 import { matchesGlob } from "./core/glob"
 import { tryResolveConfig } from "./core/guard-lifecycle"
 import { appendSection, appendTable, decodeXml, parseXmlAttributes } from "./core/text"
-import { detectTestCommand } from "./core/test-command"
+import { detectTestCommand } from "./core/command-detection"
 import {
   PLACEHOLDER_PATTERN,
   isHarnessPath,
   isSelectedTestPath,
   isTestConfigPath,
   isTestFileForAnalysis,
-} from "./rules/tests/patterns"
+} from "./rules/test-guard/patterns"
 import type { TestCheckerResult } from "./types"
 
 const EXCLUDED_DIRS = new Set(["node_modules", ".git", "dist", "build", "vendor", ".cache", "coverage"])

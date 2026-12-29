@@ -13,7 +13,6 @@ cross-repo entries in Block F.
 | # | Item | Status |
 |:-:|:-----|:------|
 | A5 | A shared before/after factory is not worth it: lifecycle, memo, budget, bypass, diff, feedback and result-pipeline are already shared, and the remaining difference is each guard's deliberate policy (raw comment output vs structured finding + marker). Revisit only if a third guard appears. | later |
-| A6 | Phase 2 (performance/aggressiveness): all candidates landed (P2-1..P2-12), see `docs/phase2-guard-analysis.md`. | done |
 
 ## Block B - Analyzers
 

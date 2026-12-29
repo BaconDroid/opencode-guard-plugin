@@ -30,7 +30,7 @@
 	},
 	"files": ["dist", "index.js"],
 	"scripts": {
-		"build": "bun build src/index.ts --outdir dist --target bun --format esm --external @opencode-ai/plugin --external @opencode/plugin && bun build src/bin.ts --outdir dist --target bun --format esm --external @opencode-ai/plugin --external @opencode/plugin && tsc --emitDeclarationOnly",
+		"build": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && bun build src/index.ts --outdir dist --target bun --format esm --external @opencode-ai/plugin --external @opencode/plugin && bun build src/bin.ts --outdir dist --target bun --format esm --external @opencode-ai/plugin --external @opencode/plugin && tsc --emitDeclarationOnly",
 		"test": "bun test",
 		"typecheck": "tsc --noEmit",
 		"rules:generate": "node scripts/generate-rule-ids.mjs",

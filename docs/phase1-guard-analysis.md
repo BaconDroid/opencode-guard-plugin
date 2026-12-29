@@ -17,8 +17,8 @@ GP20-GP26, and the README corrections.
 
 Round 2 (PR #94 comment-checker, #131 test-checker) landed GC21-GC24 and GT22/GT23/GT26.
 
-Remaining optional: GD8 (contract scripts, low value) and the "remove-if-breaking"
-options listed below (owner decision).
+Remaining optional: the "remove-if-breaking" options listed below (owner decision).
+GD8 is complete through `scripts/contract-lib.mjs`.
 
 ## Implemented
 
@@ -34,17 +34,11 @@ Net source line delta from the pass-1 base: plugin 5 462 -> 5 242 prod lines, co
 330 tests, build, rule-id and path-predicate contracts; both binaries fmt/clippy/tests;
 `parity/check.py` OK.
 
-## Still open (optional)
-
-| ID | Item | Status |
-|----|------|--------|
-| GD8 | Share the provenance/--check boilerplate between `scripts/generate-rule-ids.mjs` and `scripts/generate-path-predicates.mjs` (~10-14 lines; tests spawn exact script paths). | later |
-
-### Remove-if-breaking options (owner decision, all wired/tested/documented, no stack consumer)
+## Remove-if-breaking options (owner decision, all wired/tested/documented, no stack consumer)
 
 | Rank | Surface | Est. net lines | Compat risk |
 |------|---------|----------------|-------------|
-| 1 | `test_command` + `core/test-command.ts` | ~-105 | medium (audit JSON loses `testCommand`) |
+| 1 | `test_command` + `core/command-detection.ts` | ~-105 | medium (audit JSON loses `testCommand`) |
 | 2 | Legacy `comment_checker` key + `COMMENT_CHECKER_*` env aliases | ~-36 | high (breaks old configs) |
 | 3 | `append_prompt` | ~-45 | medium |
 | 4 | Comment-guard `paths` option | ~-45 | medium |
@@ -62,7 +56,6 @@ Net source line delta from the pass-1 base: plugin 5 462 -> 5 242 prod lines, co
 - Unifying `is_config_path` across repos: behavior differs (basename vs git-root walk).
 - Dropping the prose-word-list regression rows in comment-checker tests: still armor.
 - `rules` alias key in `remove` entries: legacy config compatibility.
-- F8/F9/F10 in the plugin roadmap remain binary product choices.
 
 ## Round 3 (post-Phase-2 base, 2026-12-22)
 

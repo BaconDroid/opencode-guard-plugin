@@ -11,16 +11,19 @@ import { resolveRuleConfig } from "../../core/config"
 const AUTHORITATIVE_RULE_IDS = [
   "skip-added",
   "focus-added",
+  "assertion-lib-tampering",
   "assertion-removed",
   "test-removed",
   "gutted-test",
   "no-assertion",
   "tautological-assertion",
   "constant-assertion",
+  "coverage-threshold-lowered",
   "weakened-assertion",
   "swallowed-error",
   "incomplete-assertion",
   "unawaited-assertion",
+  "unreachable-assertion",
   "broad-exception",
   "mock-of-sut",
   "over-mocking",
@@ -33,6 +36,7 @@ const AUTHORITATIVE_RULE_IDS = [
   "allow-added",
   "allow-invalid",
   "config-edited",
+  "forced-success-exit",
   "gate-weakened",
   "commented-out-test",
   "source-grep-test",
@@ -43,7 +47,7 @@ const AUTHORITATIVE_RULE_IDS = [
   "mirror-implementation-test",
 ] as const
 
-const EXPECTED_REF = "16acd2af3bac53150e68a8460a3f70e532c03caa"
+const EXPECTED_REF = "7578c97fddec71043078c90b63745dd4e72f5b28"
 
 function parseRulesParagraph(markdown: string): string[] {
   const heading = /^##\s+Rules\s*$/m.exec(markdown)

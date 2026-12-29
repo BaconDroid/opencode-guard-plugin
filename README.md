@@ -228,7 +228,9 @@ run instead of silently trusting the wrong binary. The same check applies to
 `test_patterns` overrides the built-in test-path table; leave it unset to use
 the table. The table matches the binary's `is_test_path`: a directory segment
 `tests`, `test`, `__tests__`, `spec`, or `specs`; a filename prefix `test_` or
-`test-`; or a filename infix `_test.`, `.test.`, `.spec.`, or `_spec.`.
+`test-`; a filename infix `_test.`, `.test.`, `.spec.`, or `_spec.`; or, for
+`.java`/`.kt` files, a filename stem (without extension) starting or ending
+with `test`.
 
 Harness/config paths (CI workflows, `.test-checker.json`,
 `jest`/`vitest`/`karma` config, `pytest.ini`, `tox.ini`, `conftest.py`,
@@ -350,7 +352,8 @@ The intended workflow is report first, approve narrowly, then clean up:
 
 The same test guard is exposed as a CLI for pre-merge use. `test_command` is
 auto-detected from `package.json`, `pytest.ini`/`pyproject.toml`, `go.mod`,
-`Cargo.toml`, `pom.xml` or `build.gradle`, and can be overridden via the
+`Cargo.toml`, `pom.xml`, `build.gradle` or `build.gradle.kts`, and can be
+overridden via the
 `test_command` option or `TEST_GUARD_TEST_COMMAND`.
 
 ```bash
@@ -432,14 +435,14 @@ edit them by hand. Set `TC_REPO` to a current checkout when the default
 
 | file                                   | source                                                                            | refresh                         | drift check                     |
 | -------------------------------------- | --------------------------------------------------------------------------------- | ------------------------------- | ------------------------------- |
-| `src/rules/tests/binary-rule-ids.json` | test-checker README `## Rules` paragraph                                          | `npm run rules:generate`        | `npm run check:rule-ids`        |
-| `src/rules/tests/path-predicates.json` | test-checker `eval/path-predicates.json`, itself generated from `src/language.rs` | `npm run rules:path-predicates` | `npm run check:path-predicates` |
+| `src/rules/test-guard/binary-rule-ids.json` | test-checker README `## Rules` paragraph                                          | `npm run rules:generate`        | `npm run check:rule-ids`        |
+| `src/rules/test-guard/path-predicates.json` | test-checker `eval/path-predicates.json`, itself generated from `src/language.rs` | `npm run rules:path-predicates` | `npm run check:path-predicates` |
 
 Each `check:` command compares the contract content: `check:rule-ids` compares
 the id set, and `check:path-predicates` compares the predicate body. The recorded
 `ref` is provenance only, so a sibling commit that leaves the content unchanged
 does not fail the check. The path-predicate artifact records the `source`
-repository and `ref` it came from; `src/rules/tests/patterns.ts` reads its
+repository and `ref` it came from; `src/rules/test-guard/patterns.ts` reads its
 tables, so the test and harness path predicates track the binary instead of a
 hand transcription.
 

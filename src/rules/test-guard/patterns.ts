@@ -41,11 +41,12 @@ function matchesExtensionNameRules(filePath: string): boolean {
   const file = normalized.split("/").pop() ?? ""
   const dot = file.lastIndexOf(".")
   const ext = dot >= 0 ? file.slice(dot + 1) : ""
+  const stem = dot >= 0 ? file.slice(0, dot) : file
 
   for (const rule of PATH_PREDICATE_CONTRACT.extension_test_name_rules) {
     if (!rule.extensions.includes(ext)) continue
-    if (rule.filename_prefixes.some(prefix => file.startsWith(prefix))) return true
-    if (rule.filename_suffixes.some(suffix => file.endsWith(suffix))) return true
+    if (rule.filename_prefixes.some(prefix => stem.startsWith(prefix))) return true
+    if (rule.filename_suffixes.some(suffix => stem.endsWith(suffix))) return true
   }
   return false
 }

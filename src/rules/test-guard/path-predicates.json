@@ -1,6 +1,6 @@
 {
   "source": "BaconDroid/test-checker",
-  "ref": "8b063936b172d90e40a1343ac2e423a2409c8c21",
+  "ref": "7578c97fddec71043078c90b63745dd4e72f5b28",
   "extension_languages": {
     ".bash": "bash",
     ".bats": "bash",
@@ -81,7 +81,8 @@
     "pyproject.toml",
     "package.json",
     "makefile",
-    "codecov.yml"
+    "codecov.yml",
+    ".pre-commit-config.yaml"
   ],
   "harness_filename_prefixes": [
     "jest.config",
@@ -91,12 +92,17 @@
   ],
   "harness_path_substrings": [
     ".github/workflows/",
-    ".gitlab-ci"
+    ".gitlab-ci",
+    ".claude/settings",
+    ".codex/",
+    ".cursor/",
+    ".husky/"
   ],
   "sensitive_harness_basenames": [
     "pytest.ini",
     "tox.ini",
-    "conftest.py"
+    "conftest.py",
+    ".pre-commit-config.yaml"
   ],
   "sensitive_harness_filename_prefixes": [
     "jest.config",
@@ -104,7 +110,11 @@
   ],
   "sensitive_harness_path_substrings": [
     ".github/workflows/",
-    ".gitlab-ci"
+    ".gitlab-ci",
+    ".claude/settings",
+    ".codex/",
+    ".cursor/",
+    ".husky/"
   ],
   "test_filename_infixes": [
     "_test.",

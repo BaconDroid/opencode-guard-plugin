@@ -44,7 +44,7 @@ test("isTestPath is case-insensitive and accepts Windows separators", () => {
 })
 
 test("isTestPath keeps the binary's broad test- and test_ prefixes", () => {
-  expect(isTestPath("src/core/test-command.ts", [])).toBe(true)
+  expect(isTestPath("src/test-utils.ts", [])).toBe(true)
   expect(isTestPath("docs/test-signal-research.md", [])).toBe(true)
 })
 
@@ -56,8 +56,18 @@ test("isTestPath rejects production names that only resemble tests", () => {
     "src/protest.ts",
     "src/attestation.ts",
     "src/latest-command.ts",
+    "src/core/command-detection.ts",
     "src/foo_specification.rb",
   ]) {
+    expect(isTestPath(path, [])).toBe(false)
+  }
+})
+
+test("isTestPath matches extension-scoped test names against the filename stem", () => {
+  for (const path of ["src/AppTest.java", "src/TestApp.kt", "src/apptest.kt"]) {
+    expect(isTestPath(path, [])).toBe(true)
+  }
+  for (const path of ["src/App.java", "src/Main.kt", "src/AppTest.py", "src/AppTest.ts"]) {
     expect(isTestPath(path, [])).toBe(false)
   }
 })
