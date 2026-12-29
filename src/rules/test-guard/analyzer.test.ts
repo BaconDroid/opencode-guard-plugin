@@ -3,7 +3,6 @@ import type { TestCheckerRunner } from "../../core/analyzer"
 import { extractChange } from "../../core/diff"
 import type { HookInput } from "../../types"
 import { createTestEngineAnalyzer, type TestEngineConfig } from "./analyzer"
-import { isHarnessPath } from "./patterns"
 
 const FOCUSED = "it.only('a', () => {\n  expect(1).toBe(1)\n})\n"
 const FINDING: { file: string; line: number; rule: string; message: string; confidence: string } = {
@@ -241,20 +240,4 @@ test("passes the resolved project directory as the test-checker payload cwd", as
   })
   await engine.analyze(ctx(change(FOCUSED)))
   expect(seen).toEqual(["/repo-root"])
-})
-
-test("isHarnessPath matches the binary's harness paths", () => {
-  for (const path of [
-    "pytest.ini",
-    "conftest.py",
-    ".github/workflows/ci.yml",
-    "jest.config.js",
-    "vitest.config.ts",
-    "package.json",
-    "Makefile",
-  ]) {
-    expect(isHarnessPath(path)).toBe(true)
-  }
-  expect(isHarnessPath("src/app.py")).toBe(false)
-  expect(isHarnessPath("src/app.test.ts")).toBe(false)
 })

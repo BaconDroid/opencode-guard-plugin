@@ -12,7 +12,7 @@ import { allowFailureNotice, extractAfterChanges, outputFailed, REMOVAL_BLOCKING
 import { PendingCallStore, type PendingToolCall } from "./pending"
 import { formatBypassNote, renderAnalyzerResults, renderBypassFooter } from "./result-pipeline"
 import { isTriggeredTool } from "./triggers"
-import { isHarnessPath, isTestConfigPath, isTestFileForAnalysis } from "../rules/test-guard/patterns"
+import { isSelectedTestPath } from "../rules/test-guard/patterns"
 import { createTestEngineAnalyzer } from "../rules/test-guard/analyzer"
 import { resolveRuleSeverity } from "../rules/test-guard/rule-ids"
 import type { ToolExecuteInput, ToolExecuteOutput, ToolGuard } from "../types"
@@ -76,9 +76,7 @@ export function createTestGuard(
 
       let preimage: string | undefined
       const filePath = firstString(args, "filePath", "file_path", "path")
-      const relevantPath =
-        filePath !== undefined &&
-        (isTestFileForAnalysis(filePath, resolved.testPatterns) || isHarnessPath(filePath) || isTestConfigPath(filePath))
+      const relevantPath = filePath !== undefined && isSelectedTestPath(filePath, resolved.testPatterns)
       if (toolLower !== APPLY_PATCH_TOOL_NAME && filePath && relevantPath && typeof args.content === "string") {
         preimage = memo ? memo.preimage(callMemoKey(input.sessionID, input.callID, toolLower), filePath) : readFileIfExists(filePath)
       }

@@ -63,6 +63,15 @@ test("isTestPath rejects production names that only resemble tests", () => {
   }
 })
 
+test("isTestPath matches extension-scoped test names against the filename stem", () => {
+  for (const path of ["src/AppTest.java", "src/TestApp.kt", "src/apptest.kt"]) {
+    expect(isTestPath(path, [])).toBe(true)
+  }
+  for (const path of ["src/App.java", "src/Main.kt", "src/AppTest.py", "src/AppTest.ts"]) {
+    expect(isTestPath(path, [])).toBe(false)
+  }
+})
+
 test("test_patterns override the built-in table", () => {
   expect(isTestPath("spec/foo.py", ["**/*.test.ts"])).toBe(false)
   expect(isTestPath("src/a.test.ts", ["**/*.test.ts"])).toBe(true)

@@ -902,7 +902,7 @@ import { existsSync as existsSync3, readFileSync as readFileSync2 } from "fs";
 // src/rules/test-guard/path-predicates.json
 var path_predicates_default = {
   source: "BaconDroid/test-checker",
-  ref: "8b063936b172d90e40a1343ac2e423a2409c8c21",
+  ref: "7578c97fddec71043078c90b63745dd4e72f5b28",
   extension_languages: {
     ".bash": "bash",
     ".bats": "bash",
@@ -983,7 +983,8 @@ var path_predicates_default = {
     "pyproject.toml",
     "package.json",
     "makefile",
-    "codecov.yml"
+    "codecov.yml",
+    ".pre-commit-config.yaml"
   ],
   harness_filename_prefixes: [
     "jest.config",
@@ -993,12 +994,17 @@ var path_predicates_default = {
   ],
   harness_path_substrings: [
     ".github/workflows/",
-    ".gitlab-ci"
+    ".gitlab-ci",
+    ".claude/settings",
+    ".codex/",
+    ".cursor/",
+    ".husky/"
   ],
   sensitive_harness_basenames: [
     "pytest.ini",
     "tox.ini",
-    "conftest.py"
+    "conftest.py",
+    ".pre-commit-config.yaml"
   ],
   sensitive_harness_filename_prefixes: [
     "jest.config",
@@ -1006,7 +1012,11 @@ var path_predicates_default = {
   ],
   sensitive_harness_path_substrings: [
     ".github/workflows/",
-    ".gitlab-ci"
+    ".gitlab-ci",
+    ".claude/settings",
+    ".codex/",
+    ".cursor/",
+    ".husky/"
   ],
   test_filename_infixes: [
     "_test.",
@@ -1760,12 +1770,13 @@ function matchesExtensionNameRules(filePath) {
   const file = normalized.split("/").pop() ?? "";
   const dot = file.lastIndexOf(".");
   const ext = dot >= 0 ? file.slice(dot + 1) : "";
+  const stem = dot >= 0 ? file.slice(0, dot) : file;
   for (const rule of PATH_PREDICATE_CONTRACT.extension_test_name_rules) {
     if (!rule.extensions.includes(ext))
       continue;
-    if (rule.filename_prefixes.some((prefix) => file.startsWith(prefix)))
+    if (rule.filename_prefixes.some((prefix) => stem.startsWith(prefix)))
       return true;
-    if (rule.filename_suffixes.some((suffix) => file.endsWith(suffix)))
+    if (rule.filename_suffixes.some((suffix) => stem.endsWith(suffix)))
       return true;
   }
   return false;
@@ -1812,11 +1823,14 @@ var PLACEHOLDER_PATTERN = /^(?:<replace:[^>]+>|placeholder|todo|tbd|n\/a|stub)$/
 // src/rules/test-guard/binary-rule-ids.json
 var binary_rule_ids_default = {
   source: "BaconDroid/test-checker",
-  ref: "16acd2af3bac53150e68a8460a3f70e532c03caa",
+  ref: "7578c97fddec71043078c90b63745dd4e72f5b28",
   rules: [
     "skip-added",
     "focus-added",
     "assertion-removed",
+    "assertion-lib-tampering",
+    "forced-success-exit",
+    "coverage-threshold-lowered",
     "test-removed",
     "gutted-test",
     "no-assertion",
@@ -1826,6 +1840,7 @@ var binary_rule_ids_default = {
     "swallowed-error",
     "incomplete-assertion",
     "unawaited-assertion",
+    "unreachable-assertion",
     "broad-exception",
     "mock-of-sut",
     "over-mocking",
@@ -1996,7 +2011,7 @@ function createTestGuard(getResolved, deps = {}) {
       pending.prune();
       let preimage;
       const filePath = firstString(args, "filePath", "file_path", "path");
-      const relevantPath = filePath !== undefined && (isTestFileForAnalysis(filePath, resolved.testPatterns) || isHarnessPath(filePath) || isTestConfigPath(filePath));
+      const relevantPath = filePath !== undefined && isSelectedTestPath(filePath, resolved.testPatterns);
       if (toolLower !== APPLY_PATCH_TOOL_NAME && filePath && relevantPath && typeof args.content === "string") {
         preimage = memo ? memo.preimage(callMemoKey(input.sessionID, input.callID, toolLower), filePath) : readFileIfExists(filePath);
       }

@@ -1,10 +1,13 @@
 {
   "source": "BaconDroid/test-checker",
-  "ref": "16acd2af3bac53150e68a8460a3f70e532c03caa",
+  "ref": "7578c97fddec71043078c90b63745dd4e72f5b28",
   "rules": [
     "skip-added",
     "focus-added",
     "assertion-removed",
+    "assertion-lib-tampering",
+    "forced-success-exit",
+    "coverage-threshold-lowered",
     "test-removed",
     "gutted-test",
     "no-assertion",
@@ -14,6 +17,7 @@
     "swallowed-error",
     "incomplete-assertion",
     "unawaited-assertion",
+    "unreachable-assertion",
     "broad-exception",
     "mock-of-sut",
     "over-mocking",
